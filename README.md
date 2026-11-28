@@ -416,11 +416,18 @@ Rings built 2026-11-28 on mini (exports untouched; triangles in millions; second
 EhvCentre with its ring (lin5080, `-nullrhi` server, 2026-11-28): bake 138 s; 31 actors, 9 materials, about
 100 MB of BC1 textures; `load_world` 17.8 s (19.7 s before) and 6.8 s warm (11.1 s); server memory after the load
 +0.4 GB (13.0 -> 13.5 GB), warm +0.6 GB. Rendered on win5090 (RTX 5090, editor `-game`, 1920x1080, 14 drone views
-from 40 to 400 m): median frame time 75.9 ms with the ring, 74.1 ms with it hidden (+2 %); where the views
-looked past the twin, the ring replaced the black plane with land up to the horizon.
-`tools/far_ring_stills.py` moves the spectator (a World Partition streaming source) with its camera: without it the
-twin's own cells around the camera stay unloaded and render as a dark plane, which is part of what a drone far from
-every vehicle saw before.
+from 40 to 400 m, ring shown / hidden in the same session): median frame time 75.9 / 74.1 ms (first ring), 82.3 /
+81.6 ms (no far shadows, no fog layer) and 68.3 / 67.9 ms with the whole twin loaded: the ring costs about 1 %.
+The README drone clip (`twin_drones`) rendered at the same speed as without the ring once the ring's materials
+were compiled (simulated 20-30 s in 106 s against 93 s before; the first run, compiling them, hit its time limit).
+
+**The black ground plane was mostly the twin itself.** World Partition streams a level's cells only a few hundred
+metres around the vehicles, walkers and the spectator, so a drone above the twin saw it end there in a dark empty
+plane, and the ring only beyond the twin's edge. `bake_far_ring.py` therefore keeps a twin of up to 3 km loaded
+whole (`--whole-twin auto|on|off`; EhvCentre: 2,179 actors); a city-sized twin (EhvCity) keeps streaming with its
+HLODs. With both, the views from 60 to 400 m show the city, then the ring's buildings, fields and woods, out to the
+horizon, with no visible seam. Still to tune: a thin dark line where the land meets the sky (the level's height fog
+takes the sky's light at 0.14, Town10's setting).
 
 `ue/bake_far_ring.py` puts a ring into a level that is already baked (`--far-ring <dir>/far_ring.json --name
 <Twin>`; a re-run replaces it), and `bake_level.py` places the one its manifest names (`--far-ring none`: no ring).
