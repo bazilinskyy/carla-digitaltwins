@@ -11,7 +11,8 @@ Runs the whole pipeline with the best open data of the place's country (twinmode
 3. export     ``twinmodel bake-export``: per-tile meshes and the manifest for Unreal
 4. buildings  ``tools/real_buildings.py``: the national 3D or footprint model (3DBAG, PLATEAU, NYC, Catastro,
               BD TOPO), else Overture Maps, else OSM; facade styles, photo roofs, lit windows
-5. ground     ``tools/ground_photo.py``: the aerial photo on open ground (where the country has an open one)
+5. ground     ``tools/ground_photo.py``: the aerial photo on open ground (where the country has an open one), lawns
+               drawn with a tiling grass where the photo shows them (twinmodel.export.lawn)
 5b. clearance ``tools/road_clearance.py``: building geometry standing on the driving lanes (below 4.6 m) and
               sidewalk lanes (below 2.5 m) is cut out and closed as a passage, or trimmed to the kerb; then
               CARLA's lane samples are checked, and a twin with blocked lanes stops here (twin.json clearance)
