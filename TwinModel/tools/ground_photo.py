@@ -398,7 +398,7 @@ def main(argv=None):
     session = requests.Session()
     cache = build / "ground_photo"
     if str(args.px) == "auto":
-        res = groundphoto.PDOK_RES if source == "pdok" else (abs(get_ortho()[1][0]) if get_ortho() else 0.25)
+        res = PDOK_RES if source == "pdok" else (abs(get_ortho()[1][0]) if get_ortho() else 0.25)
         px = 4096 if res <= 0.1 + 1e-6 else 2048
         print("texture size: %d px per %.0f m tile (photo %.2f m)" % (px, tile_m, res))
     else:
