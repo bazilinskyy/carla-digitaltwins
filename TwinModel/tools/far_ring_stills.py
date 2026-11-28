@@ -7,7 +7,8 @@ looking out, and a steep one over a corner of the seam) the camera renders the l
 with the ring hidden (world.enable_environment_objects): ``<view>_ring.jpg`` / ``<view>_noring.jpg``. ``stills.json``
 records per view the share of near-black pixels under the horizon (the black ground plane the ring replaces), the
 mean brightness, the server's frame time with the camera on (ring on / off) and the GPU memory in use
-(nvidia-smi, when there is one). Synchronous mode, 0.05 s steps, 60 warm-up ticks per view (streaming, exposure).
+(nvidia-smi, when there is one). Synchronous mode, 0.05 s steps, 200 warm-up ticks per view (streaming, exposure); the spectator (a World
+Partition streaming source) moves with the camera so the twin's cells around it load.
 Needs a carla wheel and a server with the level; never published by itself (realistic-images rule: look first).
 """
 from __future__ import annotations
@@ -62,7 +63,7 @@ def main(argv=None) -> int:
     ap.add_argument("--out", required=True)
     ap.add_argument("--width", type=int, default=1920)
     ap.add_argument("--height", type=int, default=1080)
-    ap.add_argument("--warm", type=int, default=60)
+    ap.add_argument("--warm", type=int, default=200)
     ap.add_argument("--weather", default="ClearNoon")
     ap.add_argument("--only", default="", help="comma list of view names")
     args = ap.parse_args(argv)
@@ -103,7 +104,11 @@ def main(argv=None) -> int:
         for name, x, y, z, pitch, yaw in views(gz, half):
             if only and name not in only:
                 continue
-            cam.set_transform(carla.Transform(carla.Location(x, y, z), carla.Rotation(pitch=pitch, yaw=yaw)))
+            tf = carla.Transform(carla.Location(x, y, z), carla.Rotation(pitch=pitch, yaw=yaw))
+            cam.set_transform(tf)
+            # the spectator is a World Partition streaming source (spectator_as_ego): put it at the camera, or the
+            # twin's own cells around the camera stay unloaded and render as an empty dark plane
+            world.get_spectator().set_transform(tf)
             v = {"view": name, "pose": [x, y, z, pitch, yaw]}
             for state in ("ring", "noring"):
                 if ring:

@@ -391,8 +391,8 @@ python tools/far_ring.py ~/campus-work/v7/ehv_centre/ue --out ~/farring/ehv_cent
   the forest cells (20 m, 40 m beyond the near photo) whose edges slope to just under the ground, about 15 m high
   with a smooth variation, textured from the aerial photo (crowns from above, tree lines on the horizon).
 - **haze**: `far_ring.json` carries the level sky's aerial-perspective distance scale (3: the ring's end looks as
-  hazed as ~60 km of clear air) and a thin second height-fog layer; the runtime weather touches neither. Starting
-  values, to be checked against real views.
+  hazed as ~60 km of clear air), which the runtime weather does not touch. A second height-fog layer (0.004) drew a
+  dark band along the horizon on win5090 and is off by default.
 - **performance**: about 30 Nanite meshes and 9 materials, no collision, no distance fields, kept out of Lumen's
   dynamic lighting, shadows only from the buildings and canopy of the near tiles, always loaded (World Partition never streams the landscape out); about 100 MB of textures on the
   GPU (BC1 with mips). `ATTRIBUTION_far_ring.md` lists every source; the bake appends it to the level's
@@ -415,7 +415,12 @@ Rings built 2026-11-28 on mini (exports untouched; triangles in millions; second
 
 EhvCentre with its ring (lin5080, `-nullrhi` server, 2026-11-28): bake 138 s; 31 actors, 9 materials, about
 100 MB of BC1 textures; `load_world` 17.8 s (19.7 s before) and 6.8 s warm (11.1 s); server memory after the load
-+0.4 GB (13.0 -> 13.5 GB), warm +0.6 GB. Rendered cost and the look: `tools/far_ring_stills.py` on win5090.
++0.4 GB (13.0 -> 13.5 GB), warm +0.6 GB. Rendered on win5090 (RTX 5090, editor `-game`, 1920x1080, 14 drone views
+from 40 to 400 m): median frame time 75.9 ms with the ring, 74.1 ms with it hidden (+2 %); where the views
+looked past the twin, the ring replaced the black plane with land up to the horizon.
+`tools/far_ring_stills.py` moves the spectator (a World Partition streaming source) with its camera: without it the
+twin's own cells around the camera stay unloaded and render as a dark plane, which is part of what a drone far from
+every vehicle saw before.
 
 `ue/bake_far_ring.py` puts a ring into a level that is already baked (`--far-ring <dir>/far_ring.json --name
 <Twin>`; a re-run replaces it), and `bake_level.py` places the one its manifest names (`--far-ring none`: no ring).

@@ -198,7 +198,7 @@ def test_every_ring_provider_is_credited():
 
 def test_haze_defaults():
     h = fr.haze_settings(20000.0)
-    assert h["aerial_perspective_view_distance_scale"] == 3.0 and h["second_fog_density"] > 0
+    assert h["aerial_perspective_view_distance_scale"] == 3.0 and h["second_fog_density"] == 0.0
 
 
 def _bake_far_ring(monkeypatch, tmp_path):

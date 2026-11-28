@@ -692,11 +692,11 @@ def ground_orm(px: int = 4, rough: float = 0.92) -> np.ndarray:
 def haze_settings(radius_m: float) -> dict:
     """Atmosphere settings that fade the ring into the sky like a real view (applied by ue/bake_far_ring.py on the
     level's sky; the runtime weather does not touch them): the aerial perspective is scaled so the ring's end at
-    ``radius_m`` is about as hazed as ~60 km of clear air (a visibility of some 20-30 km, typical of the lowlands),
-    and a thin second height-fog layer adds the whitish haze near the ground. Starting values, to be checked in a
-    render (tools/far_ring.py --haze overrides)."""
+    ``radius_m`` is about as hazed as ~60 km of clear air (a visibility of some 20-30 km, typical of the lowlands).
+    The second height-fog layer stays off: on win5090 (2026-11-28) a 0.004 layer drew a dark band along the horizon
+    (the fog's in-scattering colour is darker than the sky there). tools/far_ring.py --haze overrides."""
     return {"aerial_perspective_view_distance_scale": round(max(1.0, 60000.0 / max(radius_m, 1.0)), 2),
-            "second_fog_density": 0.004, "second_fog_height_falloff": 0.05, "second_fog_height_offset": 0.0}
+            "second_fog_density": 0.0, "second_fog_height_falloff": 0.05, "second_fog_height_offset": 0.0}
 
 
 @dataclass
