@@ -44,8 +44,11 @@ def main(argv=None, default_source="auto"):
     ap.add_argument("--no-window-lights", action="store_true",
                     help="no night masks (bake_level.py then gives the facades no lit windows)")
     ap.add_argument("--roof-px", type=int, default=1024, help="aerial photo texture per tile")
-    ap.add_argument("--no-source-textures", action="store_true",
-                    help="ignore a city model's own photo textures (PLATEAU LoD 2): facade styles instead")
+    ap.add_argument("--source-textures", action="store_true",
+                    help="use a city model's own photo textures (PLATEAU LoD 2). Off by default since 2026-11-28: "
+                         "PLATEAU's oblique photos are 15-20 cm per texel (blurry at street level) and show real "
+                         "brand signs and billboards, which a public twin and its videos must not carry")
+    ap.add_argument("--no-source-textures", action="store_true", help="(the default; kept for old commands)")
     ap.add_argument("--photo-walls-above", type=float, default=realbuildings.PHOTO_WALLS_ABOVE_M,
                     help="a city model's own wall photos only above this height (m) over the building's ground; "
                          "the street storeys get the facade style (0: the photos on the whole wall)")
@@ -96,7 +99,7 @@ def main(argv=None, default_source="auto"):
     for name in names:
         try:
             blds, source = providers.load(name, build, man, looks=looks, lod=args.lod, uses=not args.no_uses,
-                                          region=region, textures=not args.no_source_textures)
+                                          region=region, textures=args.source_textures and not args.no_source_textures)
         except Exception as exc:  # noqa: BLE001 - offline, a service down, duckdb missing: the next provider
             print(f"real buildings: {name} failed ({type(exc).__name__}: {exc}); trying the next provider",
                   flush=True)

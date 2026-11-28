@@ -254,8 +254,8 @@ ways inside junctions (`CrossingRules.from_ways`): the scramble's legs and diago
 **PLATEAU's photo textures.** Where a PLATEAU city model has LoD 2 appearances (Shibuya 2023: 98 % of the
 surfaces), the textures are taken from the CityGML (`citygml.textures`, the images fetched from the zip by range
 requests) and packed into one 4096 px atlas per 250 m tile (`realbuildings.pack_atlas`), so the buildings carry
-their own photographed facades instead of a synthetic style (`real_buildings.py --no-source-textures` for the
-styles). They come from oblique aerial photos: right in colour and layout, soft at street level. Measured on the
+their own photographed facades instead of a synthetic style (opt-in, `real_buildings.py --source-textures`: see
+below). They come from oblique aerial photos: right in colour and layout, soft at street level. Measured on the
 Shibuya export (2026-11-28): the source photos have 15 cm per pixel on the walls (median; 12-19 cm), the atlases
 keep 60-90 % of that, so a wall shows about 19 cm per texel, against 0.5-0.8 cm for the synthetic styles: a storey
 is 15 texels high, with the street's shadows and the sky's reflection baked in. So since 2026-11-28 a wall keeps its
@@ -264,8 +264,11 @@ the whole wall); the storeys below get the building's facade style (with its sho
 the median colour of the building's wall photos, and buildings less than 4 m taller than that line get the style
 on every wall. The roofs keep the photos. Shibuya: 9,439 walls styled below their photo, 4,900 styled whole,
 890 buildings with a shop floor (4,232 walls; OSM's 1,035 mapped shops and cafes). The photos still show the
-real shop signs and billboards of 2023 above that line (brand names among them); `--no-source-textures` drops
-them for the styles.
+real shop signs and billboards of 2023 above that line (adidas, Starbucks, TSUTAYA among them), and a public twin
+and its videos must not carry real brands (no brand imagery, also not from openly licensed photos). So since
+2026-11-28 (later the same day) the city model's photo textures are **off by default**: every wall gets its style
+(the band logic above applies with `--source-textures`, for private use), the roofs the aerial photo like every
+other twin.
 
 **Facade detail and Japanese styles (2026-11-28).** Every style's windows got detail: a frame with a shadow line
 and a bevel, the glass recessed behind it (the frame's shadow along its top and left edges, darker ambient
