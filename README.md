@@ -386,7 +386,7 @@ Rings built 2026-11-28 on mini (exports untouched; triangles in millions; second
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | TUeCampus, TUeCampusWin | AHN, Terrarium | PDOK, Sentinel-2 | 3DBAG WFS | 117,176 | 110,753 | 1.71 | 620 |
 | EhvCentre | AHN, Terrarium | PDOK, Sentinel-2 (Belgium) | 3DBAG WFS | 106,948 | 121,935 | 1.67 | 162 |
-| EhvCity (9.1 x 7.9 km) | AHN, Terrarium | PDOK (1.3 m/px near), Sentinel-2 | 3DBAG WFS | 89,376 | | 1.97 | 938 |
+| EhvCity (9.1 x 7.9 km) | AHN, Terrarium | PDOK (1.3 m/px near), Sentinel-2 | 3DBAG WFS | 89,376 | 330,684 | 1.97 | 938 |
 | AmsterdamDam | AHN, Terrarium | PDOK, Sentinel-2 | 3DBAG WFS | 80,416 | 56,308 | 1.22 | 239 |
 | NycMidtown | Terrarium | NYS orthos, Sentinel-2 (New Jersey: NAIP timed out) | Overture | 39,644 | 27,063 | 0.82 | 887 |
 | HelsinkiSenate | Terrarium | Helsinki, MML, Sentinel-2 | Overture | 8,617 | 59,779 | 0.42 | 343 |
