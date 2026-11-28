@@ -221,6 +221,7 @@ def build(args) -> int:
     if seam_step > args.seam_step:
         say(f"seam columns every {seam_step:.0f} m (at most {args.max_columns})")
     spec = fr.RingSpec(inner=rect, radius_m=args.radius_km * 1000, apron_m=args.apron_km * 1000,
+                       horizon_m=args.horizon_km * 1000,
                        near_km=args.near_km, near_res_m=near_res, tex_px=args.tex_px, mid_px=args.mid_px,
                        apron_px=args.apron_px, buildings_km=args.buildings_km, trees_km=args.trees_km,
                        seam_step_m=seam_step, max_buildings=args.max_buildings)
@@ -228,14 +229,17 @@ def build(args) -> int:
     # ---- terrain: apron (coarse), mid, near; each filled from the one coarser
     a = spec.apron_m + 5000
     apron_box = (cx - a, cy - a, cx + a, cy + a)
+    hz = max(spec.horizon_m, spec.apron_m) + 5000
+    horizon_box = (cx - hz, cy - hz, cx + hz, cy + hz)
     r = spec.radius_m + 3000
     mid_box = (cx - r, cy - r, cx + r, cy + r)
     m = spec.near_km * 1000 + 1500
     near_box = (rect[0] - m, rect[1] - m, rect[2] + m, rect[3] + m)
-    dem_apron = fd.dem_layer(frame, apron_box, 400.0, None, cache)
+    dem_horizon = fd.dem_layer(frame, horizon_box, max(400.0, hz / 160.0), None, cache)
+    dem_apron = fd.dem_layer(frame, apron_box, 400.0, None, cache, coarse=dem_horizon)
     dem_mid = fd.dem_layer(frame, mid_box, 60.0, iso2, cache, coarse=dem_apron)
     dem_near = fd.dem_layer(frame, near_box, 15.0, iso2, cache, coarse=dem_mid)
-    layers = [l for l in (dem_near, dem_mid, dem_apron) if l is not None]
+    layers = [l for l in (dem_near, dem_mid, dem_apron, dem_horizon) if l is not None]
     if args.z_offset:
         layers = [fr.Layer(l.z + args.z_offset, l.x0, l.y1, l.res, l.name) for l in layers]
     seam_default = float(np.median(twin_pts[:, 2])) if twin_pts is not None and len(twin_pts) else args.seam_z
@@ -370,7 +374,7 @@ def build(args) -> int:
     if bsrc == "overture":
         providers.append("osm")
     att = attribution(name, providers, [
-        "", f"Ring: {spec.radius_m / 1000:g} km of photo-textured landscape and ground to {spec.apron_m / 1000:g} km, "
+        "", f"Ring: {spec.radius_m / 1000:g} km of photo-textured landscape and ground to {spec.horizon_m / 1000:g} km, "
         f"buildings to {spec.buildings_km:g} km and canopy to {spec.trees_km:g} km beyond the twin; facade "
         "textures are synthetic."])
     (out / "ATTRIBUTION_far_ring.md").write_text(att, encoding="utf-8")
@@ -440,7 +444,8 @@ def main(argv=None) -> int:
                     help="added to the terrain heights (a map whose heights are relative to a base: minus the base)")
     ap.add_argument("--country", help="ISO alpha-2 (default: the export's)")
     ap.add_argument("--radius-km", type=float, default=20.0)
-    ap.add_argument("--apron-km", type=float, default=60.0)
+    ap.add_argument("--apron-km", type=float, default=60.0, help="end of the apron photo")
+    ap.add_argument("--horizon-km", type=float, default=150.0, help="end of the ground")
     ap.add_argument("--near-km", type=float, default=2.5)
     ap.add_argument("--near-res", type=float, default=1.0)
     ap.add_argument("--tex-px", type=int, default=4096)

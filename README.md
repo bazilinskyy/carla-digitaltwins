@@ -370,7 +370,7 @@ python tools/far_ring.py build/ehv_centre/ue                           # -> ue/f
 python tools/far_ring.py ~/campus-work/v7/ehv_centre/ue --out ~/farring/ehv_centre --no-record   # export untouched
 ```
 
-- **ground**: one watertight mesh from 5 m inside the twin's edge to 60 km (past the horizon of a drone at 150 m):
+- **ground**: one watertight mesh from 5 m inside the twin's edge to 150 km:
   columns every 20 m along the twin's perimeter (at most 600), rows out along rays from its centre with a step that grows with the
   distance (cells stay about square; no T-junctions, no cracks; about 0.15 M triangles). Heights from the national
   terrain model where it can be asked for coarse (AHN through PDOK's WCS, GSI's DEM tiles), else the AWS Terrain
@@ -390,9 +390,13 @@ python tools/far_ring.py ~/campus-work/v7/ehv_centre/ue --out ~/farring/ehv_cent
 - **trees**: ESA WorldCover 2021 (10 m, CC BY 4.0) tree cover as a 2.5-D canopy to 8 km: a raised heightfield over
   the forest cells (20 m, 40 m beyond the near photo) whose edges slope to just under the ground, about 15 m high
   with a smooth variation, textured from the aerial photo (crowns from above, tree lines on the horizon).
-- **haze**: `far_ring.json` carries the level sky's aerial-perspective distance scale (3: the ring's end looks as
-  hazed as ~60 km of clear air), which the runtime weather does not touch. A second height-fog layer (0.004) drew a
-  dark band along the horizon on win5090 and is off by default.
+- **haze and horizon**: the ground runs on to 150 km (past the horizon of a camera 1.5 km up; the apron photo ends at
+  60 km, its edge colours beyond) and bends with Unreal's own planet (6,360 km), so it ends exactly where the sky
+  meets the planet. `far_ring.json` sets the level sky's height fog to take the sky's full light (Town10's 0.14,
+  copied into every twin, made distant fog near-black: a thick dark band along the horizon from 400 m), a thin
+  second fog layer (0.002) for the haze over the land, and the aerial perspective at its physical scale (scaled up,
+  its look-up table stops at 96 km / scale and the land beyond it showed darker). The runtime weather touches none
+  of these. Checked from 400 m on win5090 (2026-11-28): the land fades into a soft grey-blue horizon.
 - **performance**: about 30 Nanite meshes and 9 materials, no collision, no distance fields, kept out of Lumen's
   dynamic lighting, shadows only from the buildings and canopy of the near tiles, always loaded (World Partition never streams the landscape out); about 100 MB of textures on the
   GPU (BC1 with mips). `ATTRIBUTION_far_ring.md` lists every source; the bake appends it to the level's
@@ -426,8 +430,7 @@ metres around the vehicles, walkers and the spectator, so a drone above the twin
 plane, and the ring only beyond the twin's edge. `bake_far_ring.py` therefore keeps a twin of up to 3 km loaded
 whole (`--whole-twin auto|on|off`; EhvCentre: 2,179 actors); a city-sized twin (EhvCity) keeps streaming with its
 HLODs. With both, the views from 60 to 400 m show the city, then the ring's buildings, fields and woods, out to the
-horizon, with no visible seam. Still to tune: a thin dark line where the land meets the sky (the level's height fog
-takes the sky's light at 0.14, Town10's setting).
+horizon, with no visible seam.
 
 `ue/bake_far_ring.py` puts a ring into a level that is already baked (`--far-ring <dir>/far_ring.json --name
 <Twin>`; a re-run replaces it), and `bake_level.py` places the one its manifest names (`--far-ring none`: no ring).

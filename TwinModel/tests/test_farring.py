@@ -35,20 +35,21 @@ def test_star_grid_is_a_watertight_ccw_annulus():
     assert (a > 0).all()                                   # every face counter-clockwise, none degenerate
     w, h = RECT[2] - RECT[0], RECT[3] - RECT[1]
     inner = (w - 2 * s.overlap_m) * (h - 2 * s.overlap_m)  # the first row lies overlap_m inside the twin
-    disc = 0.5 * len(g.perim) * s.apron_m ** 2 * np.sin(2 * np.pi / len(g.perim))
+    disc = 0.5 * len(g.perim) * s.horizon_m ** 2 * np.sin(2 * np.pi / len(g.perim))
     assert abs(a.sum() - (disc - inner)) / disc < 0.01
     # every edge is shared by two faces except the inner and outer rims: no cracks, no T-junctions
     e = np.sort(np.concatenate([g.faces[:, [0, 1]], g.faces[:, [1, 2]], g.faces[:, [2, 0]]]), axis=1)
     _, counts = np.unique(e, axis=0, return_counts=True)
     assert set(counts.tolist()) <= {1, 2}
     assert (counts == 1).sum() == 2 * len(g.perim)
-    assert np.isclose(g.rho.max(), s.apron_m)
+    assert np.isclose(g.rho.max(), s.horizon_m)
 
 
 def test_row_steps_grow_and_stay_square():
     offs = fr.row_offsets(850.0, 60000.0, 20.0, 340)
     steps = np.diff(offs)
     assert offs[0] == 0 and np.isclose(offs[-1], 60000 - 850)
+    assert len(fr.row_offsets(850.0, 150000.0, 20.0, 340)) < len(offs) + 60      # the far skirt is cheap
     assert steps[0] == pytest.approx(20.0) and (steps[1:-1] >= steps[:-2] - 1e-9).all()
     assert len(offs) < 400
 
@@ -68,7 +69,7 @@ def test_heights_meet_the_twin_under_its_edge_and_follow_the_dem_beyond():
     far = g.off > s.blend_m * 1.01
     drop = fr.curvature_drop(g.rho[far])
     assert np.allclose(z[far], 17.0 - drop)
-    assert fr.curvature_drop(np.array([20000.0]))[0] == pytest.approx(27.3, abs=0.5)
+    assert fr.curvature_drop(np.array([20000.0]))[0] == pytest.approx(31.4, abs=0.5)    # Unreal's planet
 
 
 def test_ring_surface_matches_the_grid():
@@ -198,7 +199,8 @@ def test_every_ring_provider_is_credited():
 
 def test_haze_defaults():
     h = fr.haze_settings(20000.0)
-    assert h["aerial_perspective_view_distance_scale"] == 3.0 and h["second_fog_density"] == 0.0
+    assert h["aerial_perspective_view_distance_scale"] == 1.0 and h["second_fog_density"] == 0.002
+    assert h["fog_sky_ambient_scale"] == 1.0
 
 
 def _bake_far_ring(monkeypatch, tmp_path):

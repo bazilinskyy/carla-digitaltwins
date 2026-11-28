@@ -3,8 +3,8 @@
 A twin is about a kilometre of city; beyond its last tile an aerial or long view used to see a black ground plane.
 The ring fills that with the real landscape, cheaply enough for a CARLA server:
 
-* **ground**: one watertight mesh from just inside the twin's edge to ``apron_m`` (60 km: past the horizon of a
-  drone at 150 m, so the ground meets the sky). It is a star grid: columns are the twin's perimeter points (every
+* **ground**: one watertight mesh from just inside the twin's edge to ``horizon_m`` (150 km: past the horizon of a
+  camera at 1.5 km, so the ground meets the sky; the apron photo ends at ``apron_m``, its edge colours beyond). It is a star grid: columns are the twin's perimeter points (every
   ``seam_step_m``), rows run out along the rays from the twin's centre with a step that grows with the distance (the
   cells stay roughly square), so there are no T-junctions and no cracks. Heights come from the DEM layers
   (``Layers``), with the Earth's curvature (and the usual refraction) taken off, and a seam correction that puts the
@@ -33,8 +33,9 @@ from typing import Callable, Optional
 import numpy as np
 
 EARTH_R = 6371000.0
-REFRACTION_K = 0.13                       # standard terrestrial refraction: the horizon lies ~7 % further
-EARTH_R_EFF = EARTH_R / (1.0 - REFRACTION_K)
+# The ground bends with Unreal's own planet (SkyAtmosphere's bottom radius, 6360 km), not the refracted Earth: then
+# the ring's horizon is exactly where the sky meets the planet, with no strip of planet or sky between them.
+EARTH_R_EFF = 6360000.0
 
 
 @dataclass
@@ -42,7 +43,8 @@ class RingSpec:
     """Where and how fine the ring is. ``inner`` is the twin's ground extent (model metres: xmin, ymin, xmax, ymax)."""
     inner: tuple
     radius_m: float = 20000.0             # end of the mid region (the textured landscape)
-    apron_m: float = 60000.0              # end of the ground: past the horizon
+    apron_m: float = 60000.0              # end of the apron texture (30 m/px); beyond it its edge colours continue
+    horizon_m: float = 150000.0           # end of the ground: past the horizon of a camera at 1.5 km
     seam_step_m: float = 20.0             # perimeter spacing at the seam (columns)
     overlap_m: float = 5.0                # the first row lies this far inside the twin, under its ground
     sink_m: float = 0.5                   # the ring is this far under the twin's ground at the seam
@@ -121,10 +123,11 @@ def star_grid(spec: RingSpec) -> RingGrid:
     d = np.linalg.norm(v, axis=1)
     u = v / d[:, None]
     M = len(P)
-    offs = row_offsets(float(d.min()), spec.apron_m, spec.seam_step_m, M)
+    end = max(spec.horizon_m, spec.apron_m)
+    offs = row_offsets(float(d.min()), end, spec.seam_step_m, M)
     # per column, stretch the offsets so every column ends on the apron circle
-    total0 = spec.apron_m - float(d.min())
-    scale = (spec.apron_m - d) / total0                      # (M,)
+    total0 = end - float(d.min())
+    scale = (end - d) / total0                               # (M,)
     rows = [-np.full(M, spec.overlap_m)]                      # under the twin
     for o in offs:
         # offsets inside blend_m stay exact (the seam fade works in metres); beyond, they ease into the stretch
@@ -341,7 +344,8 @@ class Region:
     def uv(self, xy: np.ndarray) -> np.ndarray:
         """Top-down UVs (image row 0 = north), as the twin's own photo tiles."""
         x0, y0, x1, y1 = self.tex
-        return np.column_stack([(xy[:, 0] - x0) / (x1 - x0), (y1 - xy[:, 1]) / (y1 - y0)])
+        uv = np.column_stack([(xy[:, 0] - x0) / (x1 - x0), (y1 - xy[:, 1]) / (y1 - y0)])
+        return np.clip(uv, 0.0, 1.0) if self.kind == "apron" else uv     # past the apron photo: its edge
 
 
 def regions_for(spec: RingSpec) -> list:
@@ -370,7 +374,8 @@ def regions_for(spec: RingSpec) -> list:
                       (cx - r - pad_mid, cy - r - pad_mid, cx + r + pad_mid, cy + r + pad_mid), spec.mid_px, "mid"))
     a = spec.apron_m
     pad_ap = 2.0 * a * 2 * math.pi / 360 + 2000.0
-    out.append(Region("fr_apron", (cx - a - pad_ap, cy - a - pad_ap, cx + a + pad_ap, cy + a + pad_ap),
+    big = max(spec.horizon_m, a) * 2 + pad_ap
+    out.append(Region("fr_apron", (cx - big, cy - big, cx + big, cy + big),
                       (cx - a - pad_ap, cy - a - pad_ap, cx + a + pad_ap, cy + a + pad_ap), spec.apron_px, "apron"))
     return out
 
@@ -691,12 +696,17 @@ def ground_orm(px: int = 4, rough: float = 0.92) -> np.ndarray:
 
 def haze_settings(radius_m: float) -> dict:
     """Atmosphere settings that fade the ring into the sky like a real view (applied by ue/bake_far_ring.py on the
-    level's sky; the runtime weather does not touch them): the aerial perspective is scaled so the ring's end at
-    ``radius_m`` is about as hazed as ~60 km of clear air (a visibility of some 20-30 km, typical of the lowlands).
-    The second height-fog layer stays off: on win5090 (2026-11-28) a 0.004 layer drew a dark band along the horizon
-    (the fog's in-scattering colour is darker than the sky there). tools/far_ring.py --haze overrides."""
-    return {"aerial_perspective_view_distance_scale": round(max(1.0, 60000.0 / max(radius_m, 1.0)), 2),
-            "second_fog_density": 0.0, "second_fog_height_falloff": 0.05, "second_fog_height_offset": 0.0}
+    level's sky; the runtime weather does not touch them), tuned on win5090 from 400 m (2026-11-28):
+
+    * the height fog takes the sky's full light (``fog_sky_ambient_scale`` 1). Town10's 0.14, copied into every
+      twin's sky, made distant fog near-black: at tens of kilometres the fog is all a camera sees, and the horizon was
+      a thick dark band;
+    * a thin second fog layer (0.002, falloff 0.05) gives the whitish haze over the land at every distance;
+    * the sky atmosphere's aerial perspective at its physical scale (1): scaled up, its look-up table ends at
+      96 km / scale and land beyond it (from 32 km at scale 3) lost its haze and showed as a darker band.
+    ``radius_m`` is kept for callers; tools/far_ring.py --haze overrides."""
+    return {"aerial_perspective_view_distance_scale": 1.0, "second_fog_density": 0.002,
+            "second_fog_height_falloff": 0.05, "second_fog_height_offset": 0.0, "fog_sky_ambient_scale": 1.0}
 
 
 @dataclass
