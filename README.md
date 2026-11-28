@@ -141,6 +141,7 @@ meshes):
   (527 m2); EhvCentre: 2,429 (3,632 m2); the other twins 344 (Salamanca) to 2,338 (Shibuya).
 - **paving** (`tools/road_paving.py`): brick and sett streets (OSM `surface`) paved in the road surface itself
   (herringbone clinkers in the Netherlands, grey pavers elsewhere, setts), no overlay slabs.
+- **far ring** (`tools/far_ring.py`): the real landscape around the twin out to the horizon (below).
 
 **TU/e campus landmarks** (TUeCampus, `tools/landmarks.py`), each from measured data plus published descriptions;
 what is assumed is said in the code. Atlas: the glass curtain wall with fins (Team V), revolving doors at the top of
@@ -340,6 +341,53 @@ builders), load in a CARLA 1.0 server (371-400 spawn points, 20 of 20 navigation
 co-simulated trial each (RTF 0.74-0.95, no collisions). Two sidewalk samples in Salamanca and one in Helsinki are
 still blocked (a wall where a sidewalk lane leaves a trimmed building; at a steep stair).
 
+#### The landscape to the horizon (far ring)
+
+A twin is a kilometre or so of city; beyond its last tile an aerial or long view used to end in a black ground plane
+(the cloud bases near the horizon then read as mountains). `tools/far_ring.py` builds the real landscape around it,
+and `twinmodel twin` runs it for every new twin (step `farring`; `--skip farring` leaves it out):
+
+```sh
+python tools/far_ring.py build/ehv_centre/ue                           # -> ue/far_ring/, named in the manifest
+python tools/far_ring.py ~/campus-work/v7/ehv_centre/ue --out ~/farring/ehv_centre --no-record   # export untouched
+```
+
+- **ground**: one watertight mesh from 5 m inside the twin's edge to 60 km (past the horizon of a drone at 150 m):
+  columns every 20 m along the twin's perimeter, rows out along rays from its centre with a step that grows with the
+  distance (cells stay about square; no T-junctions, no cracks; about 0.15 M triangles). Heights from the national
+  terrain model where it can be asked for coarse (AHN through PDOK's WCS, GSI's DEM tiles), else the AWS Terrain
+  Tiles; holes (buildings, water, the land past a border) filled from the next coarser layer; the Earth's curvature
+  (with refraction) taken off, 27 m at 20 km. At the seam the ring lies 0.5 m under the twin's lowest ground vertex,
+  the correction fading out over 300 m: no gap, no black band, no z-fighting.
+- **aerial photo**: the twin's own national providers (`twinmodel/regions.py`) at about 1 m/px to 2.5 km beyond the
+  twin (at most nine 4096 px tiles; a city-sized twin gets a coarser photo), 5 m/px to 20 km (one 8192 px texture)
+  and 30 m/px to 60 km; pixel by pixel in plan order, then the **Sentinel-2 cloudless 2016** mosaic by EOX (CC BY 4.0;
+  the later years are non-commercial and never used) for what is left, its colours matched to the national photo.
+  Only large blank areas count as no data (a white roof stays). No Google, Bing or ESRI imagery.
+- **buildings**: LoD1 prisms to 3 km beyond the twin, merged per photo tile: the Netherlands from the 3DBAG WFS
+  (LoD 1.2 footprint, 70th-percentile roof height), elsewhere Overture Maps, else OSM through Overpass (height or
+  levels, else a guess by area and region); small footprints become their rotated rectangle, the rest simplified to
+  1 m. Roofs carry the aerial photo of their tile (the tile's own material), walls three window-grid facade
+  textures in the twin's own facade colours. Nothing that touches the twin's ground is drawn twice.
+- **trees**: ESA WorldCover 2021 (10 m, CC BY 4.0) tree cover as a 2.5-D canopy to 8 km: a raised heightfield over
+  the forest cells (20 m, 40 m beyond the near photo) whose edges slope to just under the ground, about 15 m high
+  with a smooth variation, textured from the aerial photo (crowns from above, tree lines on the horizon).
+- **haze**: `far_ring.json` carries the level sky's aerial-perspective distance scale (3: the ring's end looks as
+  hazed as ~60 km of clear air) and a thin second height-fog layer; the runtime weather touches neither. Starting
+  values, to be checked against real views.
+- **performance**: about 30 Nanite meshes and 9 materials, no collision, no distance fields, kept out of Lumen's
+  dynamic lighting, always loaded (World Partition never streams the landscape out); about 100 MB of textures on the
+  GPU (BC1 with mips). `ATTRIBUTION_far_ring.md` lists every source; the bake appends it to the level's
+  `ATTRIBUTION.md`.
+
+`ue/bake_far_ring.py` puts a ring into a level that is already baked (`--far-ring <dir>/far_ring.json --name
+<Twin>`; a re-run replaces it), and `bake_level.py` places the one its manifest names (`--far-ring none`: no ring).
+A generated OpenDRIVE map (coupled-carla's map maker) gets its ring with `--georef/--offset` (the map's frame),
+`--inner`, `--seam-points` (its scenery ground tiles) and `--z-offset` (minus its terrain base); `bake_far_ring.py
+--assets-only` imports it under `/Game/Carla/Static/<Semantic>/FarRing/<Map>/` for coupled-carla to spawn at run
+time. `tools/far_ring_stills.py` renders drone-height stills of a level with and without its ring and records the
+frame time and GPU memory.
+
 ### 3. Bake the Unreal level
 
 Run inside the CARLA editor as a commandlet.
@@ -362,6 +410,7 @@ This imports the meshes with Nanite and complex-as-simple collision, places one 
 | `--no-tm-cache` | skip the Traffic Manager cache |
 | `--python-bin` | interpreter holding the CARLA wheel, when the editor's own Python does not |
 | `--no-nanite` | import without Nanite |
+| `--far-ring` | `far_ring.json` to place (default `auto`: the one the manifest names; `none`: no landscape ring) |
 
 The level is then loadable in the editor and in a CARLA server.
 

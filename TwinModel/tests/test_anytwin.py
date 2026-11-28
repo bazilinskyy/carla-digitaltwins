@@ -550,6 +550,14 @@ def test_twin_runs_the_steps_and_writes_credits(monkeypatch, tmp_path, capsys):
             m = json.loads((out / "ue" / "manifest.json").read_text())
             m["stats"]["ground_photo"] = {"tiles": 16}
             (out / "ue" / "manifest.json").write_text(json.dumps(m))
+        if cmd[1].endswith("far_ring.py"):
+            (out / "ue" / "far_ring").mkdir(parents=True, exist_ok=True)
+            (out / "ue" / "far_ring" / "far_ring.json").write_text("{}")
+            m = json.loads((out / "ue" / "manifest.json").read_text())
+            m["far_ring"] = "far_ring/far_ring.json"
+            m["stats"]["far_ring"] = {"providers": ["aws_terrain", "ign_es", "eox_s2cloudless_2016", "esa_worldcover"],
+                                      "triangles": 1000, "buildings": 5}
+            (out / "ue" / "manifest.json").write_text(json.dumps(m))
         return {"rc": 0, "seconds": 1.0, "peak_rss_gb": 0.0, "killed": None, "tail": []}
     monkeypatch.setattr(twin, "run", fake_run)
     from twinmodel import cli
@@ -558,12 +566,14 @@ def test_twin_runs_the_steps_and_writes_credits(monkeypatch, tmp_path, capsys):
     assert args.func(args) == 0
     steps = [c[c.index("-m") + 2] if "-m" in c else Path(c[1]).name for c in ran]
     assert steps == ["build", "bake-export", "real_buildings.py", "ground_photo.py", "road_clearance.py",
-                     "landmarks.py", "surface_gaps.py", "road_paving.py"]
+                     "landmarks.py", "surface_gaps.py", "road_paving.py", "far_ring.py"]
+    assert "--country" in ran[-1] and "ES" in ran[-1]
     text = capsys.readouterr().out
     assert "[twin] done build: terrain ign_wcs 790-810 m, photo ign_es" in text
     assert "[twin] skip bake:" in text and "validation findings" in text
     attr = (out / "ue" / "ATTRIBUTION.md").read_text()
     assert "Catastro" in attr and "PNOA" in attr
+    assert "WorldCover" in attr and "Sentinel-2 cloudless 2016" in attr       # the far ring's sources
     assert json.loads((out / "ue" / "manifest.json").read_text())["attribution"] == "ATTRIBUTION.md"
     summ = json.loads((out / "twin.json").read_text())
     assert summ["level"] == "/Game/Carla/Maps/Twins/Sal/Sal" and summ["buildings"] == 3

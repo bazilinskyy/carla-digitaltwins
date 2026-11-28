@@ -21,6 +21,9 @@ Runs the whole pipeline with the best open data of the place's country (twinmode
               showed through as dark slits across the street)
 5e. paving   ``tools/road_paving.py``: brick and sett streets (OSM surface) paved in the road surface itself, the
               OpenDRIVE marked so coupled-carla lays no overlay slabs
+5f. far ring ``tools/far_ring.py``: the real landscape around the twin out to the horizon (terrain, aerial photo,
+              low-LOD buildings to 3 km, forest canopy to 8 km, ground to 60 km) in <out>/ue/far_ring/, named in the
+              manifest so the bake places it (--skip farring: none; aerial and long views then end at the twin)
 6. credits    ATTRIBUTION.md (every source with its licence), copied next to the level by the bake
 7. bake       ``ue/bake_level.py`` in the CARLA 1.0 editor (--bake; needs a CARLA ue58-dev source build with
               the editor), under a memory watchdog; the level is /Game/Carla/Maps/Twins/<Name>/<Name>
@@ -62,6 +65,7 @@ STEPS = [
     ("detail", "Adding entrances, steps and open ground floors from OpenStreetMap"),
     ("gaps", "Closing gaps between road and pavement surfaces"),
     ("paving", "Paving brick and cobblestone streets in the road surface"),
+    ("farring", "Building the real landscape around the twin out to the horizon"),
     ("credits", "Writing the data credits"),
     ("bake", "Baking the CARLA 1.0 level in the Unreal editor"),
     ("nav", "Building the pedestrian navigation (two more editor runs)"),
@@ -364,6 +368,11 @@ def twin(args) -> int:
         pcmd = [py, TOOLS / "road_paving.py", out / "ue", "--region", (iso2 or "").upper(), "--xodr", xodr, xodr]
         if not step("paving", pcmd, lambda: False, lambda: _paving_text(man_path)):
             say("note", "paving", "paved streets keep asphalt (coupled-carla lays its overlay slabs)")
+        fcmd = [py, TOOLS / "far_ring.py", out / "ue"] + (["--country", iso2] if iso2 else [])
+        if not step("farring", fcmd, lambda: (out / "ue" / "far_ring" / "far_ring.json").exists()
+                    and bool((_json(man_path) or {}).get("far_ring")),
+                    lambda: _farring_text(man_path)):
+            say("note", "farring", "no landscape ring: aerial and long views end at the twin's edge")
     # 6. credits
     say("start", "credits", dict(STEPS)["credits"])
     man = _json(man_path) or {}
@@ -531,6 +540,12 @@ def _paving_text(man_path: Path) -> str:
     p = ((_json(man_path) or {}).get("paving") or {})
     m2 = p.get("paved_m2") or p.get("report", {}).get("paved_m2") or {}
     return ", ".join(f"{k} {v:,.0f} m2" for k, v in m2.items()) or "no brick or sett streets here"
+
+
+def _farring_text(man_path: Path) -> str:
+    st = ((_json(man_path) or {}).get("stats") or {}).get("far_ring") or {}
+    return (f"{st.get('triangles', 0):,} triangles, {st.get('buildings', 0):,} buildings, from "
+            f"{', '.join(st.get('providers') or []) or 'no data'}")
 
 
 def _bake_text(out: Path) -> str:

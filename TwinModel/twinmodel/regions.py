@@ -185,6 +185,15 @@ SOURCES = {
                  "CC BY 4.0", "https://www.catastro.hacienda.gob.es/webinspire/index.html"),
     "bdtopo": ("IGN France BD TOPO buildings (height, floors, year, use)", "Licence Ouverte 2.0 (Etalab)",
                "https://geoservices.ign.fr/bdtopo"),
+    # far landscape ring (tools/far_ring.py; twinmodel.ingest.farring_data)
+    "eox_s2cloudless_2016": ("Sentinel-2 cloudless 2016 by EOX IT Services GmbH (contains modified Copernicus "
+                             "Sentinel data 2016)", "CC BY 4.0", "https://s2maps.eu"),
+    "esa_worldcover": ("ESA WorldCover 10 m 2021 v200 (contains modified Copernicus Sentinel data 2021)", "CC BY 4.0",
+                       "https://esa-worldcover.org"),
+    "3dbag_wfs": ("3DBAG LoD 1.2 footprints and heights (TU Delft 3D geoinformation; BAG + AHN), WFS", "CC BY 4.0",
+                  "https://3dbag.nl"),
+    "osm_overpass": ("OpenStreetMap contributors (building footprints, heights and levels, via Overpass)",
+                     "ODbL 1.0", "https://www.openstreetmap.org/copyright"),
     "overture": ("Overture Maps Foundation buildings (OpenStreetMap, Esri Community Maps, Microsoft, Google, "
                  "national agencies)", "ODbL 1.0 (OSM-derived) / CDLA Permissive 2.0",
                  "https://docs.overturemaps.org/attribution/"),
@@ -216,6 +225,7 @@ def used_sources(report: Optional[dict], manifest: Optional[dict]) -> list:
     used += [p for p in gp.get("providers") or () if p in SOURCES]     # tools/ground_photo.py (ortho providers)
     if gp.get("credit") and any("AHN" in c for c in gp["credit"]):
         used.append("ahn_wcs")
+    used += [p for p in (st.get("far_ring") or {}).get("providers") or () if p in SOURCES]   # tools/far_ring.py
     out = []
     for u in used:
         if u not in out:

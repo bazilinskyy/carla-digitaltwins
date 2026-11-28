@@ -25,6 +25,8 @@ What it does (DESIGN.md §Baker):
                          PlayerStart, BP_Carla_Sky)
   4. OpenDRIVE           <Content>/Carla/Maps/Twins/<Name>/OpenDrive/<Name>.xodr, which is where
                          UOpenDrive::GetXODR looks for a level saved under Maps/Twins/<Name>/
+  3b. far ring          the landscape around the twin out to the horizon (manifest ``far_ring`` or --far-ring:
+                         tools/far_ring.py's far_ring.json), placed by bake_far_ring.add_ring
   4a. credits           <Content>/Carla/Maps/Twins/<Name>/ATTRIBUTION.md (manifest ``attribution``) and the
                         place record place.json (manifest ``place``: the level's country for stage_sidecars.py)
   4b. TM cache          <Content>/Carla/Maps/Twins/<Name>/TM/<Name>.bin, so a connecting client
@@ -1729,6 +1731,9 @@ def main(argv):
                     help="facades on the plain textured parent: no lit windows at night")
     ap.add_argument("--roof-material", default=None,
                     help="material path for the procedural roof caps (default: the twin's sidewalk MIC)")
+    ap.add_argument("--far-ring", default="auto",
+                    help="far_ring.json (tools/far_ring.py) to add the landscape around the twin to the level "
+                         "(bake_far_ring.py); auto: the one the manifest names, if any; none: no ring")
     args = ap.parse_args(argv)
 
     t_start = time.time()
@@ -1804,9 +1809,24 @@ def main(argv):
     if args.buildings == "procedural":
         roof_mat = load_asset(args.roof_material) if args.roof_material else None
         report["procedural_buildings"] = place_buildings(world, manifest, name, mats, roof_mat)
+    ring_path = None
+    if args.far_ring == "auto" and manifest.get("far_ring"):
+        ring_path = os.path.join(os.path.dirname(manifest["_path"]), manifest["far_ring"])
+    elif args.far_ring not in ("auto", "none"):
+        ring_path = args.far_ring
+    if ring_path:
+        if os.path.exists(ring_path):
+            import bake_far_ring
+            report["far_ring"] = bake_far_ring.add_ring(world, ring_path, name, args.map_root)
+        else:
+            warn("far ring %s not found: the level has no landscape beyond the twin" % ring_path)
     xodr = copy_xodr(manifest, name, args.map_root, args.server_signs)
     report["xodr"] = xodr
     report["attribution"] = copy_attribution(manifest, name, args.map_root)
+    if report.get("far_ring"):     # the copy above replaced the file: the ring's credits again
+        import bake_far_ring
+        report["far_ring"]["attribution"] = bake_far_ring.append_attribution(
+            bake_far_ring.load_ring(ring_path), name, args.map_root)
     report["place"] = copy_place(manifest, name, args.map_root)
     report["tm_cache"] = (None if args.no_tm_cache
                           else cook_tm_cache(xodr, name, args.map_root, args.python_bin))
