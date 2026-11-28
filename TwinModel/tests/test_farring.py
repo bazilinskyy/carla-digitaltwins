@@ -229,3 +229,11 @@ def test_ring_credits_are_appended_once_beside_the_level(monkeypatch, tmp_path):
     text = (level / "ATTRIBUTION.md").read_text()
     assert text.startswith("# EhvCentre") and "- OSM" in text
     assert text.count("ESA WorldCover") == 1 and text.count(bfr.ATTR_BEGIN) == 1
+
+
+def test_whole_twin_only_for_twins_up_to_3_km(monkeypatch, tmp_path):
+    bfr = _bake_far_ring(monkeypatch, tmp_path)
+    city = {"spec": {"inner": [-4545.0, -3960.0, 4557.0, 3957.0]}}       # EhvCity: keeps streaming (HLODs)
+    assert bfr.twin_size_m(city) > bfr.WHOLE_TWIN_MAX_M
+    assert bfr.load_whole_twin(city, "auto") == 0
+    assert bfr.load_whole_twin({"spec": {"inner": list(RECT)}}, "off") == 0

@@ -17,6 +17,9 @@ What it does:
                              canopy only, kept out of Lumen's distance-field and dynamic indirect lighting
   4. haze                    the level sky's SkyAtmosphere aerial perspective scale and the height fog's second
                              layer (far_ring.json ``haze``; the runtime weather does not touch either)
+  4b. whole twin              a twin up to 3 km gets its own meshes always loaded (World Partition streamed only a
+                             few hundred metres around the vehicles and the spectator: beyond, the twin rendered as a
+                             dark empty plane from a drone); a city-sized twin keeps streaming with its HLODs
   5. credits                 the ring's sources appended to the level's ATTRIBUTION.md (a marked section, replaced on
                              a re-run)
 Re-running replaces the previous ring (actors labelled FR_* in Twin/FarRing, assets re-imported).
@@ -212,6 +215,49 @@ def prepare_assets(ring, name, mat_dir, tex_dir, mesh_root, rep, skip_import=Fal
     return paths, mats
 
 
+WHOLE_TWIN_MAX_M = 3000.0   # a twin up to this size stays loaded whole; a city-sized one relies on its HLODs
+
+
+def twin_size_m(ring):
+    x0, y0, x1, y1 = ring.get("spec", {}).get("inner") or (0, 0, 0, 0)
+    return max(x1 - x0, y1 - y0)
+
+
+def load_whole_twin(ring, mode="auto"):
+    """Make the twin's own meshes always loaded (is_spatially_loaded off on every actor in the Twin/* folders).
+
+    World Partition streams a level's cells only around the streaming sources (vehicles, walkers, the spectator),
+    a few hundred metres; a camera high up or far from them saw the twin end there in a dark empty plane (the
+    "black ground plane" in the drone clip, 2026-11-28 stills), with the far ring only beyond the twin. A twin of a
+    kilometre or two is a few hundred MB of Nanite meshes: cheaper to keep loaded than to show empty. ``mode``:
+    auto (twins up to WHOLE_TWIN_MAX_M), on, off. Returns how many actors changed."""
+    size = twin_size_m(ring)
+    if mode == "off" or (mode == "auto" and not 0 < size <= WHOLE_TWIN_MAX_M):
+        log("twin %.0f m: its cells keep streaming (mode %s)" % (size, mode))
+        return 0
+    try:   # a commandlet starts with the always-loaded actors only: load the rest first
+        descs = unreal.WorldPartitionBlueprintLibrary.get_intersecting_actor_descs(
+            unreal.Box(unreal.Vector(-1e7, -1e7, -1e6), unreal.Vector(1e7, 1e7, 1e6)))
+        if descs:
+            unreal.WorldPartitionBlueprintLibrary.load_actors([d.guid for d in descs])
+    except Exception as exc:
+        warn("loading the twin's actors: %s" % exc)
+    sub = unreal.get_editor_subsystem(unreal.EditorActorSubsystem)
+    n = 0
+    for a in sub.get_all_level_actors():
+        try:
+            folder = str(a.get_folder_path())
+            if not folder.startswith("Twin/") or folder.startswith(FOLDER):
+                continue
+            if a.get_editor_property("is_spatially_loaded"):
+                a.set_editor_property("is_spatially_loaded", False)
+                n += 1
+        except Exception:
+            continue
+    log("twin %.0f m: %d actors made always loaded" % (size, n))
+    return n
+
+
 def add_ring(world, ring_path, name, map_root=bl.MAP_ROOT, mesh_root=MESH_ROOT, skip_import=False):
     """Import and place the ring in the open level; returns a report dict (the caller saves)."""
     t0 = time.time()
@@ -253,6 +299,7 @@ def add_ring(world, ring_path, name, map_root=bl.MAP_ROOT, mesh_root=MESH_ROOT, 
         placed += 1
     rep["actors_placed"] = placed
     rep["haze"] = apply_haze(ring.get("haze") or {})
+    rep["twin_always_loaded"] = load_whole_twin(ring, os.environ.get("FAR_RING_WHOLE_TWIN", "auto"))
     rep["attribution"] = append_attribution(ring, name, map_root)
     rep["triangles"] = sum(int(v.get("triangles") or 0) for v in rep["assets"].values())
     rep["materials"] = len(mats)
@@ -269,6 +316,8 @@ def main(argv):
     ap.add_argument("--map-root", default=bl.MAP_ROOT)
     ap.add_argument("--mesh-root", default=MESH_ROOT)
     ap.add_argument("--skip-import", action="store_true")
+    ap.add_argument("--whole-twin", choices=("auto", "on", "off"), default="auto",
+                    help="keep the twin's own meshes always loaded (auto: twins up to %.0f m)" % WHOLE_TWIN_MAX_M)
     ap.add_argument("--report", default=None)
     ap.add_argument("--assets-only", action="store_true",
                     help="import the meshes and materials only, into no level: a generated map's ring, spawned at run "
@@ -294,6 +343,7 @@ def main(argv):
     if not les.load_level(level):
         raise RuntimeError("cannot load " + level)
     world = unreal.get_editor_subsystem(unreal.UnrealEditorSubsystem).get_editor_world()
+    os.environ["FAR_RING_WHOLE_TWIN"] = args.whole_twin
     rep = add_ring(world, args.far_ring, args.name, args.map_root, args.mesh_root, args.skip_import)
     rep["level_saved"] = bool(bl.save_all())
     out = args.report or os.path.join(os.path.dirname(os.path.abspath(args.far_ring)), "bake_far_ring_report.json")
