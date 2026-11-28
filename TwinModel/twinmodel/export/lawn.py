@@ -39,7 +39,10 @@ MIN_AREA_M2 = 2.0        # smaller green specks (a planter, a green car) are not
 CLOSE_M = 0.9            # closes the joints of a lawn's mown stripes and its shadows
 FEATHER_M = 0.35         # soft lawn edge
 TINT_SMOOTH_M = 0.8      # the tint varies over about a metre, not per photo texel
-TINT_LUM = (0.6, 1.4)    # brightness range of the tint
+TINT_LUM = (0.75, 1.25)  # brightness range of the tint (relative to the tile's median lawn, display values)
+BASE_TINT = (0.82, 0.92, 1.05)   # Grass004 is olive-yellow (96, 109, 48); a street-level lawn is greener
+GAMMA = 2.2              # the tint multiplies linear albedo in the material: display ratios are raised to this
+LINE_LUM = 1.35          # brighter than this share of the lawn median and grey: painted lines, paths, kerbs
 DRY_RG = (0.88, 1.05)    # red/green of a lawn: green at the first, fully dry (straw) at the second
 DRY_TINT = (1.30, 1.06, 0.72)   # straw relative to the grass texture
 OUT_PX = 1024            # mask/tint texture per tile (24 cm per texel on a 250 m tile)
@@ -112,10 +115,14 @@ def lawn_mask(img: np.ndarray, px_m: float, building: np.ndarray | None = None,
         ok[1:] = share >= CANOPY_RING_LAWN
         lawn |= ok[lab]
     k = max(1, int(round(CLOSE_M / px_m / 2)))
-    lawn = ndimage.binary_closing(lawn, iterations=k) & free
+    lines = np.zeros_like(free)
+    if open_lawn.sum() * px_m * px_m >= 4.0:      # neither the closing nor the hole fill grasses over painted lines
+        sat = (img.max(axis=-1) - img.min(axis=-1)) / np.maximum(img.max(axis=-1), 1.0)
+        lines = (lum > LINE_LUM * ref) & (sat < 0.18)
+    lawn = ndimage.binary_closing(lawn, iterations=k) & free & ~lines
     lawn = ndimage.binary_opening(lawn, iterations=1)
     lawn = _drop_small(lawn, px_m, MIN_AREA_M2)
-    holes = ndimage.binary_fill_holes(lawn) & ~lawn & free
+    holes = ndimage.binary_fill_holes(lawn) & ~lawn & free & ~lines
     if holes.any():
         lawn |= _drop_small(holes, px_m, 0.0) & ~_drop_small(holes, px_m, HOLE_M2)
     lawn |= verge
@@ -129,12 +136,15 @@ def lawn_mask(img: np.ndarray, px_m: float, building: np.ndarray | None = None,
 
 
 def lawn_tint(img: np.ndarray, mask: np.ndarray, px_m: float) -> np.ndarray:
-    """HxWx3 float32 multiplier for the grass texture: the photo's lawn brightness (relative to the tile's
-    median lawn) and dryness; 1.0 outside the lawns and where the tile has too little lawn to measure."""
+    """HxWx3 float32 multiplier of the grass texture's linear albedo: BASE_TINT, the photo's lawn brightness
+    (relative to the tile's median lawn) and dryness, measured on the green pixels only (not the painted lines or
+    shadows a lawn mask closes over), as display ratios raised to GAMMA. Away from measurable lawn: BASE_TINT."""
     img = np.asarray(img, dtype=np.float32)
     h, w = img.shape[:2]
-    out = np.ones((h, w, 3), np.float32)
-    m = mask > 0.5
+    base = np.asarray(BASE_TINT, np.float32) ** GAMMA
+    out = np.broadcast_to(base, (h, w, 3)).astype(np.float32)
+    bg = img[..., 2] / np.maximum(img[..., 1], 1.0)
+    m = (mask > 0.5) & (exg(img) > EXG_MIN) & (bg < BG_MAX)
     if m.sum() < 50:
         return out
     s = max(0.5, TINT_SMOOTH_M / px_m / 2.0)
@@ -146,9 +156,9 @@ def lawn_tint(img: np.ndarray, mask: np.ndarray, px_m: float) -> np.ndarray:
     rg = sm[..., 0] / np.maximum(sm[..., 1], 1.0)
     dry = np.clip((rg - DRY_RG[0]) / (DRY_RG[1] - DRY_RG[0]), 0.0, 1.0)
     straw = np.asarray(DRY_TINT, np.float32)
-    tint = k[..., None] * (1.0 + dry[..., None] * (straw - 1.0))
-    a = np.clip(wgt * 2.0, 0.0, 1.0)[..., None]          # fade to 1.0 away from lawn (no measurement there)
-    return a * tint + (1.0 - a) * out
+    tint = (np.asarray(BASE_TINT, np.float32) * k[..., None] * (1.0 + dry[..., None] * (straw - 1.0))) ** GAMMA
+    a = np.clip(wgt * 2.0, 0.0, 1.0)[..., None]          # fade to the base tint away from lawn (nothing measured)
+    return np.clip(a * tint + (1.0 - a) * out, 0.0, 2.0)
 
 
 def pack(mask: np.ndarray, tint: np.ndarray, out_px: int = OUT_PX) -> np.ndarray:
@@ -177,8 +187,9 @@ def pack(mask: np.ndarray, tint: np.ndarray, out_px: int = OUT_PX) -> np.ndarray
 
 
 def plain(out_px: int = 4) -> np.ndarray:
-    """A lawn texture that is all lawn with no tint (verges on tiles without a photo)."""
-    out = np.full((out_px, out_px, 4), 128, np.uint8)
+    """A lawn texture that is all lawn with the base tint (verges on tiles without a photo)."""
+    out = np.empty((out_px, out_px, 4), np.uint8)
+    out[..., :3] = np.round(np.asarray(BASE_TINT) ** GAMMA * 0.5 * 255).astype(np.uint8)
     out[..., 3] = 255
     return out
 

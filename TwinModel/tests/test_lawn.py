@@ -101,12 +101,21 @@ def test_tint_follows_brightness_and_dryness_never_the_hue():
     img[:, 100:] = _img((200, 100), (135.0, 128.0, 90.0), seed=7)     # a dry, straw-coloured half
     m = np.ones(img.shape[:2], np.float32)
     t = lawn.lawn_tint(img, m, PX_M)
-    green, dry = t[100, 30], t[100, 170]
-    assert abs(green[0] - green[1]) < 0.05                  # the green half: neutral (no haze hue carried over)
+    base = np.asarray(lawn.BASE_TINT) ** lawn.GAMMA
+    green, dry = t[100, 30] / base, t[100, 170] / base
+    assert abs(green[0] - green[1]) < 0.05                  # the green half: the base tint only (no haze hue)
     assert dry[0] > dry[1] > dry[2]                         # the dry half: towards straw
-    assert lawn.TINT_LUM[0] <= t.min() and t.max() <= lawn.TINT_LUM[1] * max(lawn.DRY_TINT) + 1e-5
-    # no lawn: neutral
-    assert np.allclose(lawn.lawn_tint(img, np.zeros_like(m), PX_M), 1.0)
+    assert 0.0 <= t.min() and t.max() <= 2.0                # fits the texture (RGB / 2)
+    # no lawn: the base tint
+    assert np.allclose(lawn.lawn_tint(img, np.zeros_like(m), PX_M), base)
+
+
+def test_painted_lines_on_a_pitch_stay_the_photo():
+    img = _img((240, 240), LAWN_RGB, seed=8)
+    img[:, 118:122] = (235.0, 238.0, 232.0)    # a 0.5 m white line across the lawn
+    img[60:64, 30:90] = (235.0, 238.0, 232.0)  # and a short one inside it (a hole the fill must leave)
+    m = lawn.lawn_mask(img, PX_M)
+    assert m[120, 120] < 0.5 and m[62, 60] < 0.5 and m[120, 60] == 1.0
 
 
 def test_pack_halves_the_tint_and_stores_the_mask_in_alpha():
@@ -118,7 +127,7 @@ def test_pack_halves_the_tint_and_stores_the_mask_in_alpha():
     assert p.shape == (1024, 1024, 4) and p.dtype == np.uint8
     assert p[10, 10, 3] == 255 and p[1000, 10, 3] == 0
     assert p[10, 10, 0] == round(1.4 * 0.5 * 255) and p[10, 10, 1] == round(0.5 * 255)
-    assert (lawn.plain()[..., :3] == 128).all() and (lawn.plain()[..., 3] == 255).all()
+    assert (lawn.plain()[..., 3] == 255).all() and lawn.plain()[0, 0, 1] > lawn.plain()[0, 0, 0]
 
 
 def test_macro_noise_tiles_seamlessly_and_spans_the_range():
