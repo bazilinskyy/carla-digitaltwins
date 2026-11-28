@@ -38,6 +38,7 @@ GROUND_KINDS = ("groundplane", "ground", "verge", "drivable", "sidewalk", "parki
 SEMANTIC = {"farring_ground": "Terrain", "farring_roofs": "Building", "farring_walls": "Building",
             "farring_canopy": "Vegetation"}
 SHADOWS = {"farring_ground": False, "farring_roofs": True, "farring_walls": True, "farring_canopy": True}
+# (only in the near photo tiles: beyond 2.5 km shadows add cost and nothing a camera can see through the haze)
 
 
 def say(msg):
@@ -144,7 +145,7 @@ def write_part(out: Path, name: str, part: fr.MeshPart, material: str, kind: str
     bbox = write_glb(out / rel, name, part.positions, nrm, part.uvs, part.faces, material)
     assets.append({"file": rel, "asset": name, "kind": kind, "semantic": SEMANTIC[kind], "material": material,
                    "region": region_key, "vertices": int(len(part.positions)), "triangles": part.n_tris,
-                   "cast_shadow": SHADOWS[kind], "bbox_ue": bbox})
+                   "cast_shadow": SHADOWS[kind] and region_key.startswith("fr_n"), "bbox_ue": bbox})
 
 
 def attribution(name: str, providers: list, extra_lines=()) -> str:
@@ -211,7 +212,7 @@ def build(args) -> int:
     # bounded texture memory: at most max_near_tiles near tiles (a city-sized twin gets a coarser near photo)
     side = max(rect[2] - rect[0], rect[3] - rect[1]) + 2000 * args.near_km
     per_side = max(1, int(math.floor(math.sqrt(args.max_near_tiles))))
-    near_res = max(args.near_res, side / (per_side * args.tex_px * 0.97))
+    near_res = max(args.near_res, 1.01 * side / (per_side * args.tex_px * 0.97))
     if near_res > args.near_res:
         say(f"near photo at {near_res:.2f} m/px (at most {per_side * per_side} near tiles of {args.tex_px} px)")
     # bounded ground: at most max_columns perimeter columns (a city-sized twin gets a coarser seam spacing)

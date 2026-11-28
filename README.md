@@ -353,7 +353,7 @@ python tools/far_ring.py ~/campus-work/v7/ehv_centre/ue --out ~/farring/ehv_cent
 ```
 
 - **ground**: one watertight mesh from 5 m inside the twin's edge to 60 km (past the horizon of a drone at 150 m):
-  columns every 20 m along the twin's perimeter, rows out along rays from its centre with a step that grows with the
+  columns every 20 m along the twin's perimeter (at most 600), rows out along rays from its centre with a step that grows with the
   distance (cells stay about square; no T-junctions, no cracks; about 0.15 M triangles). Heights from the national
   terrain model where it can be asked for coarse (AHN through PDOK's WCS, GSI's DEM tiles), else the AWS Terrain
   Tiles; holes (buildings, water, the land past a border) filled from the next coarser layer; the Earth's curvature
@@ -376,9 +376,28 @@ python tools/far_ring.py ~/campus-work/v7/ehv_centre/ue --out ~/farring/ehv_cent
   hazed as ~60 km of clear air) and a thin second height-fog layer; the runtime weather touches neither. Starting
   values, to be checked against real views.
 - **performance**: about 30 Nanite meshes and 9 materials, no collision, no distance fields, kept out of Lumen's
-  dynamic lighting, always loaded (World Partition never streams the landscape out); about 100 MB of textures on the
+  dynamic lighting, shadows only from the buildings and canopy of the near tiles, always loaded (World Partition never streams the landscape out); about 100 MB of textures on the
   GPU (BC1 with mips). `ATTRIBUTION_far_ring.md` lists every source; the bake appends it to the level's
   `ATTRIBUTION.md`.
+
+Rings built 2026-11-28 on mini (exports untouched; triangles in millions; seconds with the data downloads):
+
+| Level | Terrain | Photo | Buildings | Buildings to 3 km | Canopy cells | Triangles | s |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| TUeCampus, TUeCampusWin | AHN, Terrarium | PDOK, Sentinel-2 | 3DBAG WFS | 117,176 | 110,753 | 1.71 | 620 |
+| EhvCentre | AHN, Terrarium | PDOK, Sentinel-2 (Belgium) | 3DBAG WFS | 106,948 | 121,935 | 1.67 | 162 |
+| EhvCity (9.1 x 7.9 km) | AHN, Terrarium | PDOK (1.3 m/px near), Sentinel-2 | 3DBAG WFS | 89,376 | | 1.97 | 938 |
+| AmsterdamDam | AHN, Terrarium | PDOK, Sentinel-2 | 3DBAG WFS | 80,416 | 56,308 | 1.22 | 239 |
+| NycMidtown | Terrarium | NYS orthos, Sentinel-2 (New Jersey: NAIP timed out) | Overture | 39,644 | 27,063 | 0.82 | 887 |
+| HelsinkiSenate | Terrarium | Helsinki, MML, Sentinel-2 | Overture | 8,617 | 59,779 | 0.42 | 343 |
+| SalamancaPlaza | Terrarium | PNOA, Sentinel-2 | Overture | 17,333 | 20,050 | 0.43 | 460 |
+| ShibuyaCrossing | GSI DEM, Terrarium | GSI photo, Sentinel-2 | Overture | 135,068 | 23,365 | 1.71 | 597 |
+| ZurichHB | Terrarium | SWISSIMAGE, Sentinel-2 | Overture | 31,690 | 124,297 | 0.87 | 474 |
+| coupled-carla `maps/lyon` | Terrarium | BD ORTHO, Sentinel-2 | Overture | 54,472 | 98,438 | 1.28 | 494 |
+
+EhvCentre with its ring (lin5080, `-nullrhi` server, 2026-11-28): bake 138 s; 31 actors, 9 materials, about
+100 MB of BC1 textures; `load_world` 17.8 s (19.7 s before) and 6.8 s warm (11.1 s); server memory after the load
++0.4 GB (13.0 -> 13.5 GB), warm +0.6 GB. Rendered cost and the look: `tools/far_ring_stills.py` on win5090.
 
 `ue/bake_far_ring.py` puts a ring into a level that is already baked (`--far-ring <dir>/far_ring.json --name
 <Twin>`; a re-run replaces it), and `bake_level.py` places the one its manifest names (`--far-ring none`: no ring).
