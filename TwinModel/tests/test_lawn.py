@@ -197,3 +197,7 @@ def test_twin_materials_lawn_parameters_match_the_bake():
     for pname, *_ in tm.LAWN_SHARED.values():
         assert pname in json.dumps(tm.LAWN_SHARED)
     assert "MP_SPECULAR" in lawn_src and "LAWN_TEXTURE_PARAM" in lawn_src
+    # headless bakes give material instances no texture streaming data: twin textures are never streamed
+    assert '("never_stream", True)' in lawn_src and "twin_lawn.configure_texture(tex)" in src
+    fix = (UE / "twin_textures_never_stream.py").read_text()
+    assert '"/Game/Carla/Maps/Twins"' in fix and "never_stream" in fix

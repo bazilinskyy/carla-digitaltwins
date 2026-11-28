@@ -52,9 +52,15 @@ def _import(path, dest_dir, name, srgb, comp):
 
 
 def configure_texture(tex):
-    """World texture group (the project's anisotropy and streaming), never a virtual texture (the master samples
-    plain 2D textures; a VT would not compile against them)."""
-    for prop, val in (("virtual_texture_streaming", False),
+    """A twin texture's settings: World texture group (the project's anisotropy), never a virtual texture (the
+    masters sample plain 2D textures) and never streamed.
+
+    Never streamed because the bake runs headless (-nullrhi): a material instance made there gets no texture
+    streaming data (UE measures a material's UV scales by rendering it), so the streamer falls back to "the whole
+    texture covers the mesh" and keeps low mips; on a 250 m ground tile seen from a car the lawn's texels looked
+    3-4 times coarser than the photo's 12 cm (twin_salamanca.mp4, 2026-11-28), as the sign atlases did at 64 px a
+    sign (sign_textures_never_stream.py). A twin's own textures are a few hundred MB resident."""
+    for prop, val in (("virtual_texture_streaming", False), ("never_stream", True),
                       ("lod_group", unreal.TextureGroup.TEXTUREGROUP_WORLD)):
         try:
             tex.set_editor_property(prop, val)
