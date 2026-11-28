@@ -120,6 +120,31 @@ TEXTURE_PARAMS = {"base_color": "BaseColor", "normal": "Normal", "orm": "AO / Ro
                   "windows": "Window Lights"}   # windows: the night mask, only on NIGHT_PARENT
 TEXTURED_SCALARS = {"Scale X": 1.0, "Scale Y": 1.0}
 
+# --------------------------------------------------------------------------- lawns
+#
+# A ground tile whose texture entry says ``material: lawn`` (tools/ground_photo.py, twinmodel.export.lawn) sits on
+# the lawn master (ue/twin_lawn.py) instead of TEXTURED_PARENT: the tile's photo (BaseColor) where its lawn mask
+# (A of "Lawn Mask Tint") is 0, a tiling CC0 grass in world space, tinted by the mask texture's RGB x 2, where it is
+# 1. The master lives in a per-level folder under Carla/Static/*/Twins/<Name>, so every step that copies a level's
+# content (Carla/Static/*/Twins/<Name>, e.g. bake42's backup and the package jobs' level copies) takes it along.
+LAWN_DIR_FMT = "/Game/Carla/Static/Lawn/Twins/%s"
+LAWN_MASTER = "M_TwinLawn"
+LAWN_VERSION = "1"            # bump when the graph changes: the bake rebuilds a master with another version
+LAWN_TEXTURE_PARAM = "Lawn Mask Tint"
+LAWN_SHARED = {  # manifest lawn_material slot -> (texture object parameter, sRGB, compression, sampler type)
+    "albedo": ("Grass Albedo", True, "TC_DEFAULT", "SAMPLERTYPE_COLOR"),
+    "normal": ("Grass Normal", False, "TC_NORMALMAP", "SAMPLERTYPE_NORMAL"),
+    "roughness": ("Grass Roughness", False, "TC_MASKS", "SAMPLERTYPE_MASKS"),
+    "macro": ("Lawn Macro", False, "TC_MASKS", "SAMPLERTYPE_MASKS"),
+}
+LAWN_SCALARS = {"Grass Tile M": 1.6, "Macro A M": 23.0, "Macro B M": 71.0, "Lawn Specular": 0.3}
+TEXTURE_PARAMS["lawn"] = LAWN_TEXTURE_PARAM
+
+
+def is_lawn(entry):
+    """True for a manifest texture entry drawn with the lawn master."""
+    return bool(entry) and entry.get("material") == "lawn" and bool(entry.get("lawn"))
+
 # --------------------------------------------------------------------------- lit windows at night
 #
 # CARLA's weather pushes NightFactor (0 by day, 1 by night: a smoothstep of the sun altitude over

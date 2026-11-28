@@ -87,11 +87,26 @@ cache (copied to another machine) fetches it again from its country's providers 
 from the build's report, else OpenStreetMap) into `<build>/data` (e.g. NYS orthos, then NAIP in the US; Helsinki's
 city photo, then MML's in Finland; never the rendered map tiles), and adds the provider to the level's
 `ATTRIBUTION.md` (an export made before `twinmodel twin` wrote that file gets it whole, from its manifest; the bake
-copies an `ATTRIBUTION.md` found beside the manifest and warns when there is none). `--verges` also puts the photo on lawns and verges
-(kind `verge`, which keep CARLA's grass otherwise; NycMidtown has 33):
+copies an `ATTRIBUTION.md` found beside the manifest and warns when there is none).
+
+**Lawns (2026-11-28).** The photo says where a lawn is, not what grass looks like: at street level a 12 cm texel is
+a smear, and an ortho's lawns are pale and bluish (haze; blue/green 0.8 in Salamanca's PNOA tiles against about 0.5
+for a lawn seen from the street), so they rendered as a flat cyan-green sheet. Each ground tile now also gets a
+small lawn texture (`twinmodel/export/lawn.py`; 1024 px, A = lawn mask, RGB = tint): grass where the photo is green
+outside the roads, sidewalks and buildings, never blue-green water; tree crowns (no surface model outside the
+Netherlands) count as lawn only in a park, not on a plaza; shadows and trunks inside a lawn stay lawn; verges are
+lawn throughout. The tint keeps the photo's brightness and dryness (a straw-coloured summer lawn), never its hue.
+The bake draws these tiles with a lawn master (`ue/twin_lawn.py`, one per level under
+`/Game/Carla/Static/Lawn/Twins/<Name>`, so level copies take it along): a tiling CC0 grass (ambientCG Grass004,
+1.6 m, colour + DirectX normal + roughness, fetched by `tools/fetch_lawn_textures.py` into
+`~/.cache/twinmodel/lawn` and copied into the export's `textures/lawn/`; not in git) in world space, two samples
+blended by a macro noise and a brightness swell at 23 and 71 m against the tiling, matte (specular 0.3: no sky
+sheen), and the photo where the mask is 0. `--no-lawn` keeps the photo as the lawn. Not weather-aware: a wet lawn
+looks dry. Ground textures are 4096 px per tile (6 cm) where the photo has 10 cm or finer (PDOK, Helsinki),
+else 2048 (`--px auto`; a 25 cm ortho gains nothing from more texels).
 
 ```sh
-python TwinModel/tools/ground_photo.py build/mycity            # --undo puts CARLA's ground back
+python TwinModel/tools/ground_photo.py build/mycity            # --undo puts CARLA's ground back; --no-lawn: photo only
 ```
 
 Central Eindhoven (1.6 x 1.6 km): 2,094 roads, 242 junctions, AHN terrain 12.1-23.9 m NAP, 3,654 3DBAG

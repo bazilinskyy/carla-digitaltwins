@@ -268,6 +268,7 @@ TEXTURE_SETTINGS = {  # manifest texture slot -> (sRGB, compression)
     "normal": (False, "TC_NORMALMAP"),
     "orm": (False, "TC_MASKS"),
     "windows": (False, "TC_BC7"),   # night mask: rank and tint per window need more than BC1's 5-6 bits
+    "lawn": (False, "TC_DEFAULT"),  # lawn mask (A) + grass tint (RGB / 2): linear, BC3 (twin_lawn.py)
 }
 
 
@@ -464,6 +465,8 @@ def import_textures(manifest, keys, tex_dir):
         try:
             tex.set_editor_property("srgb", srgb)
             tex.set_editor_property("compression_settings", getattr(unreal.TextureCompressionSettings, comp))
+            import twin_lawn
+            twin_lawn.configure_texture(tex)    # World group, never a virtual texture (4096 px ground photos)
         except Exception as exc:
             warn("texture settings %s: %s" % (path, exc))
         unreal.EditorAssetLibrary.save_asset(path, only_if_is_dirty=False)
@@ -488,6 +491,10 @@ def make_textured_instances(name, manifest, keys, mat_dir, tex_dir, window_hour=
     night = None
     if window_hour is not None and any(manifest["textures"][k].get("windows") for k in keys):
         night = ensure_night_parent(manifest["_scratch"])
+    lawn_master = None      # lawns: the tile's photo plus a tiling grass where its mask says (twin_lawn.py)
+    if any(twin_materials.is_lawn(manifest["textures"][k]) for k in keys):
+        import twin_lawn
+        lawn_master = twin_lawn.ensure_master(manifest, name, manifest["_scratch"])
     manifest["_window_lights"] = {}
     tools = unreal.AssetToolsHelpers.get_asset_tools()
     unreal.EditorAssetLibrary.make_directory(mat_dir)
@@ -499,10 +506,14 @@ def make_textured_instances(name, manifest, keys, mat_dir, tex_dir, window_hour=
         mic = load_asset(mi_path) if asset_exists(mi_path) else tools.create_asset(
             mi_name, mat_dir, unreal.MaterialInstanceConstant, unreal.MaterialInstanceConstantFactoryNew())
         lights = night is not None and bool(entry.get("windows"))
-        unreal.MaterialEditingLibrary.set_material_instance_parent(mic, night if lights else parent)
+        lawn = lawn_master is not None and twin_materials.is_lawn(entry)
+        unreal.MaterialEditingLibrary.set_material_instance_parent(
+            mic, night if lights else (lawn_master if lawn else parent))
         tex_entries = []
         for slot, pname in sorted(twin_materials.TEXTURE_PARAMS.items()):
-            if slot == "windows" and not lights:
+            if (slot == "windows" and not lights) or (slot == "lawn" and not lawn):
+                continue
+            if lawn and slot not in ("base_color", "lawn"):
                 continue
             tex = texs.get(entry.get(slot))
             if tex is None:
@@ -513,7 +524,7 @@ def make_textured_instances(name, manifest, keys, mat_dir, tex_dir, window_hour=
             tex_entries.append(e)
         mic.set_editor_property("texture_parameter_values", tex_entries)
         sc = []
-        scalars = dict(twin_materials.TEXTURED_SCALARS)
+        scalars = {} if lawn else dict(twin_materials.TEXTURED_SCALARS)
         if lights:
             scalars.update(twin_materials.window_scalars(entry.get("use", "home"), window_hour))
             manifest["_window_lights"][key] = dict(use=entry.get("use", "home"), **scalars)

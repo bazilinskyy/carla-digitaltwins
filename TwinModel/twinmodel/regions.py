@@ -140,6 +140,9 @@ SOURCES = {
     "nominatim": ("Place search: OpenStreetMap Nominatim", "ODbL 1.0", "https://nominatim.org"),
     # aerial photos
     "pdok_luchtfoto": ("PDOK Luchtfoto RGB, Beeldmateriaal Nederland", "CC BY 4.0", "https://www.pdok.nl"),
+    # lawn material (tools/fetch_lawn_textures.py; twinmodel.export.lawn): CC0, credited anyway
+    "ambientcg_grass004": ("Lawn texture Grass004 by ambientCG (Lennart Demes)", "CC0 1.0",
+                           "https://ambientcg.com/view?id=Grass004"),
     "icgc": ("ICGC orthophoto of Catalonia", "CC BY 4.0", "https://www.icgc.cat"),
     "ign_es": ("IGN Spain PNOA maxima actualidad orthophoto (scne.es)", "CC BY 4.0", "https://pnoa.ign.es"),
     "ign_fr": ("IGN France BD ORTHO (Geoplateforme)", "Licence Ouverte 2.0 (Etalab)", "https://geoservices.ign.fr"),

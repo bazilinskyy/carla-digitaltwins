@@ -211,7 +211,7 @@ def test_textured_parent_maps_by_uv_and_roofs_have_a_pool():
     pkg, obj = path.rsplit(".", 1)
     assert path.startswith("/Game/Carla/Static/GenericMaterials/") and pkg.endswith("/" + obj)
     assert obj == "MI_Brick01"
-    assert set(tm.TEXTURE_PARAMS) == {"base_color", "normal", "orm", "windows"}
+    assert set(tm.TEXTURE_PARAMS) == {"base_color", "normal", "orm", "windows", "lawn"}   # lawn: twin_lawn.py
     assert len(tm.pool("roof")) >= 2
 
 

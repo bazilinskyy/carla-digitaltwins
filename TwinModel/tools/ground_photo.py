@@ -16,6 +16,16 @@ above 2 m: trees, shelters, vans; the scenery places the trees in 3D) are replac
 around them, and cast shadows are brightened (twinmodel.export.groundphoto). Fetches are cached
 in <build>/ground_photo/. Fails soft: a tile whose photo cannot be had keeps CARLA's ground.
 
+Lawns (2026-11-28): the photo no longer *is* the lawn. Seen from the street a 12 cm texel is a smear, and an
+ortho's lawns are pale and bluish (haze), so they rendered as a flat cyan-green sheet. Each tile now also gets
+T_<Name>_ground_<x>_<y>_l.png (twinmodel.export.lawn: A = where the photo shows grass, verges always; RGB =
+the brightness and dryness the grass varies by), and its material entry says ``material: lawn``: the bake's
+lawn material (ue/twin_lawn.py) draws a tiling CC0 grass (ambientCG Grass004, tools/fetch_lawn_textures.py,
+copied into textures/lawn/) in world space where the mask is, with two samples and a macro noise against the
+tiling, and the photo elsewhere. Verges are textured too (all lawn). --no-lawn: the photo only, as before.
+Texture size: --px auto is 4096 per 250 m tile where the photo has 10 cm or finer (PDOK 8 cm, Helsinki 5 cm),
+else 2048 (a 25 cm ortho gains nothing from more texels).
+
 The PDOK sources are the same ones coupled-sim's Tools/aerial_photo.py uses for its city maps
 (github.com/bazilinskyy/coupled-sim, "Real aerial photos on city maps").
 """
@@ -31,7 +41,8 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from twinmodel.export import facades, groundphoto, realbuildings  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from twinmodel.export import facades, groundphoto, lawn, realbuildings  # noqa: E402
 from twinmodel.export.ue import gltf_to_model, read_glb, write_glb  # noqa: E402
 
 KINDS = ("ground", "groundplane")
@@ -179,13 +190,13 @@ def building_raster(man, tile, tile_m, px):
                      dtype="uint8").astype(bool)
 
 
-def cover_raster(man, out_dir: Path, tile, tile_m, px):
-    """Where the tile's roads, sidewalks, kerbs and verges lie (their up-facing triangles)."""
+def cover_raster(man, out_dir: Path, tile, tile_m, px, kinds=COVER_KINDS):
+    """Where the tile's roads, sidewalks, kerbs and verges lie (their up-facing triangles); ``kinds``: which."""
     from rasterio.features import rasterize
     x0, y0 = tile[0] * tile_m, tile[1] * tile_m
     shapes = []
     for a in man["assets"]:
-        if a["kind"] not in COVER_KINDS:
+        if a["kind"] not in kinds:
             continue
         b = a.get("bbox_ue") or {}
         if b and (b["max"][0] / 100 < x0 - 1 or b["min"][0] / 100 > x0 + tile_m + 1 or
@@ -244,6 +255,27 @@ def set_uvs(out_dir: Path, asset, uv_fn):
     pos = gltf_to_model(g["positions"])
     nrm = gltf_to_model(g["normals"])
     write_glb(path, asset["asset"], pos, nrm, uv_fn(pos), g["faces"].astype(np.int64), g["material"])
+
+
+def lawn_material(out: Path, src: dict) -> dict:
+    """Copy the grass maps (tools/fetch_lawn_textures.files) into the export's textures/lawn and return the
+    manifest's ``lawn_material`` entry (the bake imports the maps once and shares them between the tiles)."""
+    import shutil
+    import fetch_lawn_textures as flt
+    d = out / "textures" / "lawn"
+    d.mkdir(parents=True, exist_ok=True)
+    entry = {"tile_m": flt.TILE_M, "provider": flt.PROVIDER, "asset": flt.ASSET}
+    for slot, p in src.items():
+        dst = d / Path(p).name
+        if not dst.exists() or dst.stat().st_size != Path(p).stat().st_size:
+            shutil.copyfile(p, dst)
+        entry[slot] = "textures/lawn/" + dst.name
+    macro = d / "T_Lawn_macro.png"
+    if not macro.exists():
+        from PIL import Image
+        Image.fromarray(lawn.macro_noise(), "L").save(macro, optimize=True)
+    entry["macro"] = "textures/lawn/" + macro.name
+    return entry
 
 
 def apply(man, out_dir: Path, textured: dict, tile_m: float, kinds=KINDS):
@@ -306,7 +338,8 @@ def credit_photo(out: Path, providers, man=None, report=None) -> list:
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("build_dir")
-    ap.add_argument("--px", type=int, default=2048, help="texture pixels per tile side")
+    ap.add_argument("--px", default="auto", help="texture pixels per tile side (auto: 4096 where the photo has "
+                    "10 cm or finer, else 2048)")
     ap.add_argument("--source", choices=("auto", "pdok", "ortho"), default="auto",
                     help="auto: PDOK 8 cm in the Netherlands, else the twin's cached ortho")
     ap.add_argument("--ortho", default=None, help="ortho GeoTIFF in the model frame (default: the twin "
@@ -319,10 +352,11 @@ def main(argv=None):
                     "is not written)")
     ap.add_argument("--preview", action="store_true", help="also write ground_photo/preview.jpg (all tiles, small)")
     ap.add_argument("--verges", action="store_true",
-                    help="also verges and lawns (kind verge: CARLA's grass materials render grey-green from above; "
-                         "the photo has the real lawn colour)")
+                    help="also verges with --no-lawn (kind verge; with the lawn material they are always included)")
+    ap.add_argument("--no-lawn", action="store_true",
+                    help="no lawn material: the photo is the lawn (before 2026-11-28)")
     args = ap.parse_args(argv)
-    kinds = KINDS + (("verge",) if args.verges else ())
+    kinds = KINDS + (("verge",) if (args.verges or not args.no_lawn) else ())
 
     build = Path(args.build_dir)
     out = build / "ue"
@@ -332,6 +366,7 @@ def main(argv=None):
     if args.undo:
         apply(man, out, {}, tile_m, kinds + (("verge",) if "verge" not in kinds else ()))
         man["stats"].pop("ground_photo", None)
+        man.pop("lawn_material", None)
         (out / "manifest.json").write_text(json.dumps(man, indent=1))
         print("ground photo removed from %d tiles" % len(tiles))
         return 0
@@ -362,7 +397,20 @@ def main(argv=None):
     import requests
     session = requests.Session()
     cache = build / "ground_photo"
-    px, px_m = args.px, tile_m / args.px
+    if str(args.px) == "auto":
+        res = groundphoto.PDOK_RES if source == "pdok" else (abs(get_ortho()[1][0]) if get_ortho() else 0.25)
+        px = 4096 if res <= 0.1 + 1e-6 else 2048
+        print("texture size: %d px per %.0f m tile (photo %.2f m)" % (px, tile_m, res))
+    else:
+        px = int(args.px)
+    px_m = tile_m / px
+    grass = None
+    if not args.no_lawn:
+        try:
+            import fetch_lawn_textures as flt
+            grass = lawn_material(out, flt.fetch(session=session))
+        except Exception as exc:  # noqa: BLE001
+            print("lawn material unavailable (%s): the photo stays the lawn" % exc)
     tex_dir = out / "textures"
     tex_dir.mkdir(exist_ok=True)
     facades.save_png(out / f"textures/T_{name}_flat_n.png", facades.flat_normal())
@@ -409,10 +457,20 @@ def main(argv=None):
         textured[tile] = {"base_color": rel, "normal": f"textures/T_{name}_flat_n.png",
                           "orm": f"textures/T_{name}_ground_orm.png",
                           "source": PDOK_CREDIT if src == "pdok" else ortho_credit()}
+        lawn_share = 0.0
+        if grass is not None:
+            verge = cover_raster(man, out, tile, tile_m, px, kinds=("verge",))
+            hard = cover_raster(man, out, tile, tile_m, px, kinds=tuple(k for k in COVER_KINDS if k != "verge"))
+            m = lawn.lawn_mask(img, px_m, building=bld, covered=hard, verge=verge)
+            lrel = f"textures/T_{name}_ground_{tag}_l.png"
+            facades.save_png(out / lrel, lawn.pack(m, lawn.lawn_tint(img, m, px_m)))
+            textured[tile].update(lawn=lrel, material="lawn")
+            lawn_share = float((m > 0.5).mean())
         per_tile[tag] = {"source": src, "objects_filled": st.masked_frac, "shadow": st.shadow_frac,
-                         "shadow_gain": list(st.shadow_gain)}
-        print("tile %s (%d/%d): %s, objects %.1f %%, shadow %.1f %% x%s" % (
-            tag, k + 1, len(tiles), src, 100 * st.masked_frac, 100 * st.shadow_frac, st.shadow_gain), flush=True)
+                         "shadow_gain": list(st.shadow_gain), "lawn": round(lawn_share, 4)}
+        print("tile %s (%d/%d): %s, objects %.1f %%, shadow %.1f %% x%s, lawn %.1f %%" % (
+            tag, k + 1, len(tiles), src, 100 * st.masked_frac, 100 * st.shadow_frac, st.shadow_gain,
+            100 * lawn_share), flush=True)
     if args.only:
         print("probe only: %s" % json.dumps(per_tile))
         return 0
@@ -420,12 +478,18 @@ def main(argv=None):
     man["stats"]["ground_photo"] = {
         "tiles": len(textured), "px": px, "m_per_px": round(px_m, 4), "sources": dict(sources),
         "objects_filled_mean": round(float(np.mean([v["objects_filled"] for v in per_tile.values()] or [0])), 4),
+        "lawn_mean": round(float(np.mean([v["lawn"] for v in per_tile.values()] or [0])), 4),
         "shadow_mean": round(float(np.mean([v["shadow"] for v in per_tile.values()] or [0])), 4),
         "credit": ([PDOK_CREDIT] if sources.get("pdok") else []) +
                   ([ortho_credit()] if sources.get("ortho") else []) +
                   ([AHN_CREDIT] if ndsm_ok else [])}
     providers = (["pdok_luchtfoto"] if sources.get("pdok") else []) + \
         ([fetched["source"]] if sources.get("ortho") and fetched.get("source") else [])
+    if grass is not None and textured:
+        man["lawn_material"] = grass
+        providers.append(grass["provider"])
+    else:
+        man.pop("lawn_material", None)
     man["stats"]["ground_photo"]["providers"] = providers      # regions.used_sources credits them from here
     try:
         report = json.loads((build / "report.json").read_text())
