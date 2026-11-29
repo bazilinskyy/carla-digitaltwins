@@ -566,7 +566,7 @@ def test_twin_runs_the_steps_and_writes_credits(monkeypatch, tmp_path, capsys):
     assert args.func(args) == 0
     steps = [c[c.index("-m") + 2] if "-m" in c else Path(c[1]).name for c in ran]
     assert steps == ["build", "bake-export", "real_buildings.py", "ground_photo.py", "road_clearance.py",
-                     "landmarks.py", "surface_gaps.py", "road_paving.py", "far_ring.py"]
+                     "landmarks.py", "surface_gaps.py", "road_paving.py", "cycle_paths.py", "far_ring.py"]
     assert "--country" in ran[-1] and "ES" in ran[-1]
     text = capsys.readouterr().out
     assert "[twin] done build: terrain ign_wcs 790-810 m, photo ign_es" in text
@@ -582,7 +582,8 @@ def test_twin_runs_the_steps_and_writes_credits(monkeypatch, tmp_path, capsys):
     # start from the uncut meshes)
     ran.clear()
     assert args.func(args) == 0
-    assert [Path(c[1]).name for c in ran] == ["road_clearance.py", "landmarks.py", "surface_gaps.py", "road_paving.py"]
+    assert [Path(c[1]).name for c in ran] == ["road_clearance.py", "landmarks.py", "surface_gaps.py", "road_paving.py",
+                                              "cycle_paths.py"]
 
 
 def test_twin_stops_when_lanes_stay_blocked(monkeypatch, tmp_path, capsys):
