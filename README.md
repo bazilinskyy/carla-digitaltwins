@@ -219,6 +219,15 @@ Flux (glass and silver aluminium bands), Helix (sand concrete, narrow slots), Lu
 (silver bands), Gemini-Noord (dark cladding), MetaForum (glass box over a glazed base). The passage under Atlas is
 4.20 m high, as its sign says. The rest of the campus keeps the generator's facades by BAG year and use.
 
+**Surface check, 2026-11-29** (`tools/surface_check.py`, exports before -> after the surface-defect fixes; lane defects
+within 2 m merged): TUeCampus bars 14 -> 0, walls 26 -> 7, plates 7 -> 0; EhvCentre bars 29 -> 2, walls 73 -> 32,
+plates 6 -> 0; AmsterdamDam bars 7 -> 1, walls 71 -> 67, plates 2 -> 0; SalamancaPlaza bars 2 -> 1, walls 6 -> 1,
+plates 9 -> 0; ShibuyaCrossing bars 21 -> 10, walls 48 -> 31, plates 3 -> 0; NycMidtown bars 13 -> 5, walls 23 -> 9,
+plates 4 -> 0; HelsinkiSenate bars 14 -> 7, walls 26 -> 18, plates 61 -> 5; ZurichHB bars 10 -> 1, walls 31 -> 12,
+plates 21 -> 2. What is left has other causes: bridge decks meeting the road with a step (AmsterdamDam), junction
+surfaces steeper than 15 % on hills (HelsinkiSenate), grade-separation ramps, lanes whose centre line runs over a
+kerb (the OpenDRIVE and the meshes disagree there).
+
 It then writes `ATTRIBUTION.md` (every source with its licence; the bake copies it next to the level's `OpenDrive/` and `TM/`
 folders), and with `--bake` runs `bake_level.py` in the CARLA 1.0 editor under a memory watchdog (`--max-rss-gb`,
 `--min-avail-gb`, `--min-start-gb`), then (with `--no-nav-build`) the two navigation builders one at a time. Each
