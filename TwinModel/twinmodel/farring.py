@@ -56,7 +56,8 @@ class RingSpec:
     mid_px: int = 8192
     apron_px: int = 4096
     buildings_km: float = 3.0
-    trees_km: float = 8.0
+    trees_km: float = 3.0                 # canopy only as far as the buildings (beyond them nothing tells a leafy
+                                          # street of houses from a wood: from 400 m its roofs rose as hills, 2026-11-29)
     canopy_cell_m: float = 20.0           # canopy cells in the near region (twice this beyond)
     canopy_h_m: float = 15.0              # mean crown height where no measured one is given
     max_buildings: int = 150000
@@ -583,6 +584,7 @@ def building_parts(buildings: list, surface: Callable, regions: list, n_variants
 CROWN_JITTER = 0.35      # node-to-node crown height variation (share of the height): single crowns, not a smooth hill
 CANOPY_EXG_MIN = 0.0      # a canopy cell's photo must be at least neutral-green (excess green): trees, not rails or roofs
 BUILT_MAX = 0.12         # a canopy cell with more of its area under building footprints is a built block, not forest
+CANOPY_SUB = 2           # canopy nodes per cell side: crowns at half a cell and edges one sub-cell wide (steep, not a hill)
 
 
 def built_share(footprints, x0: float, y1: float, cell: float, shape) -> np.ndarray:
@@ -610,10 +612,12 @@ def built_share(footprints, x0: float, y1: float, cell: float, shape) -> np.ndar
 
 def canopy_mesh(mask: np.ndarray, x0: float, y1: float, cell: float, surface: Callable,
                 height: Optional[np.ndarray] = None, mean_h: float = 15.0, exclude=None, seed: int = 0,
-                built: Optional[np.ndarray] = None):
+                built: Optional[np.ndarray] = None, sub: int = CANOPY_SUB):
     """A raised canopy over the cells of ``mask`` (north-up, cell centres at x0 + (c + .5) cell, y1 - (r + .5) cell):
-    node heights = ground + crown height x the share of the four cells around the node that are forest, so the edges
-    slope down to (just under) the ground. ``height`` (same grid) gives measured crown heights; else ``mean_h`` with
+    each cell is split into ``sub`` x ``sub`` sub-cells; a node touching forest has the full crown height and the
+    nodes around the forest are just under the ground, so an edge drops within one sub-cell (until 2026-11-29 a node's
+    height was the forest share of its four cells: edges sloped over a whole 20-40 m cell and woods read as hills).
+    ``height`` (same grid) gives measured crown heights; else ``mean_h`` with
     a smooth +-30 % variation and, node to node, +-CROWN_JITTER (crowns: until 2026-11-29 the canopy was smooth and
     from a drone at 60 m Eindhoven's leafy suburbs read as low hills). ``built`` (same grid, built_share) drops
     cells that are mostly buildings: land cover calls a leafy street of houses "tree cover", and the canopy laid the
@@ -639,6 +643,13 @@ def canopy_mesh(mask: np.ndarray, x0: float, y1: float, cell: float, surface: Ca
         hgt = mean_h * (1.0 + 0.3 * np.clip(noise, -2, 2) / 2.0)
     else:
         hgt = np.where(np.isfinite(height), height, mean_h)
+    sub = max(int(sub), 1)
+    if sub > 1:
+        blk = np.ones((sub, sub))
+        m = np.kron(m, blk).astype(bool)
+        hgt = np.kron(hgt, blk)
+        cell = cell / sub
+        H, W = m.shape
     # node grid (H+1, W+1): share of forest among the 4 cells around each node
     pad = np.pad(m.astype(np.float64), 1)
     share = 0.25 * (pad[:-1, :-1] + pad[:-1, 1:] + pad[1:, :-1] + pad[1:, 1:])
@@ -659,7 +670,7 @@ def canopy_mesh(mask: np.ndarray, x0: float, y1: float, cell: float, surface: Ca
     ny = y1 - nr * cell
     g = surface(nx, ny)
     s = share[nr, nc]
-    z = g + s * hnode[nr, nc] - np.where(s <= 0.0, 0.5, 0.0)   # rim nodes just under the ground
+    z = g + np.where(s > 0.0, hnode[nr, nc], -0.5)               # forest nodes full height, rim just under the ground
     pos = np.column_stack([nx, ny, z])
     a = vid[rr, cc]; b = vid[rr, cc + 1]; c2 = vid[rr + 1, cc + 1]; d = vid[rr + 1, cc]
     # rows go south as r grows, so (a, b, c2, d) runs clockwise seen from above: write it reversed

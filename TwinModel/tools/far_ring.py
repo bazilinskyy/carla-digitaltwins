@@ -504,7 +504,8 @@ def main(argv=None) -> int:
     ap.add_argument("--mid-px", type=int, default=8192)
     ap.add_argument("--apron-px", type=int, default=4096)
     ap.add_argument("--buildings-km", type=float, default=3.0)
-    ap.add_argument("--trees-km", type=float, default=8.0)
+    ap.add_argument("--trees-km", type=float, default=fr.RingSpec.trees_km,
+                    help="canopy this far beyond the twin (default: as far as the buildings)")
     ap.add_argument("--seam-step", type=float, default=20.0)
     ap.add_argument("--max-columns", type=int, default=600, help="bound on the ground's perimeter columns")
     ap.add_argument("--max-buildings", type=int, default=150000)

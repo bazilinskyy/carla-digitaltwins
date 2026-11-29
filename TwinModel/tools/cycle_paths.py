@@ -6,7 +6,7 @@ EhvCentre twin they lay as big flat slabs at wrong angles across the carriageway
 staircase (twin_eindhoven / twin_drones, refilm45). Now the red is part of the level's own surface, as the brick
 roads are (tools/road_paving.py):
 
-* where: the real cycle paths. In the Netherlands the BGT's ``wegdeel`` with function ``fietspad`` and a closed
+* where: the real cycle paths (on the carriageway meshes only the OpenDRIVE's biking lanes). In the Netherlands the BGT's ``wegdeel`` with function ``fietspad`` and a closed
   surface (``gesloten verharding``: asphalt; tiled paths stay as they are), fetched from PDOK's OGC API and cached
   in ``ue/bgt_cycle.json``; everywhere the OpenDRIVE's own ``biking`` lanes (twinmodel.xodrlanes); never on the
   OpenDRIVE's car lanes (driving, parking, bidirectional): where the twin's carriageway is wider than the real one
@@ -122,18 +122,26 @@ def fetch_bgt(man: dict, cache: Path, log=print, timeout=120) -> list:
     return out
 
 
-def red_region(bgt_polys, xodr=None, log=print):
-    """The area painted red: the BGT cycle paths and the OpenDRIVE's biking lanes, without its car lanes."""
+CARRIAGEWAY_KINDS = ("drivable", "parking")
+
+
+def red_region(bgt_polys, xodr=None, log=print, carriageway=False):
+    """The area painted red: the BGT cycle paths and the OpenDRIVE's biking lanes, without its car lanes. With
+    ``carriageway`` the area painted on the twin's carriageway meshes (drivable, parking): the biking lanes only. The
+    BGT's real paths and the twin's roads (from OSM, refined to the photo) do not line up to the decimetre, and where a
+    BGT path ran into the twin's carriageway (cycle crossings over side streets, junction mouths not covered by a car
+    lane polygon) it spilled red onto the road (twin_eindhoven 18-20 s, 2026-11-29)."""
     from shapely.geometry import Polygon
     from shapely.ops import unary_union
     parts = []
-    for rings in bgt_polys or []:
-        try:
-            p = Polygon(rings[0], rings[1:]).buffer(0)
-        except Exception:  # noqa: BLE001
-            continue
-        if not p.is_empty and p.area > 0.5:
-            parts.append(p)
+    if not carriageway:
+        for rings in bgt_polys or []:
+            try:
+                p = Polygon(rings[0], rings[1:]).buffer(0)
+            except Exception:  # noqa: BLE001
+                continue
+            if not p.is_empty and p.area > 0.5:
+                parts.append(p)
     road_list = xodrlanes.roads(xodr) if xodr else None
     n_bike = 0
     if road_list is not None:
@@ -149,7 +157,10 @@ def red_region(bgt_polys, xodr=None, log=print):
         if cars is not None and not cars.is_empty:
             red = red.difference(cars.buffer(0.02))
     red = red.buffer(0)
-    log(f"cycle paths: {len(parts) - n_bike} BGT polygons, {n_bike} OpenDRIVE biking lanes: {red.area:.0f} m2")
+    if red.is_empty:
+        return None, {"bgt": len(parts) - n_bike, "biking_lanes": n_bike}
+    log(f"cycle paths{' (carriageway)' if carriageway else ''}: {len(parts) - n_bike} BGT polygons, {n_bike} OpenDRIVE "
+        f"biking lanes: {red.area:.0f} m2")
     return red, {"bgt": len(parts) - n_bike, "biking_lanes": n_bike, "area_m2": round(red.area, 1)}
 
 
@@ -304,23 +315,29 @@ def apply(ue: Path, region: str = "NL", xodr=None, bgt=True, log=print, tex_px: 
         except Exception as exc:  # noqa: BLE001
             log(f"cycle paths: BGT unavailable ({exc}); the OpenDRIVE's biking lanes only")
     red, where = red_region(polys, xodr, log)
+    red_cw, _ = red_region(polys, xodr, log, carriageway=True)
     if red is None or red.is_empty:
         log("cycle paths: none")
         return {"area_m2": 0.0, "region": region, **where}
     import shapely
     shapely.prepare(red)
+    if red_cw is not None:
+        shapely.prepare(red_cw)
     (ue / BACKUP).mkdir(exist_ok=True)
     shutil.copy2(mp, ue / BACKUP / "manifest.json")
     rx0, ry0, rx1, ry1 = red.bounds
     new_assets, area, t0 = [], {}, time.time()
     for a in [a for a in man["assets"] if a["kind"] in TARGET_KINDS]:
+        paint = red_cw if a["kind"] in CARRIAGEWAY_KINDS else red
+        if paint is None:
+            continue
         bb = a.get("bbox_ue") or {}
         if bb:      # quick reject by the asset's box (UE cm: x east, y south)
             x0, x1 = bb["min"][0] / 100.0, bb["max"][0] / 100.0
             y0, y1 = -bb["max"][1] / 100.0, -bb["min"][1] / 100.0
             if x1 < rx0 or x0 > rx1 or y1 < ry0 or y0 > ry1:
                 continue
-            if not red.intersects(shapely.box(x0, y0, x1, y1)):
+            if not paint.intersects(shapely.box(x0, y0, x1, y1)):
                 continue
         g = read_glb(ue / a["file"])
         f = g["faces"].astype(np.int64)
@@ -329,7 +346,7 @@ def apply(ue: Path, region: str = "NL", xodr=None, bgt=True, log=print, tex_px: 
         v = gltf_to_model(g["positions"].astype(float))
         nrm = gltf_to_model(g["normals"].astype(float))
         uv = g["uvs"].astype(float)
-        rest, redp, m2 = split_mesh(v, nrm, uv, f, red, prepared=True)
+        rest, redp, m2 = split_mesh(v, nrm, uv, f, paint, prepared=True)
         if len(redp[2]) == 0:
             continue
         _backup(ue, a["file"])

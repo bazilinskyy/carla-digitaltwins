@@ -178,3 +178,17 @@ def test_two_kinds_in_one_gap_meet_on_a_straight_kerb(tmp_path):
     ends = pts[(pts[:, 1] < -3.0) | (pts[:, 1] > 5.0)]
     assert len(ends) and ends[:, 2].min() < 15.8
     assert _open_steps(ue, -0.75, 0.75, -3.4, 5.4) < 0.15     # the fixture's own kerb outside the gap has no face
+
+
+def test_a_wedge_between_road_and_pavement_is_a_kerb_corner():
+    mod = surface_gaps
+    rid = np.zeros((20, 20), np.int32)
+    rid[:, :8] = 1          # triangle 0: drivable
+    rid[:, 12:] = 2         # triangle 1: sidewalk
+    kind = np.array([mod.COVER.index("drivable"), mod.COVER.index("sidewalk")])
+    cells = np.zeros((20, 20), bool)
+    cells[5:15, 8:12] = True
+    sl = (slice(5, 15), slice(8, 12))
+    assert mod._kerb_corner(rid, cells, kind, sl)
+    kind2 = np.array([mod.COVER.index("ground"), mod.COVER.index("sidewalk")])
+    assert not mod._kerb_corner(rid, cells, kind2, sl)

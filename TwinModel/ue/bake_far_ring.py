@@ -143,9 +143,20 @@ def finish_ring_mesh(mesh, mic):
     return info
 
 
-def apply_haze(haze):
-    """The ring's haze on the level's sky actor (SkyAtmosphere aerial perspective, the height fog's second layer)."""
+# The height fog is a flat layer: on the sky below the horizontal it never ends and turns opaque, so between the
+# horizontal and the planet's horizon (from 400 m, 0.65 deg) a camera saw a strip of the fog's own colour, darker and
+# bluer than the sky: the "sea" under twin_drones' horizon (stills with r.Fog 0 on win5090, 2026-11-29: the strip
+# went and the sky met the land). Past this margin beyond the ring's ground nothing but the sky is left.
+FOG_CUTOFF_MARGIN_M = 10000.0
+
+
+def apply_haze(haze, horizon_m=None):
+    """The ring's haze on the level's sky actor (SkyAtmosphere aerial perspective, the height fog's second layer, the
+    fog's cutoff past the ring's ground: ``fog_cutoff_m``, else ``horizon_m`` plus FOG_CUTOFF_MARGIN_M)."""
     done = {}
+    cut = haze.get("fog_cutoff_m")
+    if cut is None and horizon_m:
+        cut = float(horizon_m) + FOG_CUTOFF_MARGIN_M
     sub = unreal.get_editor_subsystem(unreal.EditorActorSubsystem)
     skies = [a for a in sub.get_all_level_actors() if "Sky" in a.get_class().get_name()
              or a.get_actor_label() == "CarlaSky"]
@@ -163,6 +174,9 @@ def apply_haze(haze):
                 done["fog_sky_ambient_scale"] = bl.set_prop(
                     comp, "sky_atmosphere_ambient_contribution_color_scale",
                     unreal.LinearColor(rgb[0], rgb[1], rgb[2], 1.0)) and rgb
+            if cut:     # cm: the sky (at infinity) gets no fog, the ring's ground (to horizon_m) still does
+                done["fog_cutoff_m"] = (bl.set_prop(comp, "fog_cutoff_distance", float(cut) * 100.0) or
+                                        bl.set_prop(comp, "FogCutoffDistance", float(cut) * 100.0)) and float(cut)
             if haze.get("second_fog_density") is not None:
                 try:
                     d = unreal.ExponentialHeightFogData()
@@ -304,7 +318,7 @@ def add_ring(world, ring_path, name, map_root=bl.MAP_ROOT, mesh_root=MESH_ROOT, 
             pass
         placed += 1
     rep["actors_placed"] = placed
-    rep["haze"] = apply_haze(ring.get("haze") or {})
+    rep["haze"] = apply_haze(ring.get("haze") or {}, (ring.get("spec") or {}).get("horizon_m"))
     rep["twin_always_loaded"] = load_whole_twin(ring, os.environ.get("FAR_RING_WHOLE_TWIN", "auto"))
     rep["attribution"] = append_attribution(ring, name, map_root)
     rep["triangles"] = sum(int(v.get("triangles") or 0) for v in rep["assets"].values())

@@ -158,7 +158,9 @@ meshes):
 - **gaps** (`tools/surface_gaps.py`): slots and holes between road and pavement meshes, where the ground plane
   (about 0.35 m lower) showed through as dark slits across the street, are closed with the surface around them
   (same kind, on the plane of the nearest triangle: kerbs stay kerbs); a wider strip between different surfaces
-  gets the aerial-photo ground at their height. A neighbour steeper than 60 degrees (a kerb face, a step riser) gives
+  gets the aerial-photo ground at their height, except a strip between the carriageway and a pavement (a pavement
+  corner the export left out), which gets the surfaces around it (2026-11-29: a pale photo wedge on EhvCentre's
+  paving). A neighbour steeper than 60 degrees (a kerb face, a step riser) gives
   its top edge instead of its plane, and no patch point lies more than 0.4 m above or below the triangle it extends,
   so a patch can never dive under the street. Past a triangle's edge its slope goes on at 12 % at most (a sloping
   sliver along a pavement's edge lifted a patch 0.25 m over the pavement beside it). A gap with the same surface at the
@@ -173,7 +175,8 @@ meshes):
 - **paving** (`tools/road_paving.py`): brick and sett streets (OSM `surface`) paved in the road surface itself
   (herringbone clinkers in the Netherlands, grey pavers elsewhere, setts), no overlay slabs.
 - **cycle** (`tools/cycle_paths.py`): red cycle paths in the surface itself (the Netherlands: the BGT's asphalt
-  `fietspad` polygons and the OpenDRIVE's `biking` lanes, never on its car lanes): every surface mesh is cut along
+  `fietspad` polygons and the OpenDRIVE's `biking` lanes, never on its car lanes; on the carriageway's own meshes only
+  the biking lanes, as a BGT polygon reaching over a junction spilled red across it, 2026-11-29): every surface mesh is cut along
   the paths' outlines (`twinmodel/xodrlanes.py` reads the lane outlines), the pieces inside become red asphalt
   (`paving_textures.py red_asphalt`), flush, with the mesh's own kind and semantic; the OpenDRIVE header gets
   `twinPaving ... red_asphalt` so coupled-carla lays no red strips on top (they lay as slabs at wrong angles on
@@ -410,8 +413,10 @@ python tools/far_ring.py ~/campus-work/v7/ehv_centre/ue --out ~/farring/ehv_cent
   levels, else a guess by area and region); small footprints become their rotated rectangle, the rest simplified to
   1 m. Roofs carry the aerial photo of their tile (the tile's own material), walls three window-grid facade
   textures in the twin's own facade colours. Nothing that touches the twin's ground is drawn twice.
-- **trees**: ESA WorldCover 2021 (10 m, CC BY 4.0) tree cover as a 2.5-D canopy to 8 km: a raised heightfield over
-  the forest cells (20 m, 40 m beyond the near photo) whose edges slope to just under the ground, about 15 m high
+- **trees**: ESA WorldCover 2021 (10 m, CC BY 4.0) tree cover as a 2.5-D canopy to 3 km (as far as the buildings:
+  beyond them nothing tells a wood from a leafy street of houses): a raised heightfield over the forest cells (20 m,
+  40 m beyond the near photo) in half-cell nodes, whose edges drop within one half cell (2026-11-29: edges sloping
+  over a whole cell read as hills from a drone) to just under the ground, about 15 m high
   with a smooth variation and node-to-node crowns, textured from the aerial photo (crowns from above, tree lines on
   the horizon). Cells more than 12 % under building footprints get none (2026-11-29: land cover calls a leafy street
   of houses "tree cover", and the smooth canopy laid the photo's roofs over what read as low hills west of
@@ -425,7 +430,11 @@ python tools/far_ring.py ~/campus-work/v7/ehv_centre/ue --out ~/farring/ehv_cent
   of these. Checked from 400 m on win5090 (2026-11-28): the land fades into a soft grey-blue horizon. From a drone
   at 60 m a dark blue strip was still there (twin_drones, 2026-11-29): the height fog itself where it is opaque, lit
   by the sky's ambient light alone, was bluer and darker than the sky just above the horizon. The fog now takes
-  `FOG_SKY_COLOUR` (1.43, 1.32, 1.24) of that light and the second layer is thinner (0.0012).
+  `FOG_SKY_COLOUR` (1.43, 1.32, 1.24) of that light and the second layer is thinner (0.0012). The strip stayed:
+  the height fog is a flat layer, and on the sky below the horizontal it never ends and turns opaque, so from 400 m
+  the band between the horizontal and the planet's horizon (0.65 degrees) was the fog's own colour (a still with
+  `r.Fog 0` showed the sky meeting the land). The bake now sets the fog's cutoff 10 km past the ring's ground: the
+  ring keeps its fog, the sky gets none.
 - **performance**: about 30 Nanite meshes and 9 materials, no collision, no distance fields, kept out of Lumen's
   dynamic lighting, shadows only from the buildings and canopy of the near tiles, always loaded (World Partition never streams the landscape out); about 100 MB of textures on the
   GPU (BC1 with mips). `ATTRIBUTION_far_ring.md` lists every source; the bake appends it to the level's

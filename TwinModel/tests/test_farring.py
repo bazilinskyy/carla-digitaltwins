@@ -181,6 +181,19 @@ def test_canopy_has_crowns_and_leaves_out_built_blocks():
     assert len(high) and high[:, 0].min() > 260.0           # trees only east of the houses
 
 
+def test_canopy_edges_are_steep():
+    # a wood's edge drops within one sub-cell (10 m for 20 m cells), not over a whole cell: woods read as hills
+    m = np.zeros((20, 20), bool)
+    m[5:15, 5:15] = True
+    surf = lambda x, y: np.full(np.shape(x), 0.0)          # noqa: E731
+    pos, faces = fr.canopy_mesh(m, 0.0, 400.0, 20.0, surf, mean_h=15.0)
+    row = pos[np.isclose(pos[:, 1], 200.0)]
+    high, low = row[row[:, 2] > 5.0], row[row[:, 2] < 0.0]
+    assert len(high) and len(low)
+    assert high[:, 0].min() - low[low[:, 0] < high[:, 0].min(), 0].max() <= 20.0 / fr.CANOPY_SUB + 1e-6
+    assert high[:, 0].min() == pytest.approx(100.0)        # the edge where the wood is, not a cell out
+
+
 def test_simplify_footprint_and_facades():
     small = Polygon([(0, 0), (5, 0.2), (10, 0), (10, 8), (0, 8)])
     assert len(fr.simplify_footprint(small).exterior.coords) == 5

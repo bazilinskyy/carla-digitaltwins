@@ -97,3 +97,17 @@ def test_no_red_outside_the_netherlands_and_the_header_is_marked(tmp_path):
     out = tmp_path / "out.xodr"
     assert cp.mark_xodr(tmp_path / "m.xodr", out) == "clinker,red_asphalt"
     assert 'value="clinker,red_asphalt"' in out.read_text()
+
+
+def test_bgt_paths_never_paint_the_carriageway(tmp_path):
+    # a BGT path across the road mesh (a cycle crossing over a side street): red on the road only where the
+    # OpenDRIVE has a biking lane (2026-11-29: red spilled onto the junction in twin_eindhoven)
+    cp = _tool()
+    red_cw, _ = cp.red_region([[[(10.0, -5.0), (14.0, -5.0), (14.0, 25.0), (10.0, 25.0), (10.0, -5.0)]]],
+                              tmp_path / "m.xodr" if (tmp_path / "m.xodr").exists() else None, log=lambda *_: None,
+                              carriageway=True)
+    assert red_cw is None
+    ue = _export(tmp_path)
+    cp.fetch_bgt = lambda *a, **k: [[[(10.0, -5.0), (14.0, -5.0), (14.0, 25.0), (10.0, 25.0), (10.0, -5.0)]]]
+    rep = cp.apply(ue, "NL", tmp_path / "m.xodr", bgt=True, log=lambda *_: None, tex_px=64)
+    assert abs(rep["painted_m2"]["drivable"] - 80.0) < 1.0      # the biking lane only, not the 4 m crossing strip

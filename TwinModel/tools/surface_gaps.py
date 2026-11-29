@@ -14,8 +14,10 @@ the road they extend). Generic: no per-place numbers.
   lie on the plane of the nearest triangle of that kind (so kerbs stay kerbs and slopes continue), 3 mm under it and
   reaching 15 cm (half a cell and 5 cm) under the edges it meets (no z-fighting, no seam, no crack).
   So is a wider slot with the same surface at the same height on both sides (a seam across a street).
-* A wider gap in the open between different surfaces (an unmodelled verge or path, up to 2 x ``REACH`` m) is raised
-  ground: the aerial-photo ground of the tile (what is really there, grass or paving) at the height of the surfaces
+* A wider gap between the carriageway and a pavement (a pavement corner the export left out) is closed with those
+  surfaces too (2026-11-29: as photo ground it showed a pale painted wedge on twin_eindhoven's pavement).
+* Any other wider gap in the open between different surfaces (an unmodelled verge or path, up to 2 x ``REACH`` m) is
+  raised ground: the aerial-photo ground of the tile (what is really there, grass or paving) at the height of the surfaces
   around it.
 * Where a patch meets a lower surface (a cycle path beside the raised footpath it crosses) it stops at that
   surface's edge instead of reaching over it, and where a patch and its neighbour differ by more than ``RISE`` m a
@@ -165,7 +167,30 @@ def find(ue: Path, man: dict, fills=False, within=None, grid=None):
             r0, c0 = max(sl[0].start - pad, 0), max(sl[1].start - pad, 0)
             r1, c1 = min(sl[0].stop + pad, gap.shape[0]), min(sl[1].stop + pad, gap.shape[1])
             extend[i] = _continuous(rid[r0:r1, c0:c1], lab[r0:r1, c0:c1] == i, tris, kind, grid, r0, c0) >= 0.5
+        if not extend[i]:     # between the carriageway and a pavement: a pavement corner the export left out
+            extend[i] = _kerb_corner(rid, lab == i, kind, sl)
     return grid, gap, lab, nlab, tris, kind, layer, src, rid, extend, cid
+
+
+PAVEMENT = ("sidewalk", "island", "median")
+CARRIAGEWAY = ("drivable", "parking", "crossing")
+
+
+def _kerb_corner(rid, cells, kind, sl, ring=3):
+    """True when a gap's rim touches both the carriageway and a pavement: an unmodelled bit of pavement (a wedge where
+    a kerb line meets a side street), closed with the surfaces around it, not with the aerial photo. As photo ground
+    such wedges showed whatever lay there in the photo, a pale painted wedge on twin_eindhoven's pavement (2026-11-29)."""
+    from scipy import ndimage
+    r0, c0 = max(sl[0].start - ring - 1, 0), max(sl[1].start - ring - 1, 0)
+    r1, c1 = min(sl[0].stop + ring + 1, rid.shape[0]), min(sl[1].stop + ring + 1, rid.shape[1])
+    m = cells[r0:r1, c0:c1]
+    rim = ndimage.binary_dilation(m, iterations=ring) & ~m
+    ids = rid[r0:r1, c0:c1][rim]
+    ids = ids[ids > 0] - 1
+    if not len(ids):
+        return False
+    kinds = {COVER[int(k)] for k in np.unique(kind[ids])}
+    return bool(kinds & set(PAVEMENT)) and bool(kinds & set(CARRIAGEWAY))
 
 
 def _continuous(win, cells, tris, kind, grid, r0, c0):
