@@ -136,6 +136,36 @@ def crop_region(photo: np.ndarray, pbox, res: float, rbox, px: int) -> np.ndarra
     return np.asarray(im.transform((px, px), Image.EXTENT, (c0, r0, c1, r1), Image.BILINEAR))
 
 
+def photo_grid(photo: np.ndarray, pbox, res: float, box, cell: float, shape) -> np.ndarray:
+    """The photo averaged onto a canopy grid (north-up cells of ``cell`` m from box's top-left, ``shape`` (H, W)):
+    H x W x 3 float, the photo's edge colours outside it."""
+    from PIL import Image
+    H, W = shape
+    c0 = (box[0] - pbox[0]) / res; c1 = (box[0] + W * cell - pbox[0]) / res
+    r0 = (pbox[3] - box[3]) / res; r1 = (pbox[3] - (box[3] - H * cell)) / res
+    k = max(1, min(8, int(round(cell / res))))         # k x k bilinear samples per cell, averaged
+    im = Image.fromarray(photo)
+    a = np.asarray(im.transform((W * k, H * k), Image.EXTENT, (c0, r0, c1, r1), Image.BILINEAR), dtype=np.float32)
+    return a.reshape(H, k, W, k, 3).mean(axis=(1, 3))
+
+
+CANOPY_DARK = 0.62       # a canopy is seen from the side and in its own shade: its photo texture this much darker
+CANOPY_TEX_PX = 2048
+
+
+def canopy_texture(img: np.ndarray) -> np.ndarray:
+    """The canopy's copy of a region photo: darker, a little greener (crowns from the side, not from above), at most
+    CANOPY_TEX_PX (the same UVs as the photo)."""
+    from PIL import Image
+    a = np.asarray(img, dtype=np.float32)
+    if a.shape[0] > CANOPY_TEX_PX:
+        a = np.asarray(Image.fromarray(img).resize((CANOPY_TEX_PX, CANOPY_TEX_PX), Image.BOX), dtype=np.float32)
+    g = a.mean(axis=-1, keepdims=True)
+    a = g + 1.15 * (a - g)                       # a little more saturated
+    a = a * CANOPY_DARK * np.array([0.92, 1.0, 0.85], np.float32)
+    return np.clip(a + 0.5, 0, 255).astype(np.uint8)
+
+
 def write_part(out: Path, name: str, part: fr.MeshPart, material: str, kind: str, region_key: str, assets: list):
     from twinmodel.export.ue import write_glb
     if part is None or part.n_tris == 0:
@@ -294,6 +324,11 @@ def build(args) -> int:
         save_jpg(out / rel, img)
         tex[rg.key] = {"base_color": rel, "normal": flat, "orm": gorm, "address": "clamp", "px": rg.px,
                        "m_per_px": round(rg.res, 3), "extent_model_m": [round(v, 2) for v in rg.tex]}
+        if rg.kind != "apron" and spec.trees_km > 0:      # the canopy's darker copy (same UVs)
+            ctex = canopy_texture(img)
+            crel = f"textures/T_{name}_{rg.key}_canopy_d.jpg"
+            save_jpg(out / crel, ctex)
+            tex[rg.key + "_canopy"] = dict(tex[rg.key], base_color=crel, px=int(ctex.shape[0]))
     # ---- buildings
     region = plan.facade_region
     walls = fr.wall_colours(walls_src, region, n=3)
@@ -348,6 +383,15 @@ def build(args) -> int:
                 continue
             tree_src = "esa_worldcover"
             mask = t >= 0.5
+            # trees are green in the photo: land cover's 10 m "tree cover" also takes rail verges, tracks and grass
+            # banks (a canopy with a railway on it read as a hill west of Eindhoven, 2026-11-29)
+            pg = (photo_grid(near_photo, nb, spec.near_res_m, box, c, mask.shape) if box is nbx else
+                  photo_grid(mid_photo, mid_reg.tex, mid_reg.res, box, c, mask.shape))
+            exg = (2 * pg[..., 1] - pg[..., 0] - pg[..., 2]) / np.maximum(pg.sum(axis=-1), 1.0)
+            not_green = mask & (exg < fr.CANOPY_EXG_MIN)
+            say(f"canopy: {int(not_green.sum())} of {int(mask.sum())} tree-cover cells ({c:g} m) are not green in "
+                f"the photo: no canopy there")
+            mask &= ~not_green
             built = fr.built_share([b.poly for b in blds], box[0], box[3], c, mask.shape) if blds else None
             if built is not None:
                 say(f"canopy: {int((mask & (built > fr.BUILT_MAX)).sum())} of {int(mask.sum())} tree-cover cells "
@@ -368,7 +412,8 @@ def build(args) -> int:
     for i, part in ground.items():
         write_part(out, f"{name}_FR_ground_{regs[i].key[3:]}", part, regs[i].key, "farring_ground", regs[i].key, assets)
     for i, part in canopy.items():
-        write_part(out, f"{name}_FR_canopy_{regs[i].key[3:]}", part, regs[i].key, "farring_canopy", regs[i].key, assets)
+        mat = regs[i].key + "_canopy" if regs[i].key + "_canopy" in tex else regs[i].key
+        write_part(out, f"{name}_FR_canopy_{regs[i].key[3:]}", part, mat, "farring_canopy", regs[i].key, assets)
     for i, part in roofs.items():
         write_part(out, f"{name}_FR_roofs_{regs[i].key[3:]}", part, regs[i].key, "farring_roofs", regs[i].key, assets)
     for (i, v), part in wallparts.items():

@@ -581,6 +581,7 @@ def building_parts(buildings: list, surface: Callable, regions: list, n_variants
 # --------------------------------------------------------------------------- canopy
 
 CROWN_JITTER = 0.35      # node-to-node crown height variation (share of the height): single crowns, not a smooth hill
+CANOPY_EXG_MIN = 0.0      # a canopy cell's photo must be at least neutral-green (excess green): trees, not rails or roofs
 BUILT_MAX = 0.12         # a canopy cell with more of its area under building footprints is a built block, not forest
 
 
