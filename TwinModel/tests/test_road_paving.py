@@ -59,3 +59,15 @@ def test_restore_keeps_what_later_steps_added():
     assert man["lawn_material"] == {"albedo": "l.jpg"} and "paving" not in man
     assert man["textures"]["ground_0_0"]["lawn"] == "g_l.png" and "paving_clinker" not in man["textures"]
     assert man["assets"] == saved["assets"]
+
+
+def test_paved_regions_stop_at_the_main_road():
+    # twin_eindhoven 19 s (2026-11-29): a brick street's paving reached into the junction in a sawtooth; the regions
+    # are outlines now, and a higher-class asphalt road keeps the junction
+    from shapely.geometry import LineString, Point
+    main = {"line": LineString([(-50, 0), (50, 0)]), "style": None, "rank": 6, "half": 4.5, "layer": 0}
+    side = {"line": LineString([(0, 0), (0, 60)]), "style": "clinker", "rank": 4, "half": 3.2, "layer": 0}
+    reg = road_paving.style_regions([main, side], 0)
+    cl = reg["clinker"]
+    assert cl.contains(Point(0, 20)) and not cl.contains(Point(0, 2)) and not cl.contains(Point(10, 1))
+    assert cl.bounds[1] >= 4.9                                 # starts at the main road's edge (+0.5 m)
