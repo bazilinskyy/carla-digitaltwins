@@ -192,7 +192,9 @@ meshes):
   **buried** treads (the export's ground over a flight's lower steps); exit code 1 on a defect other than buried.
   Results of 2026-11-29 for every twin: below the TU/e landmarks.
 - **paving** (`tools/road_paving.py`): brick and sett streets (OSM `surface`) paved in the road surface itself
-  (herringbone clinkers in the Netherlands, grey pavers elsewhere, setts), no overlay slabs.
+  (herringbone clinkers in the Netherlands, grey pavers elsewhere, setts), no overlay slabs. The road meshes are cut
+  along the streets' outlines (a higher-class road keeps the junction): whole triangles by their centre left a
+  sawtooth of red clinkers reaching into EhvCentre's junctions that read as red spilled over the carriageway.
 - **cycle** (`tools/cycle_paths.py`): red cycle paths in the surface itself (the Netherlands: the BGT's asphalt
   `fietspad` polygons and the OpenDRIVE's `biking` lanes, never on its car lanes; on the carriageway's own meshes only
   the biking lanes, as a BGT polygon reaching over a junction spilled red across it, 2026-11-29): every surface mesh is cut along

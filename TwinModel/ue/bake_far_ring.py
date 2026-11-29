@@ -148,6 +148,7 @@ def finish_ring_mesh(mesh, mic):
 # bluer than the sky: the "sea" under twin_drones' horizon (stills with r.Fog 0 on win5090, 2026-11-29: the strip
 # went and the sky met the land). Past this margin beyond the ring's ground nothing but the sky is left.
 FOG_CUTOFF_MARGIN_M = 10000.0
+SKY_HEIGHT_FOG_CONTRIBUTION = 0.0
 
 
 def apply_haze(haze, horizon_m=None):
@@ -162,6 +163,14 @@ def apply_haze(haze, horizon_m=None):
              or a.get_actor_label() == "CarlaSky"]
     for sky in skies:
         for comp in sky.get_components_by_class(unreal.SkyAtmosphereComponent):
+            # the sky shader adds the height fog onto the sky itself (HeightFogContribution) and ignores the fog's
+            # cutoff: below the horizontal that fog is opaque (the strip under the horizon; stills 2026-11-29: the
+            # cutoff alone left it). 0: the sky stays the sky; the land keeps its fog and aerial perspective.
+            v = haze.get("sky_height_fog_contribution", SKY_HEIGHT_FOG_CONTRIBUTION)
+            if v is not None:
+                done["sky_height_fog_contribution"] = (bl.set_prop(comp, "height_fog_contribution", float(v)) or
+                                                       bl.set_prop(comp, "HeightFogContribution", float(v))) \
+                    and float(v)
             v = haze.get("aerial_perspective_view_distance_scale")
             if v is not None:
                 ok = bl.set_prop(comp, "AerialPespectiveViewDistanceScale", float(v)) or \

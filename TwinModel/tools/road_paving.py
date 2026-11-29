@@ -9,9 +9,12 @@ each triangle belongs to and gives the paved pieces their own textured material 
 * ``sett``: granite setts in courses (sett, cobblestone).
 
 The geometry is the export's own road surface, so the paving is as smooth as the asphalt it replaces (overlays laid
-on the road showed their edges, steps and seams). A triangle belongs to the highest-class car road whose carriageway
-(its estimated half width + 0.5 m) holds its centre, else to the nearest car road within 12 m: an asphalt main road
-keeps its surface through a junction and a brick side street starts at its edge, as in the street.
+on the road showed their edges, steps and seams). The road surface belongs to the highest-class car road whose
+carriageway (its estimated half width + 0.5 m) covers it, else to the highest-class car road within 12 m: an asphalt
+main road keeps its surface through a junction and a brick side street starts at its edge, as in the street. The
+meshes are cut along those outlines (style_regions, cycle_paths.split_mesh): until 2026-11-29 whole triangles went by
+their centre, and a brick street's paving ended in a sawtooth reaching into the junction (twin_eindhoven 19 s, where
+it read as red spilling over the carriageway).
 
 UVs are metres / TILE_M (2 m) in world axes; herringbone reads the same in every direction. The bake needs no change:
 the new assets keep their kind, material and semantic and carry a ``texture`` key (bake_level.asset_key). With
@@ -97,6 +100,29 @@ def car_roads(data: dict, to_xy, region: str) -> list:
         line = LineString([to_xy(p["lat"], p["lon"]) for p in e["geometry"]])
         out.append({"id": e["id"], "line": line, "style": style_of(t, region), "rank": rank,
                     "half": half_width(t, dh), "layer": int(osm_detail._num(t.get("layer"), 0))})
+    return out
+
+
+def style_regions(roads: list, layer: int, reach: float = 12.0) -> dict:
+    """{style: (multi)polygon} of the paved surface on this OSM layer (see the module doc): the carriageways (half
+    width + 0.5 m, round ends: no wedge where two ways meet at an angle) claimed by road class, highest first, then
+    a 12 m reach around them (flat ends) for what is left. Within a class asphalt claims first."""
+    import shapely
+    same = [r for r in roads if r["layer"] == layer] or roads    # a level fill over a layer -1 way: any layer
+    ranks = sorted({r["rank"] for r in same}, reverse=True)
+    claimed, out = None, {}
+    for extra, cap in ((0.5, "round"), (reach, "flat")):
+        for rk in ranks:
+            grp = [r for r in same if r["rank"] == rk]
+            for st in [None] + sorted({r["style"] for r in grp if r["style"]}):
+                geoms = [r["line"].buffer(r["half"] + extra, cap_style=cap) for r in grp if r["style"] == st]
+                if not geoms:
+                    continue
+                u = shapely.union_all(geoms)
+                claim = u if claimed is None else u.difference(claimed)
+                claimed = u if claimed is None else shapely.union_all([claimed, u])
+                if st and not claim.is_empty:
+                    out[st] = claim if st not in out else shapely.union_all([out[st], claim])
     return out
 
 
@@ -197,7 +223,10 @@ def apply(ue: Path, region: str = "NL", log=print) -> dict:
     if not paved:
         log("road paving: no paved car roads in OSM")
         return {"paved_m2": {}}
-    tree = STRtree([r["line"] for r in roads])
+    import shapely
+    from shapely.geometry import box as _box
+    from cycle_paths import split_mesh
+    regions_by_layer = {}
     name = man["name"]
     styles_used, area, new_assets = set(), {}, []
     for a in [a for a in man["assets"] if a["kind"] in ROAD_KINDS]:
@@ -214,14 +243,26 @@ def apply(ue: Path, region: str = "NL", log=print) -> dict:
         if not any(r["line"].bounds[0] < x1 and r["line"].bounds[2] > x0 and r["line"].bounds[1] < y1
                    and r["line"].bounds[3] > y0 for r in paved):
             continue
-        sty = np.array([s or "" for s in classify(c[:, :2], a["layer"], roads, tree)])
-        if not (sty != "").any():
+        if a["layer"] not in regions_by_layer:
+            regions_by_layer[a["layer"]] = style_regions(roads, a["layer"])
+        bb = _box(x0, y0, x1, y1)
+        parts = {st: shapely.intersection(reg, bb) for st, reg in regions_by_layer[a["layer"]].items()
+                 if reg.intersects(bb)}
+        parts = {st: p for st, p in parts.items() if not p.is_empty and p.area > 0}
+        if not parts:
+            continue
+        rest = (v, nrm, g["uvs"].astype(float), f)
+        cut = {}
+        for st in sorted(parts):
+            shapely.prepare(parts[st])
+            rest, (vs, ns, fs), m2 = split_mesh(*rest, parts[st], prepared=True)
+            if len(fs):
+                cut[st] = (vs, ns, fs, m2)
+        if not cut:
             continue
         _backup(ue, a["file"])
-        tri_area = 0.5 * np.linalg.norm(np.cross(v[f[:, 1]] - v[f[:, 0]], v[f[:, 2]] - v[f[:, 0]]), axis=1)
-        for s in sorted(str(x) for x in set(sty) - {""}):
-            keep = sty == s
-            vs, ns, fs = _subset(v, nrm, f, keep)
+        for s in sorted(cut):
+            vs, ns, fs, m2 = cut[s]
             uv = vs[:, :2] / TILE_M
             asset = f"{a['asset']}_pv_{s}"
             rel = f"meshes/paving/{asset}.glb"
@@ -233,12 +274,9 @@ def apply(ue: Path, region: str = "NL", log=print) -> dict:
                                "tile": list(a["tile"]), "vertices": int(len(vs)), "triangles": int(len(fs)),
                                "bbox_ue": bbox, "texture": key, "paving": s, "provenance": PROVENANCE})
             styles_used.add(s)
-            area[s] = area.get(s, 0.0) + float(tri_area[keep].sum())
-        rest = sty == ""
-        if rest.any():
-            vr, nr, fr = _subset(v, nrm, f, rest)
-            uvr = g["uvs"].astype(float)[np.unique(f[rest].reshape(-1))]
-        else:       # every triangle is paved: keep one degenerate triangle so the asset stays valid
+            area[s] = area.get(s, 0.0) + float(m2)
+        vr, nr, uvr, fr = rest
+        if len(fr) == 0:    # every triangle is paved: keep one degenerate triangle so the asset stays valid
             vr, nr, fr, uvr = v[:1], nrm[:1], np.zeros((1, 3), np.int64), g["uvs"].astype(float)[:1]
         bbox = write_glb(ue / a["file"], a["asset"], vr, nr, uvr, fr, g["material"])
         a.update(vertices=int(len(vr)), triangles=int(len(fr)), bbox_ue=bbox)
