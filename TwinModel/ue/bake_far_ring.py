@@ -158,10 +158,11 @@ def apply_haze(haze):
                 done["aerial_perspective_view_distance_scale"] = ok and float(v)
         for comp in sky.get_components_by_class(unreal.ExponentialHeightFogComponent):
             v = haze.get("fog_sky_ambient_scale")
-            if v is not None:
+            if v is not None:       # one number (grey) or [r, g, b] (farring.FOG_SKY_COLOUR)
+                rgb = [float(x) for x in v] if isinstance(v, (list, tuple)) else [float(v)] * 3
                 done["fog_sky_ambient_scale"] = bl.set_prop(
                     comp, "sky_atmosphere_ambient_contribution_color_scale",
-                    unreal.LinearColor(float(v), float(v), float(v), 1.0)) and float(v)
+                    unreal.LinearColor(rgb[0], rgb[1], rgb[2], 1.0)) and rgb
             if haze.get("second_fog_density") is not None:
                 try:
                     d = unreal.ExponentialHeightFogData()

@@ -158,9 +158,27 @@ def test_canopy_slopes_to_the_ground_and_keeps_out_of_the_twin():
     pos, faces = fr.canopy_mesh(m, 0.0, 800.0, 20.0, surf, mean_h=15.0, exclude=(0.0, 0.0, 300.0, 800.0))
     assert len(faces)
     assert (tri_area(pos[:, :2], faces) > 0).all()
-    assert pos[:, 2].max() <= 10.0 + 15.0 * 1.31 and pos[:, 2].min() == pytest.approx(9.5)
+    assert pos[:, 2].max() <= 10.0 + 15.0 * 1.31 * (1 + fr.CROWN_JITTER) and pos[:, 2].min() == pytest.approx(9.5)
     cent = pos[faces][:, :, :2].mean(axis=1)
     assert (cent[:, 0] > 300.0 - 20.0).all()               # nothing over the excluded box (one rim cell at most)
+
+
+def test_canopy_has_crowns_and_leaves_out_built_blocks():
+    m = np.zeros((30, 30), bool)
+    m[2:28, 2:28] = True
+    surf = lambda x, y: np.full(np.shape(x), 0.0)          # noqa: E731
+    pos, faces = fr.canopy_mesh(m, 0.0, 600.0, 20.0, surf, mean_h=15.0)
+    inner = pos[(pos[:, 2] > 5.0)]
+    # crowns: neighbouring nodes differ by metres, not a smooth hill (2026-11-29: suburbs read as hills from a drone)
+    assert np.std(inner[:, 2]) > 2.0
+    # houses under "tree cover": a block of footprints over the west half takes the canopy away there
+    houses = [Polygon([(x, y), (x + 12, y), (x + 12, y + 12), (x, y + 12)])
+              for x in range(40, 280, 20) for y in range(40, 560, 20)]
+    built = fr.built_share(houses, 0.0, 600.0, 20.0, m.shape)
+    assert built[10, 5] > 0.3 and built[10, 20] == 0.0
+    pos2, faces2 = fr.canopy_mesh(m, 0.0, 600.0, 20.0, surf, mean_h=15.0, built=built)
+    high = pos2[pos2[:, 2] > 5.0]
+    assert len(high) and high[:, 0].min() > 260.0           # trees only east of the houses
 
 
 def test_simplify_footprint_and_facades():
@@ -199,8 +217,9 @@ def test_every_ring_provider_is_credited():
 
 def test_haze_defaults():
     h = fr.haze_settings(20000.0)
-    assert h["aerial_perspective_view_distance_scale"] == 1.0 and h["second_fog_density"] == 0.002
-    assert h["fog_sky_ambient_scale"] == 1.0
+    assert h["aerial_perspective_view_distance_scale"] == 1.0 and 0.0 < h["second_fog_density"] < 0.002
+    r, g, b = h["fog_sky_ambient_scale"]          # brighter than the sky's ambient light, and less blue (2026-11-29)
+    assert r > g > b > 1.0
 
 
 def _bake_far_ring(monkeypatch, tmp_path):

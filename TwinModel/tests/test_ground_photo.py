@@ -63,8 +63,9 @@ def test_lift_shadows_brightens_shadow_only():
     valid = np.ones((120, 120), bool)
     out, sh, gain = gp.lift_shadows(img, valid, 0.125)
     assert sh[50, 50] and not sh[100, 100]
-    assert out[50, 50].mean() > 1.6 * img[50, 50].mean()
-    assert gain[0] > gain[2]                         # the blue cast is evened out
+    assert out[50, 50].mean() > 1.5 * img[50, 50].mean()
+    assert gain[0] > gain[2]                         # the blue cast is evened out, a little
+    assert max(gain) <= gp.SHADOW_MAX_GAIN and max(gain) / min(gain) < 1.35    # no teal or beige casts
     assert np.allclose(out[100, 100], img[100, 100], atol=0.5)
 
 
@@ -243,3 +244,50 @@ def test_a_cached_photo_remembers_its_provider(tmp_path):
     assert realbuildings.ortho_provider(p) is None
     p.with_suffix(".source").write_text("helsinki_ortho\n")
     assert realbuildings.ortho_provider(p) == "helsinki_ortho"
+
+
+def test_photo_balance_takes_the_blue_haze_out_and_keeps_brightness():
+    rng = np.random.default_rng(1)
+    # a hazy ground: grey paving 60-200 plus a bluish veil (black level 30/45/60 in display values)
+    base = rng.uniform(0.003, 0.6, (5000, 1)).repeat(3, axis=1).astype(np.float32)
+    veil = gp.srgb_to_linear(np.array([30.0, 45.0, 60.0], np.float32))
+    hazy = gp.linear_to_srgb(base + veil * (1 - base))
+    bal = gp.photo_balance(hazy)
+    assert bal["black"][2] > bal["black"][1] > bal["black"][0] >= 0.0
+    out = gp.apply_balance(hazy.reshape(50, 100, 3).astype(np.uint8), bal).reshape(-1, 3).astype(np.float32)
+    med = np.median(out, axis=0)
+    assert med[2] / med[0] < np.median(hazy[:, 2]) / np.median(hazy[:, 0])          # less blue than before
+    assert abs(med[2] / med[0] - 0.96 / 1.02) < 0.05                                 # neutral, a little warm
+    assert np.percentile(out.mean(axis=1), 0.5) < np.percentile(hazy.mean(axis=1), 0.5)   # deeper blacks
+    assert abs(med.mean() - np.median(hazy.mean(axis=1))) < 25                     # about as bright
+
+
+def test_photo_balance_leaves_a_clean_photo_almost_alone():
+    rng = np.random.default_rng(2)
+    lin = rng.uniform(0.006, 0.8, (4000, 1)).repeat(3, axis=1) * np.array([1.02, 1.0, 0.96])
+    clean = gp.linear_to_srgb(lin.astype(np.float32))      # neutral, a little warm, with real blacks
+    bal = gp.photo_balance(clean)
+    assert max(bal["black_srgb"]) < 8.0
+    assert all(abs(g - 1.0) < 0.03 for g in bal["gain"])
+
+
+def test_recolour_balances_an_exports_tiles_in_place_and_records_it(tmp_path):
+    from PIL import Image
+    gpt = _tool()
+    out = tmp_path / "ue"
+    (out / "textures").mkdir(parents=True)
+    rng = np.random.default_rng(3)
+    man = {"name": "T", "tile_m": 250.0, "assets": [], "stats": {}, "textures": {}}
+    for k in range(2):
+        base = rng.uniform(0.003, 0.6, (256, 256, 1)).repeat(3, axis=2).astype(np.float32)
+        hazy = gp.linear_to_srgb(base + gp.srgb_to_linear(np.array([30.0, 45.0, 60.0], np.float32)) * (1 - base))
+        rel = f"textures/T_T_ground_{k}_0_d.jpg"
+        Image.fromarray(hazy.astype(np.uint8)).save(out / rel, quality=95)
+        man["textures"][f"ground_{k}_0"] = {"base_color": rel}
+    (out / "manifest.json").write_text(json.dumps(man))
+    before = np.asarray(Image.open(out / "textures/T_T_ground_0_0_d.jpg")).astype(float)
+    assert gpt.main([str(tmp_path), "--recolour"]) == 0
+    after = np.asarray(Image.open(out / "textures/T_T_ground_0_0_d.jpg")).astype(float)
+    assert np.median(after[..., 2] - after[..., 0]) < np.median(before[..., 2] - before[..., 0])
+    m = json.loads((out / "manifest.json").read_text())
+    assert m["stats"]["ground_photo"]["balance"]["black"][2] > 0

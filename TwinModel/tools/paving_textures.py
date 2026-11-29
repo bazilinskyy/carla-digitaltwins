@@ -6,6 +6,8 @@
 * ``pavers``: grey concrete paving blocks (betonstraatstenen elsewhere: paving_stones outside NL), same bond.
 * ``sett``: granite setts about 15 x 10 cm in courses across the road (random lengths, staggered joints), grey with
   blue-grey and brown-grey stones, wider 8 mm joints, rounded tops.
+* ``red_asphalt``: Dutch red cycle-path asphalt (rood asfalt: an iron-oxide red binder with mostly red and some grey
+  chippings, 0-8 mm), worn a little browner in the wheel tracks; no stones, a fine aggregate (tools/cycle_paths.py).
 
 Nothing is derived from imagery: the stones are drawn from these numbers. Deterministic (seeded by the name).
 
@@ -30,6 +32,9 @@ STYLES = {
     "pavers": {"rgb": (128, 126, 120), "spread": (0.10, 0.01), "joint": (104, 100, 92), "joint_m": 0.003,
                "rough": 0.86, "bevel_m": 0.005, "unit_m": 0.1, "bond": "herringbone",
                "mix": [((116, 114, 110), 0.2), ((138, 134, 126), 0.15)]},
+    "red_asphalt": {"rgb": (136, 62, 52), "spread": (0.05, 0.02), "joint": (0, 0, 0), "joint_m": 0.0,
+                    "rough": 0.86, "bevel_m": 0.002, "unit_m": 0.1, "bond": "asphalt",
+                    "mix": [((96, 88, 84), 0.10), ((160, 84, 70), 0.18), ((112, 48, 42), 0.22)]},
     "sett": {"rgb": (118, 116, 112), "spread": (0.14, 0.02), "joint": (78, 74, 66), "joint_m": 0.008,
              "rough": 0.7, "bevel_m": 0.018, "unit_m": 0.1, "bond": "courses",
              "mix": [((108, 110, 115), 0.25), ((124, 117, 108), 0.2)]},
@@ -108,6 +113,8 @@ def render(style: str, px: int = 2048, seed: int | None = None):
     """(base colour uint8 HxWx3, normal uint8, orm uint8) of one 2 x 2 m tile."""
     st = STYLES[style]
     seed = zlib.crc32(style.encode()) if seed is None else seed
+    if st["bond"] == "asphalt":
+        return _asphalt(st, px, seed)
     n_units = TILE_M / st["unit_m"]
     t = (np.arange(px) + 0.5) / px * n_units
     x, y = np.meshgrid(t, t)
@@ -165,6 +172,60 @@ def render(style: str, px: int = 2048, seed: int | None = None):
     rough = np.clip(st["rough"] + 0.08 * (r3 - 0.5) + np.where(joint, 0.1, 0.0), 0, 1)
     orm = np.dstack([ao, rough, np.zeros_like(ao)])
     orm = (np.clip(orm, 0, 1) * 255).round().astype(np.uint8)
+    return base_color, normal, orm
+
+
+def _asphalt(st: dict, px: int, seed: int):
+    """An asphalt tile: chippings (a few mm, coloured from the style's mix) in a binder of the base colour, seamless
+    (every pattern wraps at the tile edge), slight wear patches; the normal from the chippings' relief."""
+    rng = np.random.default_rng(seed)
+    m_per_px = TILE_M / px
+
+    def blur(a, r):         # seamless box blur (wraps)
+        out = a.copy()
+        for _ in range(2):
+            acc = np.zeros_like(out)
+            for d in range(-r, r + 1):
+                acc += np.roll(out, d, 0)
+            out = acc / (2 * r + 1)
+            acc = np.zeros_like(out)
+            for d in range(-r, r + 1):
+                acc += np.roll(out, d, 1)
+            out = acc / (2 * r + 1)
+        return out
+    noise = rng.random((px, px))
+    chip_r = max(1, int(round(0.003 / m_per_px)))           # ~3 mm chippings
+    chips = blur(noise, chip_r)
+    chips = (chips - chips.mean()) / max(chips.std(), 1e-6)
+    pick = rng.random((px, px))
+    pick = blur(pick, chip_r)
+    pick = (pick - pick.min()) / max(np.ptp(pick), 1e-6)
+    col = np.broadcast_to(np.array(st["rgb"], float), (px, px, 3)).copy()
+    acc = 0.0
+    top = chips > 0.6                                         # the chippings standing out of the binder
+    for rgb, share in st["mix"]:
+        m = top & (pick >= acc) & (pick < acc + share)
+        col[m] = rgb
+        acc += share
+    grain = blur(rng.normal(0, 1, (px, px)), 1)
+    col *= (1 + 0.06 * grain / max(grain.std(), 1e-6) * 0.5)[..., None]
+    t = (np.arange(px) + 0.5) / px * 2 * np.pi
+    x, y = np.meshgrid(t, t)
+    ph = rng.uniform(0, 2 * np.pi, 4)
+    wear = 0.5 * np.sin(x + ph[0]) * np.sin(2 * y + ph[1]) + 0.5 * np.sin(2 * x + ph[2]) * np.sin(y + ph[3])
+    col *= (1 + st["spread"][0] * wear)[..., None]
+    col[..., 2] *= 1 + st["spread"][1] * wear                 # worn spots a little browner
+    base_color = np.clip(col, 0, 255).astype(np.uint8)
+    height = np.clip(chips, -1.5, 2.5) * 0.4
+    hscale = st["bevel_m"]
+    gx = (np.roll(height, -1, 1) - np.roll(height, 1, 1)) * hscale / (2 * m_per_px)
+    gy = (np.roll(height, -1, 0) - np.roll(height, 1, 0)) * hscale / (2 * m_per_px)
+    nrm = np.dstack([-gx, gy, np.ones_like(gx)])
+    nrm /= np.linalg.norm(nrm, axis=2, keepdims=True)
+    normal = ((nrm * 0.5 + 0.5) * 255).round().astype(np.uint8)
+    ao = np.clip(0.85 + 0.08 * np.clip(chips, -2, 2), 0, 1)
+    rough = np.clip(st["rough"] - 0.05 * top + 0.03 * grain / max(grain.std(), 1e-6), 0, 1)
+    orm = (np.clip(np.dstack([ao, rough, np.zeros_like(ao)]), 0, 1) * 255).round().astype(np.uint8)
     return base_color, normal, orm
 
 

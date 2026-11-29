@@ -12,8 +12,12 @@ An aerial photo has things baked in that a 3D scene draws itself. Two are handle
     DTM in the Netherlands) and outside the building footprints are replaced by the ground around
     them (pull-push fill, plus grain with the photo's own fine-detail strength);
   * cast shadows: the photo's shadows fall in another direction than the simulator's sun. Dark
-    pixels (well under the tile's median brightness) are brightened per channel towards the sunlit
-    ground (gain from the medians of both), with a soft edge.
+    pixels (well under the tile's median brightness) are brightened towards the sunlit ground with a
+    soft edge: by one gain for all channels (the medians' brightness ratio, at most SHADOW_MAX_GAIN)
+    and only SHADOW_CHROMA of the medians' colour difference. Until 2026-11-29 each channel had its
+    own gain (up to 2.6x): a shadow's skylit blue came out warm beige and its greens teal, and dark
+    surfaces that were never shadows (rail ballast, dark asphalt) were lifted with them, so on
+    EhvCentre the station's tracks rendered as bleached sand with turquoise patches (twin_drones).
 Pure numpy/scipy; no network (the tool fetches).
 """
 from __future__ import annotations
@@ -32,7 +36,8 @@ TREE_OPEN_M = 1.0      # thinner than this: lidar edges along walls, catenary, f
 GRAIN = 0.6            # grain in filled areas, relative to the photo's own fine detail
 FEATHER_M = 0.5        # m soft edge of the fill and the shadow lift
 SHADOW_FRAC = 0.55     # a pixel darker than this fraction of the tile's median ground is in shadow
-SHADOW_MAX_GAIN = 2.6  # per-channel brightening of shadows is capped at this
+SHADOW_MAX_GAIN = 1.9  # brightening of shadows is capped at this (2.6 per channel until 2026-11-29)
+SHADOW_CHROMA = 0.35   # share of the sunlit/shadow colour difference that is corrected (1: per channel, as before)
 SHADOW_STRENGTH = 0.8  # share of the way from shadow to sunlit (a little shade stays: ambient)
 SHADOW_SMOOTH_M = 0.4  # brightness smoothing before the shadow test (texture of the paving)
 
@@ -150,7 +155,11 @@ def lift_shadows(img: np.ndarray, valid: np.ndarray, px_m: float, frac: float = 
         return img, shadow, (1.0, 1.0, 1.0)
     sun_med = np.median(img[sunlit], axis=0)
     sh_med = np.median(img[shadow], axis=0)
-    gain = 1.0 + SHADOW_STRENGTH * (np.clip(sun_med / np.maximum(sh_med, 1.0), 1.0, max_gain) - 1.0)
+    ratio = sun_med / np.maximum(sh_med, 1.0)
+    lum_ratio = float(np.clip(sun_med.mean() / max(float(sh_med.mean()), 1.0), 1.0, max_gain))
+    colour = 1.0 + SHADOW_CHROMA * (ratio / max(float(ratio.mean()), 1e-6) - 1.0)     # mild, around 1
+    gain = 1.0 + SHADOW_STRENGTH * (lum_ratio * colour - 1.0)
+    gain = np.clip(gain, 1.0, max_gain)
     a = soft(shadow, px_m)[..., None]
     out = img * (1.0 + (gain[None, None, :] - 1.0) * a)
     return out, shadow, tuple(round(float(g), 3) for g in gain)
@@ -208,3 +217,69 @@ def process_tile(photo: np.ndarray, px_m: float, ndsm: np.ndarray | None = None,
         a = np.maximum(soft(big, px_m), (mask | building).astype(np.float32))[..., None]
         img = img * (1.0 - a) + filled * a
     return np.clip(img + 0.5, 0, 255).astype(np.uint8), st
+
+
+# --------------------------------------------------------------------------- photo colour (haze, white balance)
+#
+# An aerial photo is taken through a kilometre of air: the haze adds a bluish veil (a black level of 50-85 per
+# channel in GSI's Shibuya tiles, blue the highest; 40-60 in PDOK's Dutch ones) and the camera's white balance is
+# not the street's. Used as albedo, a hazy photo renders pale blue (twin_shibuya_scramble.mp4, 2026-11-29: the
+# plaza around the crossing read as pale blue). The balance is measured over the whole twin (all its tiles, so
+# neighbouring tiles stay seamless) in linear light, where haze is additive:
+#   * black: each channel's 0.5th percentile above a real ground's darkest (BALANCE_BLACK: deep shade, dark
+#     asphalt) is haze; BALANCE_STRENGTH of it is taken out, (L - b) / (1 - b), at most BALANCE_MAX_BLACK;
+#   * white balance: the near-neutral pixels (paving, asphalt, concrete: saturation under BALANCE_NEUTRAL_SAT)
+#     are made neutral, a little warm (BALANCE_WARM: daylight on stone), gains clipped to BALANCE_GAIN.
+# The overall brightness stays (bright Spanish sandstone is bright). Lawns are drawn by the lawn material, whose
+# mask and tint were measured on the photo before the balance.
+BALANCE_BLACK = 22.0          # sRGB: a real ground's 0.5th percentile (deep shade, wet dark asphalt)
+BALANCE_STRENGTH = 0.85       # share of the measured haze taken out
+BALANCE_MAX_BLACK = 60.0      # sRGB: never take out more than this black level
+BALANCE_NEUTRAL_SAT = 0.12    # neutral surfaces: (max - min) / max under this
+BALANCE_WARM = (1.02, 1.0, 0.96)   # neutral target (r, g, b) relative to their mean
+BALANCE_GAIN = (0.85, 1.15)
+
+
+def srgb_to_linear(v: np.ndarray) -> np.ndarray:
+    v = np.asarray(v, dtype=np.float32) / 255.0
+    return np.where(v <= 0.04045, v / 12.92, ((v + 0.055) / 1.055) ** 2.4).astype(np.float32)
+
+
+def linear_to_srgb(lin: np.ndarray) -> np.ndarray:
+    lin = np.clip(np.asarray(lin, dtype=np.float32), 0.0, 1.0)
+    return (255.0 * np.where(lin <= 0.0031308, lin * 12.92, 1.055 * lin ** (1.0 / 2.4) - 0.055)).astype(np.float32)
+
+
+def photo_balance(samples: np.ndarray) -> dict:
+    """The twin's photo balance from sample pixels of all its ground tiles (N x 3, sRGB 0-255): {"black": linear
+    haze per channel, "gain": white-balance gain per channel, plus their sRGB/ratio forms for the report}."""
+    s = np.asarray(samples, dtype=np.float32).reshape(-1, 3)
+    if len(s) < 100:
+        return {"black": [0.0, 0.0, 0.0], "gain": [1.0, 1.0, 1.0], "note": "too few pixels"}
+    lin = srgb_to_linear(s)
+    tb = float(srgb_to_linear(np.float32(BALANCE_BLACK)))
+    q = np.percentile(lin, 0.5, axis=0)
+    b = np.minimum(np.clip(q - tb, 0.0, None) * BALANCE_STRENGTH,
+                   float(srgb_to_linear(np.float32(BALANCE_MAX_BLACK))) - tb)
+    c = (lin - b) / (1.0 - b)
+    sr = linear_to_srgb(c)
+    lum = sr.mean(axis=1)
+    sat = (sr.max(axis=1) - sr.min(axis=1)) / np.maximum(sr.max(axis=1), 1.0)
+    neu = c[(sat < BALANCE_NEUTRAL_SAT) & (lum > 40) & (lum < 220)]
+    g = np.ones(3, np.float32)
+    if len(neu) >= 100:
+        med = np.median(neu, axis=0)
+        g = np.clip(np.asarray(BALANCE_WARM, np.float32) * float(med.mean()) / np.maximum(med, 1e-4), *BALANCE_GAIN)
+    return {"black": [round(float(v), 5) for v in b], "gain": [round(float(v), 4) for v in g],
+            "black_srgb": [round(float(v), 1) for v in linear_to_srgb(b)], "neutral_pixels": int(len(neu))}
+
+
+def apply_balance(img: np.ndarray, bal: dict) -> np.ndarray:
+    """``img`` (HxWx3 uint8 sRGB) with photo_balance's haze taken out and white balance applied (uint8)."""
+    b = np.asarray(bal.get("black", (0, 0, 0)), np.float32)
+    g = np.asarray(bal.get("gain", (1, 1, 1)), np.float32)
+    if not b.any() and np.allclose(g, 1.0):
+        return np.asarray(img, dtype=np.uint8)
+    lin = srgb_to_linear(np.asarray(img)[..., :3])
+    out = (lin - b) / (1.0 - b) * g
+    return np.clip(linear_to_srgb(out) + 0.5, 0, 255).astype(np.uint8)

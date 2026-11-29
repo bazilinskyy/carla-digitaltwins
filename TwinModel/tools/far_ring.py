@@ -348,8 +348,12 @@ def build(args) -> int:
                 continue
             tree_src = "esa_worldcover"
             mask = t >= 0.5
+            built = fr.built_share([b.poly for b in blds], box[0], box[3], c, mask.shape) if blds else None
+            if built is not None:
+                say(f"canopy: {int((mask & (built > fr.BUILT_MAX)).sum())} of {int(mask.sum())} tree-cover cells "
+                    f"({c:g} m) are built blocks: no canopy there")
             p, f = fr.canopy_mesh(mask, box[0], box[3], c, surface, mean_h=spec.canopy_h_m, exclude=excl,
-                                  seed=int(c))
+                                  seed=int(c), built=built)
             n_canopy += int(mask.sum())
             if len(f):
                 parts.append((p, f))

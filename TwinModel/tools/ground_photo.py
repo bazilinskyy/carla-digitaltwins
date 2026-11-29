@@ -26,6 +26,13 @@ tiling, and the photo elsewhere. Verges are textured too (all lawn). --no-lawn: 
 Texture size: --px auto is 4096 per 250 m tile where the photo has 10 cm or finer (PDOK 8 cm, Helsinki 5 cm),
 else 2048 (a 25 cm ortho gains nothing from more texels).
 
+Colour (2026-11-29): an aerial photo carries the air's haze (a bluish veil: GSI's Shibuya tiles have a black level
+of 50-85, blue the highest) and its camera's white balance; as albedo it rendered pale blue. After all tiles are
+cut, one balance for the whole twin (groundphoto.photo_balance: the haze over a real ground's darkest taken out in
+linear light, near-neutral paving made neutral) is applied to every tile, so tiles stay seamless. ``--recolour``
+does only that on an export made before (the tiles are rewritten; copy the export first, exports are never edited
+in place), ``--no-balance`` skips it.
+
 The PDOK sources are the same ones coupled-sim's Tools/aerial_photo.py uses for its city maps
 (github.com/bazilinskyy/coupled-sim, "Real aerial photos on city maps").
 """
@@ -231,7 +238,9 @@ def _cached_array(path: Path, fn):
 def _save_jpg(path: Path, img, quality=90):
     from PIL import Image
     path.parent.mkdir(parents=True, exist_ok=True)
-    Image.fromarray(img).save(path, quality=quality, optimize=True)
+    tmp = path.with_name(path.name + ".tmp")      # a new file, renamed over: never writes through a hard link
+    Image.fromarray(img).save(tmp, format="JPEG", quality=quality, optimize=True)
+    tmp.replace(path)
 
 
 def _load_jpg(path: Path):
@@ -335,6 +344,31 @@ def credit_photo(out: Path, providers, man=None, report=None) -> list:
     return added
 
 
+def balance_tiles(out, man, textured=None, quality=90, sample_step=8):
+    """Measure one photo balance over all the twin's ground tiles (groundphoto.photo_balance) and rewrite each tile
+    with it. ``textured`` (tile -> entry) defaults to the manifest's ground textures. Records it in the manifest's
+    stats (ground_photo.balance; a second run measures the already balanced tiles and changes little)."""
+    from PIL import Image
+    if textured is None:
+        textured = {k: v for k, v in (man.get("textures") or {}).items()
+                    if k.startswith("ground_") and v.get("base_color")}
+    files = sorted({out / e["base_color"] for e in textured.values()})
+    if not files:
+        return {}
+    samples = []
+    for f in files:
+        with Image.open(f) as im:
+            a = np.asarray(im.convert("RGB").reduce(sample_step)).reshape(-1, 3)
+        samples.append(a[::3])
+    bal = groundphoto.photo_balance(np.concatenate(samples))
+    for f in files:
+        img = _load_jpg(f)
+        _save_jpg(f, groundphoto.apply_balance(img, bal), quality=quality)
+    man.setdefault("stats", {}).setdefault("ground_photo", {})["balance"] = bal
+    print("photo balance over %d tiles: haze %s (sRGB), gains %s" % (len(files), bal.get("black_srgb"), bal.get("gain")))
+    return bal
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("build_dir")
@@ -355,6 +389,10 @@ def main(argv=None):
                     help="also verges with --no-lawn (kind verge; with the lawn material they are always included)")
     ap.add_argument("--no-lawn", action="store_true",
                     help="no lawn material: the photo is the lawn (before 2026-11-28)")
+    ap.add_argument("--no-balance", action="store_true",
+                    help="leave the photo's haze and white balance (before 2026-11-29)")
+    ap.add_argument("--recolour", action="store_true",
+                    help="only balance the colours of an export's existing ground tiles (no fetch)")
     args = ap.parse_args(argv)
     kinds = KINDS + (("verge",) if (args.verges or not args.no_lawn) else ())
 
@@ -369,6 +407,12 @@ def main(argv=None):
         man.pop("lawn_material", None)
         (out / "manifest.json").write_text(json.dumps(man, indent=1))
         print("ground photo removed from %d tiles" % len(tiles))
+        return 0
+
+    if args.recolour:
+        bal = balance_tiles(out, man, quality=args.quality)
+        (out / "manifest.json").write_text(json.dumps(man, indent=1))
+        print("ground photo balance: %s" % json.dumps(bal))
         return 0
 
     crs = model_crs(man)
@@ -475,11 +519,13 @@ def main(argv=None):
         print("probe only: %s" % json.dumps(per_tile))
         return 0
     n = apply(man, out, textured, tile_m, kinds)
+    bal = None if args.no_balance else balance_tiles(out, man, textured, quality=args.quality)
     man["stats"]["ground_photo"] = {
         "tiles": len(textured), "px": px, "m_per_px": round(px_m, 4), "sources": dict(sources),
         "objects_filled_mean": round(float(np.mean([v["objects_filled"] for v in per_tile.values()] or [0])), 4),
         "lawn_mean": round(float(np.mean([v["lawn"] for v in per_tile.values()] or [0])), 4),
         "shadow_mean": round(float(np.mean([v["shadow"] for v in per_tile.values()] or [0])), 4),
+        "balance": bal,
         "credit": ([PDOK_CREDIT] if sources.get("pdok") else []) +
                   ([ortho_credit()] if sources.get("ortho") else []) +
                   ([AHN_CREDIT] if ndsm_ok else [])}

@@ -580,16 +580,49 @@ def building_parts(buildings: list, surface: Callable, regions: list, n_variants
 
 # --------------------------------------------------------------------------- canopy
 
+CROWN_JITTER = 0.35      # node-to-node crown height variation (share of the height): single crowns, not a smooth hill
+BUILT_MAX = 0.12         # a canopy cell with more of its area under building footprints is a built block, not forest
+
+
+def built_share(footprints, x0: float, y1: float, cell: float, shape) -> np.ndarray:
+    """Share of each grid cell (north-up, as canopy_mesh's) covered by building footprints (shapely polygons)."""
+    H, W = shape
+    out = np.zeros((H, W))
+    for p in footprints or []:
+        bx0, by0, bx1, by1 = p.bounds
+        c0, c1 = int(np.floor((bx0 - x0) / cell)), int(np.floor((bx1 - x0) / cell))
+        r0, r1 = int(np.floor((y1 - by1) / cell)), int(np.floor((y1 - by0) / cell))
+        if c1 < 0 or r1 < 0 or c0 >= W or r0 >= H:
+            continue
+        a = p.area
+        if c0 == c1 and r0 == r1:
+            out[r0, c0] += a
+            continue
+        from shapely.geometry import box
+        for r in range(max(r0, 0), min(r1, H - 1) + 1):
+            for c in range(max(c0, 0), min(c1, W - 1) + 1):
+                cx0 = x0 + c * cell
+                cy1 = y1 - r * cell
+                out[r, c] += p.intersection(box(cx0, cy1 - cell, cx0 + cell, cy1)).area
+    return out / (cell * cell)
+
+
 def canopy_mesh(mask: np.ndarray, x0: float, y1: float, cell: float, surface: Callable,
-                height: Optional[np.ndarray] = None, mean_h: float = 15.0, exclude=None, seed: int = 0):
+                height: Optional[np.ndarray] = None, mean_h: float = 15.0, exclude=None, seed: int = 0,
+                built: Optional[np.ndarray] = None):
     """A raised canopy over the cells of ``mask`` (north-up, cell centres at x0 + (c + .5) cell, y1 - (r + .5) cell):
     node heights = ground + crown height x the share of the four cells around the node that are forest, so the edges
     slope down to (just under) the ground. ``height`` (same grid) gives measured crown heights; else ``mean_h`` with
-    a smooth +-30 % variation. ``exclude`` (xmin, ymin, xmax, ymax) is left out (the twin). Returns (pos (V, 3),
+    a smooth +-30 % variation and, node to node, +-CROWN_JITTER (crowns: until 2026-11-29 the canopy was smooth and
+    from a drone at 60 m Eindhoven's leafy suburbs read as low hills). ``built`` (same grid, built_share) drops
+    cells that are mostly buildings: land cover calls a leafy street of houses "tree cover", and the canopy laid the
+    photo's roofs over a hill. ``exclude`` (xmin, ymin, xmax, ymax) is left out (the twin). Returns (pos (V, 3),
     faces (F, 3)), CCW from above."""
     from scipy import ndimage
     m = np.asarray(mask, dtype=bool).copy()
     H, W = m.shape
+    if built is not None:
+        m &= ~(np.asarray(built) > BUILT_MAX)
     if exclude is not None:
         ex0, ey0, ex1, ey1 = exclude
         cx = x0 + (np.arange(W) + 0.5) * cell
@@ -598,8 +631,8 @@ def canopy_mesh(mask: np.ndarray, x0: float, y1: float, cell: float, surface: Ca
         m &= ~inside
     if not m.any():
         return np.zeros((0, 3)), np.zeros((0, 3), dtype=np.int64)
+    rng = np.random.default_rng(seed)
     if height is None:
-        rng = np.random.default_rng(seed)
         noise = ndimage.gaussian_filter(rng.standard_normal((H, W)), 1.5)
         noise /= max(float(np.std(noise)), 1e-6)
         hgt = mean_h * (1.0 + 0.3 * np.clip(noise, -2, 2) / 2.0)
@@ -610,6 +643,7 @@ def canopy_mesh(mask: np.ndarray, x0: float, y1: float, cell: float, surface: Ca
     share = 0.25 * (pad[:-1, :-1] + pad[:-1, 1:] + pad[1:, :-1] + pad[1:, 1:])
     hp = np.pad(hgt, 1, mode="edge")
     hnode = 0.25 * (hp[:-1, :-1] + hp[:-1, 1:] + hp[1:, :-1] + hp[1:, 1:])
+    hnode = hnode * (1.0 + CROWN_JITTER * np.clip(rng.standard_normal(hnode.shape), -1.5, 1.5) / 1.5)
     # cells that carry triangles: the forest and its 1-cell rim (where the canopy slopes down)
     cells = ndimage.binary_dilation(m, structure=np.ones((3, 3), bool))
     rr, cc = np.nonzero(cells)
@@ -704,9 +738,20 @@ def haze_settings(radius_m: float) -> dict:
     * a thin second fog layer (0.002, falloff 0.05) gives the whitish haze over the land at every distance;
     * the sky atmosphere's aerial perspective at its physical scale (1): scaled up, its look-up table ends at
       96 km / scale and land beyond it (from 32 km at scale 3) lost its haze and showed as a darker band.
+
+    2026-11-29 (refilm45's twin_drones at 60 m, and the 60 m stills of the night before): the band was still there
+    low down. It is the height fog itself where it is opaque, at the horizon: lit by the sky's ambient light alone it
+    was bluer and darker than the sky just above it (sRGB 129/139/148 under 152/158/163), so it read as a strip of
+    sea. The fog now takes FOG_SKY_COLOUR of that light (brighter, less blue: the linear ratio of the two), and the
+    second layer is thinner (0.0012: the land still fades out before the horizon from a drone, without an opaque
+    strip).
     ``radius_m`` is kept for callers; tools/far_ring.py --haze overrides."""
-    return {"aerial_perspective_view_distance_scale": 1.0, "second_fog_density": 0.002,
-            "second_fog_height_falloff": 0.05, "second_fog_height_offset": 0.0, "fog_sky_ambient_scale": 1.0}
+    return {"aerial_perspective_view_distance_scale": 1.0, "second_fog_density": 0.0012,
+            "second_fog_height_falloff": 0.05, "second_fog_height_offset": 0.0,
+            "fog_sky_ambient_scale": list(FOG_SKY_COLOUR)}
+
+
+FOG_SKY_COLOUR = (1.43, 1.32, 1.24)   # the height fog's share of the sky's ambient light (linear r, g, b)
 
 
 @dataclass
