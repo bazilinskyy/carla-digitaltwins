@@ -292,7 +292,11 @@ def restore(ue: Path) -> bool:
                 shutil.copy2(p, tmp)
                 tmp.replace(dst)
         shutil.rmtree(bk)
-        man = json.loads(mp.read_text())
+        # what later steps added to the manifest since the backup stays (road_paving.keep_later)
+        from road_paving import keep_later
+        man = keep_later(json.loads(mp.read_text()), man, own=("cycle_paths",), own_textures=("paving_red",))
+        man["assets"] = [a for a in man["assets"] if not a.get("cycle_path")]
+        mp.write_text(json.dumps(man, indent=1))
     else:
         man["assets"] = [a for a in man["assets"] if not a.get("cycle_path")]
         man.pop("cycle_paths", None)

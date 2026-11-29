@@ -127,8 +127,31 @@ def _backup(ue: Path, rel: str):
         shutil.copy2(src, dst)
 
 
+def keep_later(saved: dict, current: dict, own=(), own_textures=()) -> dict:
+    """The backed-up manifest ``saved`` with what later steps added to ``current`` since the backup: top-level keys
+    and texture entries it lacks, and fields of its textures it lacks (a restore that put the whole old manifest back
+    dropped ground_photo's lawn masks and lawn_material: bake47's lawns were photo, 2026-11-29). ``own`` (top-level
+    keys) and ``own_textures`` (texture key prefixes) are the restoring step's own and are not carried."""
+    man = dict(saved)
+    for k, v in current.items():
+        if k not in man and k not in own:
+            man[k] = v
+    tex = dict(man.get("textures") or {})
+    for k, v in (current.get("textures") or {}).items():
+        if any(k.startswith(p) for p in own_textures):
+            continue
+        if k not in tex:
+            tex[k] = v
+        elif isinstance(v, dict) and isinstance(tex[k], dict):
+            tex[k] = dict(tex[k], **{kk: vv for kk, vv in v.items() if kk not in tex[k]})
+    if tex:
+        man["textures"] = tex
+    return man
+
+
 def restore(ue: Path) -> bool:
-    """Undo a previous run: the road meshes from the backup, paving assets and textures out of the manifest."""
+    """Undo a previous run: the road meshes from the backup, paving assets and textures out of the manifest (what
+    later steps added to the manifest stays: keep_later)."""
     bk = ue / BACKUP
     mp = ue / "manifest.json"
     man = json.loads(mp.read_text())
@@ -141,7 +164,7 @@ def restore(ue: Path) -> bool:
                 shutil.copy2(p, dst)
         saved = bk / "manifest.json"
         if saved.exists():
-            man = json.loads(saved.read_text())
+            man = keep_later(json.loads(saved.read_text()), man, own=("paving",), own_textures=("paving_",))
     for a in [a for a in man["assets"] if a.get("paving")]:
         (ue / a["file"]).unlink(missing_ok=True)
     man["assets"] = [a for a in man["assets"] if not a.get("paving")]

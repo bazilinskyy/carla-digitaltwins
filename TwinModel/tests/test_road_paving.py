@@ -46,3 +46,16 @@ def test_mark_xodr(tmp_path):
     src.write_text('<OpenDRIVE><header name="T"/></OpenDRIVE>')
     road_paving.mark_xodr(src, dst, ["clinker"])
     assert '<header name="T">' in dst.read_text() and "</header>" in dst.read_text()
+
+
+def test_restore_keeps_what_later_steps_added():
+    # a restore put the whole pre-paving manifest back and dropped ground_photo's lawn masks (2026-11-29)
+    saved = {"assets": [{"asset": "a"}], "textures": {"ground_0_0": {"base_color": "g.jpg"}}}
+    current = {"assets": [{"asset": "a"}, {"asset": "p", "paving": True}], "paving": {"x": 1},
+               "lawn_material": {"albedo": "l.jpg"},
+               "textures": {"ground_0_0": {"base_color": "g.jpg", "lawn": "g_l.png", "material": "lawn"},
+                            "paving_clinker": {"base_color": "c.png"}}}
+    man = road_paving.keep_later(saved, current, own=("paving",), own_textures=("paving_",))
+    assert man["lawn_material"] == {"albedo": "l.jpg"} and "paving" not in man
+    assert man["textures"]["ground_0_0"]["lawn"] == "g_l.png" and "paving_clinker" not in man["textures"]
+    assert man["assets"] == saved["assets"]
