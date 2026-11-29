@@ -752,7 +752,30 @@ def haze_settings(radius_m: float) -> dict:
             "fog_sky_ambient_scale": list(FOG_SKY_COLOUR)}
 
 
-FOG_SKY_COLOUR = (1.43, 1.32, 1.24)   # the height fog's share of the sky's ambient light (linear r, g, b)
+FOG_SKY_COLOUR = (1.43, 1.32, 1.24)
+# Distance haze baked into the far photos (2026-11-29): from a drone at 60 m the land at 15-28 km, darkened and blued by
+# the sky atmosphere's aerial perspective alone, was a dark blue strip under the horizon that read as sea; neither the
+# fog colour nor the runtime weather's fog (fog_density 0-12, stills) changed it. Real air at that range is a whitish
+# haze, so the mid and apron photos fade towards HAZE_RGB with distance from the twin.
+HAZE_RGB = (168, 176, 184)    # sRGB albedo the far land fades to
+HAZE_NEAR_M = 4000.0          # no fading closer than this
+HAZE_FULL_M = 26000.0         # HAZE_MAX of the way at this distance and beyond
+HAZE_MAX = 0.8
+
+
+def bake_haze(img: np.ndarray, tex_box, centre, near_m: float = HAZE_NEAR_M, full_m: float = HAZE_FULL_M,
+              amount: float = HAZE_MAX, rgb=HAZE_RGB) -> np.ndarray:
+    """A north-up photo over ``tex_box`` faded towards ``rgb`` with distance from ``centre`` (uint8 copy)."""
+    a = np.asarray(img, dtype=np.float32)
+    h, w = a.shape[:2]
+    x0, y0, x1, y1 = tex_box
+    xs = x0 + (np.arange(w) + 0.5) / w * (x1 - x0) - centre[0]
+    ys = y1 - (np.arange(h) + 0.5) / h * (y1 - y0) - centre[1]
+    d = np.hypot(xs[None, :], ys[:, None])
+    t = np.clip((d - near_m) / max(full_m - near_m, 1.0), 0.0, 1.0)
+    wgt = (amount * t * t * (3 - 2 * t))[..., None]
+    out = a * (1.0 - wgt) + np.asarray(rgb, np.float32) * wgt
+    return np.clip(out + 0.5, 0, 255).astype(np.uint8)   # the height fog's share of the sky's ambient light (linear r, g, b)
 
 
 @dataclass

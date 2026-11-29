@@ -258,3 +258,11 @@ def test_whole_twin_only_for_twins_up_to_3_km(monkeypatch, tmp_path):
     assert bfr.twin_size_m(city) > bfr.WHOLE_TWIN_MAX_M
     assert bfr.load_whole_twin(city, "auto") == 0
     assert bfr.load_whole_twin({"spec": {"inner": list(RECT)}}, "off") == 0
+
+
+def test_far_photos_fade_into_haze_with_distance():
+    img = np.full((200, 200, 3), 60, np.uint8)
+    out = fr.bake_haze(img, (-30000.0, -30000.0, 30000.0, 30000.0), (0.0, 0.0))
+    assert abs(int(out[100, 100, 0]) - 60) <= 1                    # the middle: no haze
+    corner = out[0, 0].astype(int)
+    assert corner[2] > 150 and corner[2] > corner[0]                 # 42 km out: mostly the light blue-grey haze

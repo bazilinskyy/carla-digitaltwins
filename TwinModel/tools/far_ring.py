@@ -320,6 +320,8 @@ def build(args) -> int:
             img = mid_photo if mid_photo.shape[0] == rg.px else crop_region(mid_photo, rg.tex, rg.res, rg.tex, rg.px)
         else:
             img = ap_photo if ap_photo.shape[0] == rg.px else crop_region(ap_photo, rg.tex, rg.res, rg.tex, rg.px)
+        if rg.kind in ("mid", "apron"):          # the air's haze over the far land (farring.bake_haze)
+            img = fr.bake_haze(img, rg.tex, spec.centre)
         rel = f"textures/T_{name}_{rg.key}_d.jpg"
         save_jpg(out / rel, img)
         tex[rg.key] = {"base_color": rel, "normal": flat, "orm": gorm, "address": "clamp", "px": rg.px,
