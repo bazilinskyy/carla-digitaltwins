@@ -105,6 +105,22 @@ sheen), and the photo where the mask is 0. `--no-lawn` keeps the photo as the la
 looks dry. Ground textures are 4096 px per tile (6 cm) where the photo has 10 cm or finer (PDOK, Helsinki),
 else 2048 (`--px auto`; a 25 cm ortho gains nothing from more texels).
 
+**Photo colour (2026-11-29).** An aerial photo is taken through a kilometre of air and lit by its own sun, and as
+albedo that showed: GSI's hazy Shibuya photo (black level 54/72/84, blue the highest) rendered the plaza pale
+blue, and the shadow lift, with a gain per channel up to 2.6, turned EhvCentre's rail yard and dark asphalt (never
+shadows) into bleached sand with turquoise patches. Now the shadow lift uses one gain for all channels (the
+sunlit/shadow brightness ratio, at most 1.9) and corrects only 35 % of their colour difference, and after all
+tiles are cut one balance for the whole twin (`groundphoto.photo_balance`) takes the haze over a real ground's
+darkest out in linear light and makes the near-neutral paving neutral, a little warm (gains within 15 %); tiles
+stay seamless, the brightness stays (Spanish sandstone is bright). `--recolour` balances an export's existing
+tiles, `--no-balance` skips it. The lawn mask and tint are measured on the photo before the balance.
+
+**Bake: the lawn master needs its grass maps (2026-11-29).** `ue/bake_city.py` (citytwin) writes chunk manifests into
+its work folder; it made every path in them absolute except `lawn_material`'s, so the lawn master never found its
+grass maps, logged a warning nobody read, and all eight v10 twins were baked with the photo as their lawns
+(turquoise and blocky in twin_salamanca). The chunk manifests now carry those paths too, and a missing lawn master
+is a report warning that `bake_city` prints per chunk.
+
 ```sh
 python TwinModel/tools/ground_photo.py build/mycity            # --undo puts CARLA's ground back; --no-lawn: photo only
 ```
@@ -156,6 +172,13 @@ meshes):
   (527 m2); EhvCentre: 2,429 (3,632 m2); the other twins 344 (Salamanca) to 2,338 (Shibuya).
 - **paving** (`tools/road_paving.py`): brick and sett streets (OSM `surface`) paved in the road surface itself
   (herringbone clinkers in the Netherlands, grey pavers elsewhere, setts), no overlay slabs.
+- **cycle** (`tools/cycle_paths.py`): red cycle paths in the surface itself (the Netherlands: the BGT's asphalt
+  `fietspad` polygons and the OpenDRIVE's `biking` lanes, never on its car lanes): every surface mesh is cut along
+  the paths' outlines (`twinmodel/xodrlanes.py` reads the lane outlines), the pieces inside become red asphalt
+  (`paving_textures.py red_asphalt`), flush, with the mesh's own kind and semantic; the OpenDRIVE header gets
+  `twinPaving ... red_asphalt` so coupled-carla lays no red strips on top (they lay as slabs at wrong angles on
+  EhvCentre). EhvCentre: 118 BGT paths and 24 biking lanes, 38,500 m2; TUeCampus 49 + 8, 26,300 m2; AmsterdamDam
+  11 + 14, 3,100 m2.
 - **far ring** (`tools/far_ring.py`): the real landscape around the twin out to the horizon (below).
 
 **TU/e campus landmarks** (TUeCampus, `tools/landmarks.py`), each from measured data plus published descriptions;
@@ -389,14 +412,20 @@ python tools/far_ring.py ~/campus-work/v7/ehv_centre/ue --out ~/farring/ehv_cent
   textures in the twin's own facade colours. Nothing that touches the twin's ground is drawn twice.
 - **trees**: ESA WorldCover 2021 (10 m, CC BY 4.0) tree cover as a 2.5-D canopy to 8 km: a raised heightfield over
   the forest cells (20 m, 40 m beyond the near photo) whose edges slope to just under the ground, about 15 m high
-  with a smooth variation, textured from the aerial photo (crowns from above, tree lines on the horizon).
+  with a smooth variation and node-to-node crowns, textured from the aerial photo (crowns from above, tree lines on
+  the horizon). Cells more than 12 % under building footprints get none (2026-11-29: land cover calls a leafy street
+  of houses "tree cover", and the smooth canopy laid the photo's roofs over what read as low hills west of
+  Eindhoven from a drone at 60 m).
 - **haze and horizon**: the ground runs on to 150 km (past the horizon of a camera 1.5 km up; the apron photo ends at
   60 km, its edge colours beyond) and bends with Unreal's own planet (6,360 km), so it ends exactly where the sky
   meets the planet. `far_ring.json` sets the level sky's height fog to take the sky's full light (Town10's 0.14,
   copied into every twin, made distant fog near-black: a thick dark band along the horizon from 400 m), a thin
   second fog layer (0.002) for the haze over the land, and the aerial perspective at its physical scale (scaled up,
   its look-up table stops at 96 km / scale and the land beyond it showed darker). The runtime weather touches none
-  of these. Checked from 400 m on win5090 (2026-11-28): the land fades into a soft grey-blue horizon.
+  of these. Checked from 400 m on win5090 (2026-11-28): the land fades into a soft grey-blue horizon. From a drone
+  at 60 m a dark blue strip was still there (twin_drones, 2026-11-29): the height fog itself where it is opaque, lit
+  by the sky's ambient light alone, was bluer and darker than the sky just above the horizon. The fog now takes
+  `FOG_SKY_COLOUR` (1.43, 1.32, 1.24) of that light and the second layer is thinner (0.0012).
 - **performance**: about 30 Nanite meshes and 9 materials, no collision, no distance fields, kept out of Lumen's
   dynamic lighting, shadows only from the buildings and canopy of the near tiles, always loaded (World Partition never streams the landscape out); about 100 MB of textures on the
   GPU (BC1 with mips). `ATTRIBUTION_far_ring.md` lists every source; the bake appends it to the level's
