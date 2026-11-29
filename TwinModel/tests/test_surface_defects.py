@@ -175,3 +175,26 @@ def test_surface_check_finds_the_bar_across_the_road_and_the_plate_on_the_steps(
     _steps_asset(ue, -2, 2, 6.0, n=4, z0=16.41, landing=(0.0, 6.0 + 4 * 0.35 + 0.5, 4.0, 1.0))
     rep2 = surface_check.check(ue, _xodr(tmp_path), log=lambda *a: None)
     assert [d for d in rep2["defects"] if d["kind"] in ("wall", "bar", "step", "plate")] == []
+
+
+class _Flat:
+    """A ground at z = 16 everywhere with no road on it."""
+
+    def z(self, x, y, default=None):
+        return 16.0
+
+    def on_carriageway(self, xy):
+        return 0.0
+
+
+def test_a_second_osm_way_over_the_same_flight_is_left_out():
+    osm = {"steps": [{"id": 1, "line": np.array([[0.0, 0.0], [0.0, 2.0]]), "tags": {"step_count": "5",
+                                                                              "incline": "up", "width": "4"}},
+                     {"id": 2, "line": np.array([[0.5, 0.2], [0.5, 2.1]]), "tags": {"step_count": "5",
+                                                                              "incline": "up", "width": "3"}},
+                     {"id": 3, "line": np.array([[10.0, 0.0], [10.0, 2.0]]), "tags": {"step_count": "5",
+                                                                               "incline": "up"}}],
+           "below": []}
+    meshes = {"steps": Mesh(), "rail": Mesh()}
+    _floor, st = osm_detail.flights(osm, _Flat(), [], meshes, log=lambda *a: None)
+    assert st["flights"] == 2 and st["overlapping"] == 1

@@ -153,7 +153,8 @@ meshes):
   landing runs on along its flight from the top step to just past the door, widened to reach a door beside the flight,
   and never lies over the steps (one turned towards a door 21 degrees off the axis laid a slab over half of Atlas's
   north stairs, 2026-11-29); a flight standing more than a quarter on a road surface (an OSM steps way drawn along a
-  street the twin made wider) is left out. `python tools/osm_detail.py <ue> --rebuild-steps` redoes an export's steps
+  street the twin made wider) is left out, and so is a flight or landing lying more than 15 % on one made before (two
+  OSM ways for one flight: 1.45 m slabs on ShibuyaCrossing's steps). `python tools/osm_detail.py <ue> --rebuild-steps` redoes an export's steps
   (and their handrails) in place. An
   arcade or passage under a raised building part gets a back wall wherever it meets the building's closed ground floor,
   so it never opens into an empty shell; a part raised more than 20 m (a high bridge or overhang) leaves the ground

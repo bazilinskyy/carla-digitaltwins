@@ -359,6 +359,24 @@ def open_ground(ue, man, osm, ground, meshes, append_wall, log=print):
     return regions, st
 
 
+OVERLAP_MAX = 0.15           # a flight or landing lying more than this share on one made before is left out
+
+
+def _footprint(start, fwd, length, width):
+    fwd = np.asarray(fwd, float)
+    r = np.array([fwd[1], -fwd[0]]) * width / 2
+    a = np.asarray(start, float)
+    b = a + fwd * length
+    return Polygon([a - r, b - r, b + r, a + r])
+
+
+def _overlaps(fp, placed) -> bool:
+    """True when footprint fp lies more than OVERLAP_MAX on any footprint in placed (an edge shared is fine)."""
+    if fp.area <= 0:
+        return False
+    return any(fp.intersection(q).area > OVERLAP_MAX * min(fp.area, q.area) for q in placed if fp.intersects(q))
+
+
 def ground_on_road(ground, start, fwd, length, width, step=0.5):
     """The share of a box's footprint (from ``start`` along ``fwd``, ``width`` wide) on a road surface."""
     if not hasattr(ground, "on_carriageway"):
@@ -390,11 +408,13 @@ def landing_box(hi, fwd, width, door_xy, reach=0.3):
     return centre, hi_l - lo_l, depth
 
 
-def flights(osm, ground, entrances, meshes, extra=(), widths=None, log=print, on_road_max=ON_ROAD_MAX):
+def flights(osm, ground, entrances, meshes, extra=(), widths=None, log=print, on_road_max=ON_ROAD_MAX,
+            no_overlap=True):
     """Steps (and their landings to the doors they lead to). Returns {entrance id: floor z} and stats."""
     st = {"flights": 0, "steps": 0, "landings": 0, "rails": 0}
     floor = {}
     widths = widths or {}
+    placed = []          # footprints of the flights and landings made so far: no box lies on another
     ways = list(osm["steps"]) + [{"id": f"extra{i}", "line": np.asarray(s["line"], float),
                                   "tags": {k: str(v) for k, v in s.items() if k != "line"}} for i, s in enumerate(extra)]
     for s in ways:
@@ -440,6 +460,11 @@ def flights(osm, ground, entrances, meshes, extra=(), widths=None, log=print, on
         if ground_on_road(ground, start, fwd, flight, width) > on_road_max:
             st["on_road"] = st.get("on_road", 0) + 1
             continue
+        fp = _footprint(start, fwd, flight, width)
+        if no_overlap and _overlaps(fp, placed):
+            st["overlapping"] = st.get("overlapping", 0) + 1     # two OSM ways for one flight, or a flight over another
+            continue
+        placed.append(fp)
         for k in range(n):
             c = start + fwd * (run * (k + 0.5))
             oriented_box(meshes["steps"], c, fwd, width, run, z0 - 0.3, z0 + STEP_RISE * (k + 1))
@@ -451,6 +476,13 @@ def flights(osm, ground, entrances, meshes, extra=(), widths=None, log=print, on
             if box_ is not None and ground_on_road(ground, box_[0] - fwd * box_[2] / 2, fwd, box_[2],
                                                    box_[1]) > ON_ROAD_MAX:
                 box_ = None
+            if box_ is not None:
+                lfp = _footprint(box_[0] - fwd * box_[2] / 2, fwd, box_[2], box_[1])
+                if no_overlap and _overlaps(lfp, placed[:-1]):
+                    box_ = None
+                    st["landing_overlaps"] = st.get("landing_overlaps", 0) + 1
+                else:
+                    placed.append(lfp)
             if box_ is not None:
                 oriented_box(meshes["steps"], box_[0], fwd, box_[1], box_[2], z0 - 0.3, ztop)
                 st["landings"] += 1
@@ -621,7 +653,7 @@ def rebuild_steps(ue: Path, log=print) -> dict:
     meshes = {"steps": landmarks.Mesh(), "rail": landmarks.Mesh()}
     _floor, st = flights(osm, ground, args[0], meshes, args[1], args[2], log)
     old = {"steps": landmarks.Mesh(), "rail": landmarks.Mesh()}       # the handrails as the old code made them
-    flights(osm, ground, args[0], old, args[1], args[2], lambda *a: None, on_road_max=float("inf"))
+    flights(osm, ground, args[0], old, args[1], args[2], lambda *a: None, on_road_max=float("inf"), no_overlap=False)
     done = 0
     for part, key in (("steps", "lm_steps"), ("rail", "lm_alu")):
         asset = f"{man['name']}_LM_osm_{part}"
