@@ -19,7 +19,8 @@ Runs the whole pipeline with the best open data of the place's country (twinmode
 5c. detail   ``tools/landmarks.py``: the buildings' open ground floors, entrances (doors, revolving doors) and
               steps from OSM's 3D tagging (tools/osm_detail.py), plus the twin's hand-described landmarks if any
 5d. gaps     ``tools/surface_gaps.py``: slots and holes between road and pavement meshes closed (the ground plane
-              showed through as dark slits across the street)
+              showed through as dark slits across the street); kerb-high slivers across the lanes and stray kerb
+              faces across a continuous surface taken out; never a patch on steps
 5e. paving   ``tools/road_paving.py``: brick and sett streets (OSM surface) paved in the road surface itself, the
               OpenDRIVE marked so coupled-carla lays no overlay slabs
 5e2. cycle  ``tools/cycle_paths.py``: red cycle paths (NL: the BGT's asphalt fietspaden and the OpenDRIVE's biking
@@ -366,7 +367,7 @@ def twin(args) -> int:
         if not step("detail", [py, TOOLS / "landmarks.py", out / "ue", "--xodr", xodr, xodr], lambda: False,
                     lambda: _detail_text(man_path)):
             say("note", "detail", "the buildings stay without OSM entrances and steps")
-        if not step("gaps", [py, TOOLS / "surface_gaps.py", out / "ue"], lambda: False,
+        if not step("gaps", [py, TOOLS / "surface_gaps.py", out / "ue", "--xodr", xodr], lambda: False,
                     lambda: _gaps_text(man_path)):
             say("note", "gaps", "the surfaces stay as exported")
         pcmd = [py, TOOLS / "road_paving.py", out / "ue", "--region", (iso2 or "").upper(), "--xodr", xodr, xodr]

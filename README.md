@@ -149,7 +149,12 @@ It finds the place with Nominatim (or takes `--bbox`), runs `build --profile aut
 meshes):
 
 - **detail** (`tools/landmarks.py`, `tools/osm_detail.py`): OSM's 3D tagging of the buildings: open ground floors
-  and passages, doors at the OSM entrances (revolving doors where tagged), steps with handrails and landings. An
+  and passages, doors at the OSM entrances (revolving doors where tagged), steps with handrails and landings. A
+  landing runs on along its flight from the top step to just past the door, widened to reach a door beside the flight,
+  and never lies over the steps (one turned towards a door 21 degrees off the axis laid a slab over half of Atlas's
+  north stairs, 2026-11-29); a flight standing more than a quarter on a road surface (an OSM steps way drawn along a
+  street the twin made wider) is left out. `python tools/osm_detail.py <ue> --rebuild-steps` redoes an export's steps
+  (and their handrails) in place. An
   arcade or passage under a raised building part gets a back wall wherever it meets the building's closed ground floor,
   so it never opens into an empty shell; a part raised more than 20 m (a high bridge or overhang) leaves the ground
   floor under it closed. A twin
@@ -172,6 +177,19 @@ meshes):
   showed black on the De Zaale kerbs where a footpath crosses the cycle path). Patches reach 15 cm under the
   surfaces they meet, so no crack is left where a surface's edge falls inside a cell. TUeCampus: 463 gaps
   (527 m2); EhvCentre: 2,429 (3,632 m2); the other twins 344 (Salamanca) to 2,338 (Shibuya).
+  No patch lies on steps (their footprint and 0.3 m round them is never a gap). A kerb face standing between two
+  surfaces at the same height and sticking out of both is the old end of a surface something later joined on, and is
+  removed (with the 12 cm strip it may enclose): a 15 cm kerb across De Zaale where the Atlas passage was levelled,
+  which cars drove over (twin_tue_campus, 2026-11-29). With the level's OpenDRIVE (`--xodr`, as `twin` passes it), a
+  thin kerb-high sliver of ground or pavement that a drivable lane's centre line crosses (up and back down within
+  1.5 m: a wedge left between two road meshes at a joint) is taken out first, so the passes close it with the road.
+  The export's files are kept in `gaps_backup/` and put back on a re-run.
+- **check** (`tools/surface_check.py <ue> --xodr <level>.xodr`, read-only): walks every drivable lane's centre line
+  every 10 cm on the export's surfaces (what the bake turns into the road and its collision) and reports **bars**
+  (up and back down within 1.5 m), **steps** (more than 3 cm beyond a 15 % grade), **walls** (a steep face the lane
+  crosses standing more than 3 cm out of it), and on the steps **plates** (a landing or patch lying on a tread) and
+  **buried** treads (the export's ground over a flight's lower steps); exit code 1 on a defect other than buried.
+  Results of 2026-11-29 for every twin: below the TU/e landmarks.
 - **paving** (`tools/road_paving.py`): brick and sett streets (OSM `surface`) paved in the road surface itself
   (herringbone clinkers in the Netherlands, grey pavers elsewhere, setts), no overlay slabs.
 - **cycle** (`tools/cycle_paths.py`): red cycle paths in the surface itself (the Netherlands: the BGT's asphalt

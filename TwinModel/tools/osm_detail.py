@@ -21,16 +21,19 @@ from __future__ import annotations
 
 import json
 import math
+import sys
 import time
 from pathlib import Path
 
 import numpy as np
+import shapely
 from shapely import contains_xy
 from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import nearest_points, unary_union
 
-from twinmodel.export import facades
-from twinmodel.export.ue import _tile_index, gltf_to_model, read_glb, write_glb
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from twinmodel.export import facades  # noqa: E402
+from twinmodel.export.ue import _tile_index, gltf_to_model, read_glb, write_glb  # noqa: E402
 
 STEP_RISE = 0.16
 STEP_RUN_MAX = 0.40
@@ -39,6 +42,9 @@ MAX_SOFFIT_M = 20.0         # a raised part higher than this over the ground flo
                             # it, not an opening (NycMidtown 80 m, HelsinkiSenate 22 m, 2026-11-23): stays closed
 DEFAULT_WIDTH = 3.0          # a flight without a width tag
 DRUM_R, DRUM_H = 1.15, 2.5
+CARRIAGEWAY = ("drivable", "parking", "crossing")
+ON_ROAD_MAX = 0.25           # a flight standing more than this share on a road surface is left out (an OSM steps way
+                             # drawn along a street the twin made wider: a 3 m flight on TUeCampus's lane, 2026-11-29)
 SURFACE_KINDS = ("drivable", "sidewalk", "crossing", "parking", "island", "median", "verge", "ground", "groundplane")
 WALL_KINDS = ("building_3dbag", "building")
 
@@ -126,19 +132,42 @@ def parse(data: dict, to_xy) -> dict:
 class Ground:
     """Heights of the export's walkable / drivable surfaces (layer 0), by tile."""
 
-    def __init__(self, ue: Path, man: dict):
-        self.ue, self.man, self.tiles = ue, man, {}
+    def __init__(self, ue: Path, man: dict, skip_fills: bool = False):
+        self.ue, self.man, self.tiles, self.kinds = ue, man, {}, {}
+        self.skip_fills = skip_fills       # without tools/surface_gaps.py's patches (made after this pass)
 
     def _tile(self, tile):
         if tile not in self.tiles:
-            tris = []
+            tris, kinds = [], []
             for a in self.man["assets"]:
-                if a["kind"] in SURFACE_KINDS and a.get("layer", 0) == 0 and tuple(a["tile"]) == tile:
+                if a["kind"] in SURFACE_KINDS and a.get("layer", 0) == 0 and tuple(a["tile"]) == tile \
+                        and not (self.skip_fills and a.get("gap_fill")):
                     g = read_glb(self.ue / a["file"])
                     v = gltf_to_model(g["positions"].astype(float))
                     tris.append(v[g["faces"]])
+                    kinds += [a["kind"]] * len(g["faces"])
             self.tiles[tile] = np.concatenate(tris) if tris else np.zeros((0, 3, 3))
+            self.kinds[tile] = np.array(kinds)
         return self.tiles[tile]
+
+    def on_carriageway(self, xy) -> float:
+        """The share of the points (n, 2) that lie on a road surface (drivable, parking, crossing)."""
+        xy = np.asarray(xy, float)
+        if not len(xy):
+            return 0.0
+        hit = np.zeros(len(xy), bool)
+        tiles = [tuple(_tile_index(float(x), float(y), self.man["tile_m"])) for x, y in xy]
+        for tile in set(tiles):
+            T = self._tile(tile)
+            sel = np.nonzero(np.isin(self.kinds[tile], CARRIAGEWAY))[0] if len(T) else []
+            if not len(sel):
+                continue
+            idx = [i for i, t in enumerate(tiles) if t == tile]
+            P = shapely.polygons(T[sel][:, :, :2])
+            tree = shapely.STRtree(P)
+            pi, _ = tree.query(shapely.points(xy[idx]), predicate="intersects")
+            hit[np.array(idx)[np.unique(pi)]] = True
+        return float(hit.mean())
 
     def z(self, x, y, default=None):
         T = self._tile(_tile_index(x, y, self.man["tile_m"]))
@@ -330,7 +359,38 @@ def open_ground(ue, man, osm, ground, meshes, append_wall, log=print):
     return regions, st
 
 
-def flights(osm, ground, entrances, meshes, extra=(), widths=None, log=print):
+def ground_on_road(ground, start, fwd, length, width, step=0.5):
+    """The share of a box's footprint (from ``start`` along ``fwd``, ``width`` wide) on a road surface."""
+    if not hasattr(ground, "on_carriageway"):
+        return 0.0
+    fwd = np.asarray(fwd, float)
+    r = np.array([fwd[1], -fwd[0]])
+    us = np.arange(step / 2, max(length, step), step)
+    ws = np.arange(-width / 2 + step / 2, width / 2, step) if width > step else np.array([0.0])
+    pts = np.array([np.asarray(start, float) + fwd * u + r * w for u in us for w in ws])
+    return ground.on_carriageway(pts)
+
+
+def landing_box(hi, fwd, width, door_xy, reach=0.3):
+    """The landing from a flight's top step to its door: (centre xy, width, depth) of a box along the flight, or None
+    when the door is at the top step. It starts at the top step and goes on along the flight to ``reach`` m past the
+    door, as wide as the flight and wide enough for the door beside it; it never lies over the steps. (A landing
+    turned towards a door off the flight's axis swung a 10.5 m wide box over the top steps: Atlas's north entrance,
+    door 21 degrees off the axis, a slab over half the stairs, twin_tue_campus 2026-11-29.)"""
+    fwd = np.asarray(fwd, float)
+    r = np.array([fwd[1], -fwd[0]])
+    d = np.asarray(door_xy, float) - np.asarray(hi, float)
+    along, lat = float(d @ fwd), float(d @ r)
+    if along <= reach and abs(lat) <= width / 2:
+        return None
+    depth = max(along, 0.0) + reach
+    lo_l = min(-width / 2, lat - DOOR_W / 2 - 0.3)
+    hi_l = max(width / 2, lat + DOOR_W / 2 + 0.3)
+    centre = np.asarray(hi, float) + fwd * (depth / 2) + r * ((lo_l + hi_l) / 2)
+    return centre, hi_l - lo_l, depth
+
+
+def flights(osm, ground, entrances, meshes, extra=(), widths=None, log=print, on_road_max=ON_ROAD_MAX):
     """Steps (and their landings to the doors they lead to). Returns {entrance id: floor z} and stats."""
     st = {"flights": 0, "steps": 0, "landings": 0, "rails": 0}
     floor = {}
@@ -377,6 +437,9 @@ def flights(osm, ground, entrances, meshes, extra=(), widths=None, log=print):
         ddoor = db if top_b else da
         # the flight ends at the top end of the way (a long way: an approach, then the steps)
         start = hi - fwd * flight
+        if ground_on_road(ground, start, fwd, flight, width) > on_road_max:
+            st["on_road"] = st.get("on_road", 0) + 1
+            continue
         for k in range(n):
             c = start + fwd * (run * (k + 0.5))
             oriented_box(meshes["steps"], c, fwd, width, run, z0 - 0.3, z0 + STEP_RISE * (k + 1))
@@ -384,11 +447,12 @@ def flights(osm, ground, entrances, meshes, extra=(), widths=None, log=print):
         st["flights"] += 1
         st["steps"] += n
         if door is not None and ddoor < 12.0:                            # the landing to the door
-            dvec = door["xy"] - hi
-            dl = float(np.hypot(*dvec))
-            if dl > 0.3:
-                oriented_box(meshes["steps"], hi + dvec / 2, dvec / dl, max(width, DOOR_W + 0.6), dl + 0.3,
-                             z0 - 0.3, ztop)
+            box_ = landing_box(hi, fwd, width, door["xy"])
+            if box_ is not None and ground_on_road(ground, box_[0] - fwd * box_[2] / 2, fwd, box_[2],
+                                                   box_[1]) > ON_ROAD_MAX:
+                box_ = None
+            if box_ is not None:
+                oriented_box(meshes["steps"], box_[0], fwd, box_[1], box_[2], z0 - 0.3, ztop)
                 st["landings"] += 1
             floor[door["id"]] = ztop
         if t.get("handrail", "no") in ("yes", "both", "left", "right"):
@@ -517,3 +581,96 @@ def apply(ue, man, spec, meshes, append_wall, log=print) -> dict:
                     "fetched": data.get("fetched")},
             "open_ground": st_open, "steps": st_steps, "doors": st_doors,
             "regions": {k: [(round(r.area, 1), round(z, 2)) for r, z, _ in v] for k, v in regions.items()}}
+
+
+# --------------------------------------------------------------------------- repair of an export's steps
+
+STEPS_BACKUP = "steps_backup"
+
+
+def _matches(tris, ref, tol=0.005):
+    """Per triangle (n, 3, 3): whether ``ref`` has the same triangle (corners within tol m, any order)."""
+    from scipy.spatial import cKDTree
+    if not len(ref):
+        return np.zeros(len(tris), bool)
+    tree = cKDTree(ref.mean(axis=1))
+    d, j = tree.query(tris.mean(axis=1), distance_upper_bound=tol)
+    out = np.zeros(len(tris), bool)
+    for i in np.nonzero(np.isfinite(d))[0]:
+        a, b = tris[i], ref[j[i]]
+        out[i] = all(np.min(np.linalg.norm(b - p, axis=1)) < tol for p in a)
+    return out
+
+
+def rebuild_steps(ue: Path, log=print) -> dict:
+    """Make an export's OSM steps again with this code, in place: the flights and landings of tools/landmarks.py's
+    OSM pass, and the flights' handrails in the rail asset (its door posts kept); nothing else touched (doors,
+    walls, surfaces). For exports made before a fix to the steps (2026-11-29: landings turned over the top steps,
+    flights standing on a road). The old meshes go to ``steps_backup/``."""
+    import shutil
+    import landmarks
+    ue = Path(ue)
+    mp = ue / "manifest.json"
+    man = json.loads(mp.read_text())
+    spec = next((s for s in landmarks.spec_for(man["name"]).values() if s["type"] == "osm_detail"), None)
+    if spec is None or not (ue / "osm_detail.json").exists():
+        return {"rebuilt": 0}
+    osm = parse(json.loads((ue / "osm_detail.json").read_text()), project(man))
+    ground = Ground(ue, man, skip_fills=True)
+    args = (osm["entrances"], spec.get("extra_steps", ()), spec.get("step_widths"))
+    meshes = {"steps": landmarks.Mesh(), "rail": landmarks.Mesh()}
+    _floor, st = flights(osm, ground, args[0], meshes, args[1], args[2], log)
+    old = {"steps": landmarks.Mesh(), "rail": landmarks.Mesh()}       # the handrails as the old code made them
+    flights(osm, ground, args[0], old, args[1], args[2], lambda *a: None, on_road_max=float("inf"))
+    done = 0
+    for part, key in (("steps", "lm_steps"), ("rail", "lm_alu")):
+        asset = f"{man['name']}_LM_osm_{part}"
+        entry = next((a for a in man["assets"] if a["asset"] == asset), None)
+        arr = meshes[part].arrays()
+        if entry is None:
+            continue
+        g = read_glb(ue / entry["file"])
+        if part == "rail":       # keep what is not an old flight's handrail (the doors' posts), add the new ones
+            gv = gltf_to_model(g["positions"].astype(float))
+            gf = g["faces"].astype(np.int64)
+            oa = old["rail"].arrays()
+            keep = ~_matches(gv[gf], oa[0][oa[3]]) if oa is not None and len(gf) else np.ones(len(gf), bool)
+            kv, kn, kuv, kf = gv, gltf_to_model(g["normals"].astype(float)), g["uvs"].astype(float), gf[keep]
+            if arr is not None:
+                v_, n_, uv_, f_ = arr
+                kf = np.concatenate([kf, f_ + len(kv)])
+                kv, kn, kuv = np.concatenate([kv, v_]), np.concatenate([kn, n_]), np.concatenate([kuv, uv_])
+            arr = (kv, kn, kuv, kf)
+        if arr is None:
+            continue
+        bk = ue / STEPS_BACKUP / entry["file"]
+        if not bk.exists():
+            bk.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ue / entry["file"], bk)
+        v, n, uv, f = arr
+        if not len(f):
+            f = np.zeros((1, 3), np.int64)
+        entry["bbox_ue"] = write_glb(ue / entry["file"], asset, v, n, uv, f, g.get("material") or key)
+        entry.update(vertices=int(len(v)), triangles=int(len(f)))
+        done += 1
+    man.setdefault("landmarks", {}).setdefault("report", {}).setdefault("osm", {})["steps"] = st
+    man["landmarks"]["steps_rebuilt"] = time.strftime("%Y-%m-%d %H:%M")
+    mp.write_text(json.dumps(man, indent=1))
+    log(f"osm_detail: steps rebuilt ({st})")
+    return {"rebuilt": done, **st}
+
+
+def main(argv=None):
+    import argparse
+    ap = argparse.ArgumentParser(description="OSM detail of a twin's buildings (run by tools/landmarks.py). "
+                                             "Standalone: --rebuild-steps redoes an export's steps in place.")
+    ap.add_argument("ue", type=Path, help="the twin's ue/ export folder (manifest.json)")
+    ap.add_argument("--rebuild-steps", action="store_true", required=True)
+    args = ap.parse_args(argv)
+    print(json.dumps(rebuild_steps(args.ue)))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    raise SystemExit(main())

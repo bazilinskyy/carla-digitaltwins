@@ -26,14 +26,23 @@ the road they extend). Generic: no per-place numbers.
   line, not on the cell staircase.
 * The patches are new assets of that kind (``meshes/gaps/``, ``gap_fill``: true) with the material, texture and UV
   mapping of the neighbouring asset of that kind on the tile. Re-running removes them first (idempotent).
+* No patch lies on steps (OSM flights and their landings, tools/osm_detail.py): their footprint is no gap.
+* Stray kerb faces: a kerb face (curb or riser) standing between two surfaces at the same height and sticking up
+  out of them is removed. Such a face is the old end of a surface that something later joined on (a road's end
+  kerb where tools/landmarks.py levelled a passage: a 15 cm bar across De Zaale under Atlas that cars drove over,
+  twin_tue_campus 2026-11-29). The export's file is kept in ``gaps_backup/`` and put back on a re-run.
+* With ``--xodr`` (the level's OpenDRIVE): a thin raised sliver of ground or pavement that a drivable lane's centre
+  line crosses (up and back down within 1.5 m: a wedge left at the joint of two road meshes) is removed first, so
+  the passes close it with the road (``lane_ridges``).
 
-Usage: python tools/surface_gaps.py <build>/ue [--report-only] [--png gaps.png]
+Usage: python tools/surface_gaps.py <build>/ue [--xodr level.xodr] [--report-only] [--png gaps.png]
   (--report-only: the gaps left, counting patches already made; changes nothing)
 """
 from __future__ import annotations
 
 import argparse
 import json
+import shutil
 import sys
 from pathlib import Path
 
@@ -72,6 +81,13 @@ SKIRT = 0.5            # m a patch's free edge reaches down (under the ground pl
 STRAIGHT = 1.5         # cells: tolerance straightening the line between two kinds of patch in one gap
 COVER = ("drivable", "parking", "crossing", "sidewalk", "island", "median", "verge", "ground", "curb")
 FILL = ("drivable", "parking", "crossing", "sidewalk", "island", "median")
+KERBS = ("curb", "riser")
+STEPS_PAD = 0.3        # m around steps no patch reaches
+STRAY_SIDE = 0.3       # m either side of a kerb face where its two surfaces are read
+STRAY_MIN_LEN = 1.0    # m: shorter kerb faces (round a pavement's tip) are left alone
+SLIVER = 0.12         # m: a raised strip this narrow between stray kerb faces goes with them
+STRAY_MAX = 0.6        # m: a face sticking up more than this is a wall, not a kerb (left alone)
+GAPS_BACKUP = "gaps_backup"
 PROVENANCE = "inferred: surface gap closed with the neighbouring surface (tools/surface_gaps.py)"
 
 
@@ -125,6 +141,31 @@ def _near(mask, n, dr, dc):
     return out
 
 
+def steps_assets(man: dict) -> list:
+    """The export's steps meshes (tools/osm_detail.py's flights and landings)."""
+    return [a for a in man.get("assets", []) if a.get("kind") == "landmark" and a["asset"].endswith("_steps")]
+
+
+def steps_mask(ue: Path, man: dict, grid) -> np.ndarray:
+    """Grid cells under steps (and ``STEPS_PAD`` around them): no patch goes there."""
+    im = Image.new("1", (grid.w, grid.h), 0)
+    d = ImageDraw.Draw(im)
+    any_ = False
+    for a in steps_assets(man):
+        g = read_glb(ue / a["file"])
+        f = g["faces"].astype(np.int64)
+        if not len(f):
+            continue
+        q = (gltf_to_model(g["positions"].astype(float))[f][:, :, :2] - [grid.x0, grid.y0]) / RES - 0.5
+        for t in q:
+            d.polygon([(t[0, 0], t[0, 1]), (t[1, 0], t[1, 1]), (t[2, 0], t[2, 1])], fill=1, outline=1)
+        any_ = True
+    m = np.array(im, bool)
+    if any_:
+        m = ndimage.binary_dilation(m, iterations=max(1, int(round(STEPS_PAD / RES))))
+    return m
+
+
 def find(ue: Path, man: dict, fills=False, within=None, grid=None):
     """The gap cells and what they need: returns (grid, gap mask, labels, tris, kind, layer, src, fill ids)."""
     tris, kind, layer, src = _load(ue, man, fills)
@@ -138,7 +179,7 @@ def find(ue: Path, man: dict, fills=False, within=None, grid=None):
     road = rid > 0
     n = int(round(REACH / RES))
     both = (_near(road, n, 0, 1) & _near(road, n, 0, -1)) | (_near(road, n, 1, 0) & _near(road, n, -1, 0))
-    gap = ~cover & both
+    gap = ~cover & both & ~steps_mask(ue, man, grid)
     if within is not None:        # later passes: only what is left of the first pass's gaps (patches must not grow)
         gap &= within
     lab, nlab = ndimage.label(gap)
@@ -566,6 +607,19 @@ def _fit_uv(v, uv):
 
 
 def remove(ue: Path, man: dict) -> int:
+    """Remove the patches made before and put back the kerb faces a run took out (tools/surface_gaps.py again
+    starts from the export)."""
+    bk = ue / GAPS_BACKUP
+    if bk.exists():
+        byfile = {a["file"]: a for a in man.get("assets", [])}
+        for p in bk.rglob("*.glb"):
+            rel = str(p.relative_to(bk))
+            dst = ue / rel
+            shutil.copy2(p, dst)
+            if rel in byfile:
+                g = read_glb(dst)
+                byfile[rel].update(vertices=int(len(g["positions"])), triangles=int(len(g["faces"])))
+            p.unlink()
     keep, n = [], 0
     for a in man.get("assets", []):
         if a.get("gap_fill"):
@@ -642,12 +696,311 @@ def _area(pts, area):
         area[k] = area.get(k, 0.0) + float(0.5 * np.linalg.norm(np.cross(e1, e2), axis=1).sum())
 
 
-def apply(ue: Path, report_only=False, png: Path | None = None, passes=4, log=print) -> dict:
+def _surface_z(tree, tris, pts, zmax):
+    """Per point the highest surface triangle (``tris``, indexed by the STRtree ``tree``) containing it no higher
+    than zmax (per point), NaN where none."""
+    out = np.full(len(pts), np.nan)
+    if not len(tris) or not len(pts):
+        return out
+    pi, ti = tree.query(shapely.points(pts), predicate="intersects")
+    if not len(pi):
+        return out
+    t = tris[ti]
+    a, b, c = t[:, 0], t[:, 1], t[:, 2]
+    x, y = pts[pi, 0], pts[pi, 1]
+    den = (b[:, 1] - c[:, 1]) * (a[:, 0] - c[:, 0]) + (c[:, 0] - b[:, 0]) * (a[:, 1] - c[:, 1])
+    ok = np.abs(den) > 1e-12
+    den = np.where(ok, den, 1.0)
+    l1 = ((b[:, 1] - c[:, 1]) * (x - c[:, 0]) + (c[:, 0] - b[:, 0]) * (y - c[:, 1])) / den
+    l2 = ((c[:, 1] - a[:, 1]) * (x - c[:, 0]) + (a[:, 0] - c[:, 0]) * (y - c[:, 1])) / den
+    z = l1 * a[:, 2] + l2 * b[:, 2] + (1 - l1 - l2) * c[:, 2]
+    good = ok & (z <= zmax[pi])
+    np.fmax.at(out, pi[good], z[good])
+    return out
+
+
+def stray_kerbs(ue: Path, man: dict, fix=True, log=print) -> dict:
+    """Kerb faces (curb, riser) standing between two surfaces at the same height and sticking up out of both:
+    removed with ``fix`` (the export's file kept in ``gaps_backup/``). A face is read at three points along it,
+    ``STRAY_SIDE`` m to either side; it is stray where both sides have a road or pavement surface within ``RISE`` of
+    each other and its top is more than ``RISE`` (and at most ``STRAY_MAX``) above them at all three. Verges and raised
+    ground count as surfaces too (a road mesh running on under a verge must not make the verge's kerb look stray)."""
+    surf = []
+    for a in man.get("assets", []):
+        if a["kind"] in COVER and a["kind"] not in KERBS:     # roads, pavements, verges, raised ground
+            g = read_glb(ue / a["file"])
+            f = g["faces"].astype(np.int64)
+            if len(f):
+                surf.append(gltf_to_model(g["positions"].astype(float))[f])
+    if not surf:
+        return {"faces": 0, "assets": 0}
+    surf = np.concatenate(surf)
+    e1, e2 = surf[:, 1, :2] - surf[:, 0, :2], surf[:, 2, :2] - surf[:, 0, :2]
+    surf = surf[0.5 * np.abs(e1[:, 0] * e2[:, 1] - e1[:, 1] * e2[:, 0]) > 1e-6]
+    tree = STRtree(shapely.polygons(surf[:, :, :2]))
+    n_faces, n_assets, where, segs = 0, 0, [], []
+    for a in [a for a in man.get("assets", []) if a["kind"] in KERBS]:
+        g = read_glb(ue / a["file"])
+        f = g["faces"].astype(np.int64)
+        if not len(f):
+            continue
+        v = gltf_to_model(g["positions"].astype(float))
+        p = v[f]
+        nrm = np.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0])
+        ln = np.linalg.norm(nrm, axis=1)
+        h = np.hypot(nrm[:, 0], nrm[:, 1])
+        steep = (ln > 1e-12) & (h > 1e-12) & (np.abs(nrm[:, 2]) < STEEP_NZ * np.maximum(ln, 1e-12))
+        idx = np.nonzero(steep)[0]
+        if not len(idx):
+            continue
+        q = p[idx]
+        # the face's horizontal extent: its two farthest-apart corners in plan
+        d01 = np.hypot(*(q[:, 0, :2] - q[:, 1, :2]).T)
+        d12 = np.hypot(*(q[:, 1, :2] - q[:, 2, :2]).T)
+        d02 = np.hypot(*(q[:, 0, :2] - q[:, 2, :2]).T)
+        pair = np.argmax(np.stack([d01, d12, d02], 1), axis=1)
+        ia = np.array([0, 1, 0])[pair]
+        ib = np.array([1, 2, 2])[pair]
+        r = np.arange(len(q))
+        A, B = q[r, ia, :2], q[r, ib, :2]
+        long_ = np.hypot(*(B - A).T) > STRAY_MIN_LEN
+        side = nrm[idx, :2] / h[idx, None]
+        top = q[:, :, 2].max(axis=1)
+        stray = long_.copy()
+        zlim = top + 0.05
+        for frac in (0.2, 0.5, 0.8):
+            m = A + (B - A) * frac
+            for off in (STRAY_SIDE, 0.05):      # and right beside it: the tip of a narrow pavement is no stray
+                za = _surface_z(tree, surf, m + side * off, zlim)
+                zb = _surface_z(tree, surf, m - side * off, zlim)
+                hi = np.fmax(za, zb)
+                stray &= np.isfinite(za) & np.isfinite(zb) & (np.abs(za - zb) < RISE) & \
+                    (top - hi > RISE) & (top - hi <= STRAY_MAX)
+        if not stray.any():
+            continue
+        drop = idx[stray]
+        n_faces += int(len(drop))
+        n_assets += 1
+        c = q[stray].mean(axis=1)
+        where += [[round(float(x), 1), round(float(y), 1)] for x, y in c[:, :2]]
+        segs += [(A[i], B[i], top[i]) for i in np.nonzero(stray)[0]]
+        if fix:
+            if not a.get("gap_fill"):
+                bk = ue / GAPS_BACKUP / a["file"]
+                if not bk.exists():
+                    bk.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(ue / a["file"], bk)
+            rest = np.delete(f, drop, axis=0)
+            if not len(rest):
+                rest = np.zeros((1, 3), np.int64)     # one degenerate triangle keeps the asset valid
+            bbox = write_glb(ue / a["file"], a["asset"], v, gltf_to_model(g["normals"].astype(float)),
+                             g["uvs"].astype(float), rest, g["material"])
+            a.update(triangles=int(len(rest)), bbox_ue=bbox)
+    slivers = _stray_slivers(ue, man, segs, fix) if segs else 0
+    if n_faces:
+        log(f"surface gaps: {n_faces} stray kerb faces in {n_assets} assets {'removed' if fix else 'found'}, "
+            f"{slivers} sliver triangles on them (e.g. {where[:4]})")
+    return {"faces": n_faces, "assets": n_assets, "slivers": slivers, "where": where[:50]}
+
+
+def _stray_slivers(ue: Path, man: dict, segs, fix) -> int:
+    """Surface triangles lying wholly within ``SLIVER`` m of stray kerb faces at their top: the thin raised strip
+    such faces enclose (a 2-5 cm pavement or ground strip between two road meshes: a ridge across the road)."""
+    from shapely.geometry import LineString
+    zones = [LineString([a, b]).buffer(SLIVER) for a, b, _ in segs]
+    tops = np.array([t for _, _, t in segs])
+    ztree = STRtree(zones)
+    x0, y0, x1, y1 = unary_union(zones).bounds
+    n = 0
+    for a in man.get("assets", []):
+        if a["kind"] not in COVER or a["kind"] in KERBS:
+            continue
+        bb = a.get("bbox_ue") or {}
+        if bb and (bb["max"][0] / 100 < x0 or bb["min"][0] / 100 > x1 or -bb["min"][1] / 100 < y0
+                   or -bb["max"][1] / 100 > y1):
+            continue
+        g = read_glb(ue / a["file"])
+        f = g["faces"].astype(np.int64)
+        if not len(f):
+            continue
+        v = gltf_to_model(g["positions"].astype(float))
+        p = v[f]
+        ti, zi = ztree.query(shapely.points(p.mean(axis=1)[:, :2]), predicate="within")
+        ok = np.zeros(len(p), bool)
+        for t, z in zip(ti, zi):        # wholly in the strip along that face, at its top
+            if ok[t] or p[t, :, 2].min() < tops[z] - RISE:
+                continue
+            ok[t] = bool(shapely.contains_xy(zones[z], p[t, :, 0], p[t, :, 1]).all())
+        drop = np.nonzero(ok)[0]
+        if not len(drop):
+            continue
+        n += int(len(drop))
+        if fix:
+            if not a.get("gap_fill"):
+                bk = ue / GAPS_BACKUP / a["file"]
+                if not bk.exists():
+                    bk.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(ue / a["file"], bk)
+            rest = np.delete(f, drop, axis=0)
+            if not len(rest):
+                rest = np.zeros((1, 3), np.int64)
+            bbox = write_glb(ue / a["file"], a["asset"], v, gltf_to_model(g["normals"].astype(float)),
+                             g["uvs"].astype(float), rest, g["material"])
+            a.update(triangles=int(len(rest)), bbox_ue=bbox)
+    return n
+
+
+RIDGE_KINDS = ("ground", "sidewalk", "verge")    # never islands or medians: those are meant to be crossed by nothing
+
+
+def lane_ridges(ue: Path, man: dict, xodr, fix=True, log=print) -> dict:
+    """Raised slivers across the drivable lanes: where a lane's centre line (the OpenDRIVE's) goes up more than
+    ``RISE`` onto raised ground or pavement and back down within surface_check.BAR m, the raised triangles it
+    crosses there are thin leftovers of the export at a joint between two roads (a wedge of kerb-high ground
+    between two road meshes: TUeCampus had 14). They are removed with ``fix`` (only thin ones: their narrowest
+    height at most surface_check.BAR m; the export's file kept in ``gaps_backup/``); the gap passes then close the
+    hole with the road and the kerb faces round it become stray kerbs."""
+    import surface_check as sc
+    surf_assets = [i for i, a in enumerate(man.get("assets", [])) if a["kind"] in COVER and a["kind"] not in KERBS]
+    tris, owner = [], []
+    for i in surf_assets:
+        t = sc._tris(ue, man["assets"][i])
+        if len(t):
+            n, ln = sc._normals(t)
+            ok = (ln > 1e-9) & (n[:, 2] > 0.5 * np.maximum(ln, 1e-9))
+            tris.append(t[ok])
+            owner.append(np.column_stack([np.full(int(ok.sum()), i), np.nonzero(ok)[0]]))
+    if not tris:
+        return {"triangles": 0}
+    tris, owner = np.concatenate(tris), np.concatenate(owner)
+    surf = sc.Surface(tris)
+    drop = {}
+    for _road, _lane, xy, zr in sc.lane_lines(xodr):
+        z = surf.nearest(xy, zr)
+        seg = np.hypot(*np.diff(xy, axis=0).T)
+        dz = np.diff(z)
+        ev = np.nonzero(np.isfinite(dz) & (seg < 3 * sc.STEP) & (np.abs(dz) > RISE + sc.GRADE * seg))[0]
+        s_ = np.concatenate([[0.0], np.cumsum(seg)])
+        for i in ev:
+            if dz[i] <= 0:
+                continue
+            j = next((j for j in ev if j > i and dz[j] < 0 and s_[j] - s_[i] <= sc.BAR), None)
+            if j is None:
+                continue
+            base = min(z[i], z[j + 1])
+            pi, ti, zz = surf.pairs(xy[i + 1:j + 1])
+            for t, zt in zip(ti, zz):
+                a = man["assets"][owner[t, 0]]
+                if a["kind"] not in RIDGE_KINDS or not (base + RISE < zt <= base + STRAY_MAX):
+                    continue
+                q = tris[t][:, :2]
+                e = np.roll(q, -1, axis=0) - q
+                area2 = abs(e[0, 0] * e[1, 1] - e[0, 1] * e[1, 0])
+                if area2 / max(np.hypot(*e.T).max(), 1e-9) <= sc.BAR:      # thin: a sliver, not a whole verge
+                    drop.setdefault(int(owner[t, 0]), set()).add(int(owner[t, 1]))
+    for i in list(drop):         # the whole sliver: thin raised triangles joined to the crossed ones (3 m at most)
+        drop[i] = _grow_sliver(ue, man["assets"][i], drop[i])
+    n = sum(len(v) for v in drop.values())
+    walls = _sliver_walls(ue, man, drop) if drop else {}
+    if fix:
+        for i, faces in list(drop.items()) + list(walls.items()):
+            a = man["assets"][i]
+            g = read_glb(ue / a["file"])
+            f = g["faces"].astype(np.int64)
+            if not a.get("gap_fill"):
+                bk = ue / GAPS_BACKUP / a["file"]
+                if not bk.exists():
+                    bk.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(ue / a["file"], bk)
+            rest = np.delete(f, sorted(faces), axis=0)
+            if not len(rest):
+                rest = np.zeros((1, 3), np.int64)
+            bbox = write_glb(ue / a["file"], a["asset"], gltf_to_model(g["positions"].astype(float)),
+                             gltf_to_model(g["normals"].astype(float)), g["uvs"].astype(float), rest, g["material"])
+            a.update(triangles=int(len(rest)), bbox_ue=bbox)
+    nw = sum(len(v) for v in walls.values())
+    if n:
+        log(f"surface gaps: {n} raised sliver triangles across the lanes {'removed' if fix else 'found'} "
+            f"in {len(drop)} assets, with {nw} kerb faces round them")
+    return {"triangles": n, "assets": len(drop), "kerb_faces": nw}
+
+
+def _sliver_walls(ue: Path, man: dict, drop: dict, tol=0.05) -> dict:
+    """The kerb faces (curb, riser) standing along the edges of the sliver triangles taken out: {asset index:
+    face indices}."""
+    from shapely.geometry import LineString
+    edges = []
+    for i, faces in drop.items():
+        a = man["assets"][i]
+        g = read_glb(ue / a["file"])
+        p = gltf_to_model(g["positions"].astype(float))[g["faces"].astype(np.int64)[sorted(faces)]]
+        for t in p:
+            for k in range(3):
+                edges.append(LineString([t[k, :2], t[(k + 1) % 3, :2]]))
+    zone = unary_union([e.buffer(tol) for e in edges])
+    shapely.prepare(zone)
+    x0, y0, x1, y1 = zone.bounds
+    out = {}
+    for i, a in enumerate(man.get("assets", [])):
+        if a["kind"] not in KERBS:
+            continue
+        bb = a.get("bbox_ue") or {}
+        if bb and (bb["max"][0] / 100 < x0 or bb["min"][0] / 100 > x1 or -bb["min"][1] / 100 < y0
+                   or -bb["max"][1] / 100 > y1):
+            continue
+        g = read_glb(ue / a["file"])
+        f = g["faces"].astype(np.int64)
+        if not len(f):
+            continue
+        p = gltf_to_model(g["positions"].astype(float))[f]
+        inside = shapely.contains_xy(zone, p[:, :, 0].ravel(), p[:, :, 1].ravel()).reshape(-1, 3).all(axis=1)
+        if inside.any():
+            out[i] = set(np.nonzero(inside)[0].tolist())
+    return out
+
+
+def _grow_sliver(ue: Path, a: dict, seeds: set, reach=3.0, tol=0.01) -> set:
+    """``seeds`` (face indices of asset ``a``) and the thin triangles joined to them (a shared corner within ``tol``
+    m) at their height (``RISE``), within ``reach`` m of a seed: the rest of a sliver a lane crossed only in part."""
+    import surface_check as sc
+    g = read_glb(ue / a["file"])
+    f = g["faces"].astype(np.int64)
+    v = gltf_to_model(g["positions"].astype(float))
+    p = v[f]
+    e = np.roll(p[:, :, :2], -1, axis=1) - p[:, :, :2]
+    area2 = np.abs(e[:, 0, 0] * e[:, 1, 1] - e[:, 0, 1] * e[:, 1, 0])
+    thin = area2 / np.maximum(np.hypot(e[..., 0], e[..., 1]).max(axis=1), 1e-9) <= sc.BAR
+    key = np.round(v / tol).astype(np.int64)
+    corner = {}
+    for fi, tri in enumerate(f):
+        for vi in tri:
+            corner.setdefault(tuple(key[vi]), []).append(fi)
+    seed_c = p[sorted(seeds)].mean(axis=1)
+    zs = float(np.mean(p[sorted(seeds)][:, :, 2]))
+    out, todo = set(seeds), list(seeds)
+    while todo:
+        fi = todo.pop()
+        for vi in f[fi]:
+            for nb in corner.get(tuple(key[vi]), ()):
+                if nb in out or not thin[nb] or abs(p[nb, :, 2].mean() - zs) > RISE:
+                    continue
+                if np.min(np.hypot(*(seed_c[:, :2] - p[nb, :, :2].mean(axis=0)).T)) > reach:
+                    continue
+                out.add(nb)
+                todo.append(nb)
+    return out
+
+
+def apply(ue: Path, report_only=False, png: Path | None = None, passes=4, log=print, xodr=None) -> dict:
     """Close the gaps (up to ``passes`` rounds: a patch's edge can leave a sliver); with report_only, only report
-    the gaps left (counting existing patches)."""
+    the gaps left (counting existing patches). With the level's OpenDRIVE (``xodr``), raised slivers across its
+    drivable lanes are taken out first (lane_ridges)."""
     ue = Path(ue)
     man = json.loads((ue / "manifest.json").read_text())
     removed = 0 if report_only else remove(ue, man)
+    ridges = None
+    if xodr and Path(xodr).exists() and any(a.get("kind") in COVER for a in man.get("assets", [])):
+        ridges = lane_ridges(ue, man, xodr, fix=not report_only, log=log)
     if not any(a.get("kind") in COVER for a in man.get("assets", [])):
         return {"gaps": 0, "gap_m2": 0.0, "patched_m2": {}, "removed_old": removed, "note": "no surfaces"}
     made, area, rep, first, grid = [], {}, {"removed_old": removed}, None, None
@@ -666,6 +1019,7 @@ def apply(ue: Path, report_only=False, png: Path | None = None, passes=4, log=pr
                 rep["where"] = [[round(float(c), 1) for c in grid.xy((s[0].start + s[0].stop) / 2,
                                                                      (s[1].start + s[1].stop) / 2)]
                                 for s in ndimage.find_objects(lab)]
+                rep["stray_kerbs"] = stray_kerbs(ue, man, fix=False, log=log)
                 return rep
         if k > 0:
             sizes = ndimage.sum(gap, lab, index=np.arange(1, nlab + 1)) * RES * RES if nlab else [0.0]
@@ -678,6 +1032,9 @@ def apply(ue: Path, report_only=False, png: Path | None = None, passes=4, log=pr
         rep[f"pass{k + 1}"] = int(nlab)
     rep["patched_m2"] = {k: round(v, 1) for k, v in sorted(area.items())}
     rep["assets"] = len(made)
+    if ridges is not None:
+        rep["lane_ridges"] = ridges
+    rep["stray_kerbs"] = stray_kerbs(ue, man, fix=True, log=log)
     man["surface_gaps"] = rep
     (ue / "manifest.json").write_text(json.dumps(man, indent=1))
     log(f"surface gaps: {rep['gaps']} gaps ({rep['gap_m2']} m2) closed in {len(made)} assets {rep['patched_m2']}")
@@ -689,8 +1046,9 @@ def main(argv=None):
     ap.add_argument("ue", type=Path)
     ap.add_argument("--report-only", action="store_true")
     ap.add_argument("--png", type=Path)
+    ap.add_argument("--xodr", type=Path, help="the level's OpenDRIVE: raised slivers across its lanes are removed")
     a = ap.parse_args(argv)
-    rep = apply(a.ue, a.report_only, a.png)
+    rep = apply(a.ue, a.report_only, a.png, xodr=a.xodr)
     print(json.dumps(rep, indent=1))
     return 0
 
