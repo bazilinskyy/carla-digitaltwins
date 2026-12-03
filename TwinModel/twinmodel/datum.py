@@ -28,6 +28,7 @@ road's z from that plane. ``cli.apply_elevation`` calls it.
 from __future__ import annotations
 
 import logging
+import math
 from typing import Any, Iterable, Optional
 
 import numpy as np
@@ -47,6 +48,15 @@ K_NEIGHBOURS = 64  # far-field fallback only
 # how far a layer-restricted query may reach for a road of its own layer before it gives up and
 # takes the nearest road of any layer (see RoadDatum.nearest)
 LAYER_FALLBACK_M = 20.0
+# seams (RoadDatum.seams): two roads of one layer whose cross-sections meet at heights further apart than this
+SEAM_MIN_DZ_M = 0.1
+SEAM_STEP_M = 2.0      # along the road
+SEAM_RES_M = 0.25      # across it (then bisected)
+SEAM_LANE_CLEAR_M = 1.0   # a seam stays this far from every lane centre line of its layer (a step in a lane: no)
+SEAM_LANE_TYPES = ("driving", "bidirectional", "bus", "taxi", "entry", "exit", "onRamp", "offRamp",
+                   "connectingRamp")
+SEAM_PARALLEL_COS = 0.966  # only between roads running side by side (within 15 deg): where roads meet at an angle
+                       # or end to end, their lanes cross the switch, and a step there would stand in the lane
 # regional (twinmodel.profiles, read at call time): P.elevation.datum_max_dist_m,
 # P.elevation.junction_blend_m, P.elevation.connecting_blend_m
 
@@ -90,6 +100,9 @@ class RoadDatum:
         self._layer_trees: dict[int, tuple[Optional[cKDTree], np.ndarray]] = {}
         self._surface_tree: Optional[tuple[Optional[cKDTree], np.ndarray]] = None
         lines, covers, s_arrays, z_arrays, wl, wr = [], [], [], [], [], []
+        self.covers = covers
+        self._lane_offsets: list[list[float]] = []    # signed (left +) centre offsets of the driving lanes
+        self._lane_lines: dict[int, Any] = {}
         pts, zs, rid = [], [], []
         road_layers: list[int] = []
         for r in roads:
@@ -113,6 +126,14 @@ class RoadDatum:
             wl.append(l + self.reach_pad)
             wr.append(rr + self.reach_pad)
             road_layers.append(road_osm_layer(r))
+            offs = []
+            for sign, side in ((1.0, r.lanes_left()), (-1.0, r.lanes_right())):
+                cum = 0.0
+                for lane in side:
+                    if lane.type in SEAM_LANE_TYPES and lane.width > 0.5:
+                        offs.append(sign * (cum + lane.width / 2.0))
+                    cum += lane.width
+            self._lane_offsets.append(offs)
             dense = _densify(c[:, :3], segment)
             pts.append(dense[:, :2])
             zs.append(dense[:, 2])
@@ -181,7 +202,7 @@ class RoadDatum:
             self._surface_tree = (cKDTree(self.xy[idx]) if len(idx) else None, idx)
         return self._surface_tree
 
-    def nearest(self, x, y, layer: Optional[int] = None) -> tuple[np.ndarray, np.ndarray]:
+    def nearest(self, x, y, layer: Optional[int] = None, roads: bool = False):
         """(road z at the covering reference-line point, distance to it) for each xy.
 
         Candidates are the roads whose coverage polygon contains the point; they are ranked
@@ -194,16 +215,20 @@ class RoadDatum:
         that layer covers fall back to the nearest sample of *any* road, as before — except a
         tunnel road (layer < 0), which never answers for the surface: a query for layer >= 0
         (or for no layer at all) over a tunnel is the ground above it, and the tunnel's own
-        surfaces stay inside its coverage."""
+        surfaces stay inside its coverage.
+
+        ``roads``: also return the index of the road each z comes from (-1 where it comes from the
+        nearest-sample fallback), as a third array."""
         x = np.atleast_1d(np.asarray(x, dtype=np.float64))
         y = np.atleast_1d(np.asarray(y, dtype=np.float64))
         n = len(x)
         if self.tree is None:
-            return np.zeros(n), np.full(n, np.inf)
+            return (np.zeros(n), np.full(n, np.inf)) + ((np.full(n, -1),) if roads else ())
         q = np.column_stack([x, y])
         pts = shapely.points(x, y)
         z_out = np.full(n, np.nan)
         d_out = np.full(n, np.inf)
+        w_out = np.full(n, -1, dtype=np.int64)
         pi, ri = self.cover_tree.query(pts, predicate="within")
         if layer is not None and len(pi):
             keep = self.layers[ri] == int(layer)
@@ -241,6 +266,7 @@ class RoadDatum:
             win = order[first]
             z_out[pi[win]] = z[win]
             d_out[pi[win]] = dist[win]
+            w_out[pi[win]] = ri[win]
         miss = np.isnan(z_out)
         if miss.any() and layer is not None:
             # just past the end of a deck (its surface polygon reaches a little further than the
@@ -274,7 +300,143 @@ class RoadDatum:
             z0, d0 = self._project(q[miss], i0 if idx is None else idx[i0])
             z_out[miss] = z0
             d_out[miss] = d0
-        return z_out, d_out
+        return (z_out, d_out, w_out) if roads else (z_out, d_out)
+
+    def _lane_centres(self, layer: int):
+        """The driving lanes' centre lines of the roads on ``layer`` (one geometry, cached)."""
+        hit = self._lane_lines.get(layer)
+        if hit is None:
+            parts = []
+            for i in np.flatnonzero(self.layers == int(layer)):
+                for off in self._lane_offsets[i]:
+                    try:
+                        g = self.lines[i].offset_curve(off)
+                    except Exception:  # noqa: BLE001 - a degenerate offset: that lane is not checked
+                        continue
+                    if g is not None and not g.is_empty:
+                        parts.append(g)
+            hit = shapely.union_all(parts) if parts else None
+            self._lane_lines[layer] = hit
+        return hit
+
+    def seams(self, layer: int, min_dz: float = SEAM_MIN_DZ_M, step: float = SEAM_STEP_M,
+              res: float = SEAM_RES_M) -> list[tuple[LineString, np.ndarray, np.ndarray]]:
+        """[(line, z below, z above)]: where on ``layer`` the road a point takes its z from switches
+        between two roads whose heights there differ by more than ``min_dz``. Two carriageways of
+        one deck drawn side by side with their own profiles (Shibuya's Route 3: reference lines
+        0-0.8 m apart, each 1 m shoulder over the other's inner lane, 3.8 m apart in height at one
+        end) are both right along their lanes, but a surface triangle spanning the seam between
+        them takes neither height: the inner lanes lay 1-2.6 m off the deck. The exporter cuts
+        the layer's surfaces along these lines and closes the step with a wall."""
+        if self.tree is None:
+            return []
+        on = np.flatnonzero(self.layers == int(layer))
+        if len(on) < 2:
+            return []
+        out = []
+        on_set = set(on.tolist())
+        for a in on:
+            near = [int(b) for b in self.cover_tree.query(self.covers[a], predicate="intersects")
+                    if int(b) in on_set and int(b) != a]
+            if not near:
+                continue
+            line = self.lines[a]
+            ss = np.arange(step / 2.0, line.length, step)
+            if not len(ss):
+                continue
+            p = shapely.line_interpolate_point(line, ss)
+            ahead = shapely.line_interpolate_point(line, np.minimum(ss + 0.1, line.length))
+            behind = shapely.line_interpolate_point(line, np.maximum(ss - 0.1, 0.0))
+            tx, ty = shapely.get_x(ahead) - shapely.get_x(behind), shapely.get_y(ahead) - shapely.get_y(behind)
+            tl = np.hypot(tx, ty)
+            tl = np.where(tl > 0, tl, 1.0)
+            nx, ny = -ty / tl, tx / tl                    # left normal
+            px, py = shapely.get_x(p), shapely.get_y(p)
+            ts = np.arange(-self.wr[a], self.wl[a] + 1e-9, res)
+            gx = px[:, None] + nx[:, None] * ts[None, :]
+            gy = py[:, None] + ny[:, None] * ts[None, :]
+            _, _, w = self.nearest(gx.ravel(), gy.ravel(), layer=layer, roads=True)
+            w = w.reshape(gx.shape)
+            cand = []                                     # (station, lo t, hi t, lo is a, other road)
+            for i in range(len(ss)):
+                row = w[i]
+                for j in np.flatnonzero((row[:-1] != row[1:]) & ((row[:-1] == a) | (row[1:] == a))):
+                    b = int(row[j + 1] if row[j] == a else row[j])
+                    if b < 0 or b not in near or b < a:   # each pair once (from its lower index)
+                        continue
+                    cand.append((i, ts[j], ts[j + 1], bool(row[j] == a), b))
+            if not cand:
+                continue
+            ci = np.array([c[0] for c in cand])
+            lo = np.array([c[1] for c in cand], dtype=np.float64)
+            hi = np.array([c[2] for c in cand], dtype=np.float64)
+            lo_a = np.array([c[3] for c in cand])
+            for _ in range(10):                           # bisect the switches to 0.25 mm: the exporter
+                mid = 0.5 * (lo + hi)                     # cuts a 1 cm slit along them
+                _, _, wm = self.nearest(px[ci] + nx[ci] * mid, py[ci] + ny[ci] * mid, layer=layer, roads=True)
+                same = (wm == a) == lo_a
+                lo = np.where(same, mid, lo)
+                hi = np.where(same, hi, mid)
+            found = []                                    # (s, t, other road, x, y, z a, z b)
+            for k, (i, _, _, _, b) in enumerate(cand):
+                t = 0.5 * (lo[k] + hi[k])
+                x0, y0 = px[i] + nx[i] * t, py[i] + ny[i] * t
+                pt = shapely.points(x0, y0)
+                za = float(np.interp(shapely.line_locate_point(self.lines[a], pt), self.s_arrays[a],
+                                     self.z_arrays[a]))
+                zb = float(np.interp(shapely.line_locate_point(self.lines[b], pt), self.s_arrays[b],
+                                     self.z_arrays[b]))
+                if abs(za - zb) <= min_dz:
+                    continue
+                sb = float(shapely.line_locate_point(self.lines[b], pt))
+                q1 = shapely.line_interpolate_point(self.lines[b], min(sb + 0.1, self.lines[b].length))
+                q0 = shapely.line_interpolate_point(self.lines[b], max(sb - 0.1, 0.0))
+                bx, by = q1.x - q0.x, q1.y - q0.y
+                bl = math.hypot(bx, by)
+                if bl <= 0 or abs(tx[i] * bx + ty[i] * by) / (tl[i] * bl) < SEAM_PARALLEL_COS:
+                    continue
+                found.append((ss[i], t, b, x0, y0, za, zb))
+            # chain the switches along the road: where two reference lines nearly coincide the
+            # ranking switches several times across (a 0.5 m band at the median), one line each
+            chains: list[list[tuple]] = []
+            for f in sorted(found, key=lambda f: (f[0], f[1])):
+                best, bd = None, 1.0
+                for c in chains:
+                    last = c[-1]
+                    if last[2] == f[2] and 0.0 < f[0] - last[0] <= 1.5 * step and abs(f[1] - last[1]) < bd:
+                        best, bd = c, abs(f[1] - last[1])
+                if best is None:
+                    chains.append([f])
+                else:
+                    best.append(f)
+            for cur in chains:
+                if len(cur) < 2:
+                    continue
+                c = np.asarray([f[3:] for f in cur], dtype=np.float64)
+                xy = c[:, 0:2].copy()             # on half a step past the first and last sample
+                for k, k2 in ((0, 1), (-1, -2)):
+                    d = xy[k] - xy[k2]
+                    dl = float(np.hypot(*d))
+                    if dl > 0:
+                        xy[k] = xy[k] + d / dl * step / 2.0
+                out.append((LineString(xy), np.minimum(c[:, 2], c[:, 3]), np.maximum(c[:, 2], c[:, 3])))
+        lanes = self._lane_centres(layer) if out else None
+        if lanes is None:
+            return out
+        keep_out = lanes.buffer(SEAM_LANE_CLEAR_M)
+        clipped = []
+        for line, lo, hi in out:             # off the lanes: where a lane crosses, the step stays a ramp
+            if not line.intersects(keep_out):
+                clipped.append((line, lo, hi))
+                continue
+            s_v = np.array([line.project(shapely.Point(c)) for c in line.coords])
+            rest = line.difference(keep_out)
+            for piece in getattr(rest, "geoms", [rest]):
+                if piece.is_empty or piece.length < 1.0:
+                    continue
+                s_p = np.array([line.project(shapely.Point(c)) for c in piece.coords])
+                clipped.append((piece, np.interp(s_p, s_v, lo), np.interp(s_p, s_v, hi)))
+        return clipped
 
     def z(self, x, y, layer: Optional[int] = None):
         """Datum z at xy (scalar in -> float, array in -> array). ``layer``: see
