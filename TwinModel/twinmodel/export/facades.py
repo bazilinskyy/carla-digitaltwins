@@ -290,7 +290,8 @@ class BuildingInfo:
     area_m2: float = 0.0                       # footprint
     osm_category: Optional[str] = None
     region: str = "nl"                         # "us": pre-war high-rise is stone; "jp": homes are rendered;
-                                               # "south": stone before 1940, warm render after (no brick)
+                                               # "south": stone before 1940, warm render after (no brick);
+                                               # "global": rendered, painted concrete-frame homes (no brick)
     shop_pois: Optional[int] = None            # ground-floor shops, cafes, ... (OSM) at the facade; None: unknown
     material: Optional[str] = None             # OSM building:material / building:facade:material
     historic: bool = False                     # in an old town: a historic area (OSM heritage, historic district,
@@ -410,7 +411,8 @@ def _classify(b: BuildingInfo) -> tuple[str, bool]:
     cat = (b.osm_category or "").lower()
     small = b.area_m2 < 40.0 and b.height_m < 4.0
     if small or (not b.uses and cat in OSM_SHED):
-        return ("blank_concrete" if b.region == "jp" else "blank_brick"), False
+        return ("blank_concrete" if b.region == "jp" else "blank_render" if b.region == "global" else
+                "blank_brick"), False
     big_low = use is None and b.area_m2 > 1500.0 and b.height_m < 10.0 and cat not in CAMPUS_CATS
     if (use in INDUSTRY_USES or (not b.uses and cat in OSM_INDUSTRY) or big_low) and b.height_m < INDUSTRIAL_MAX_M:
         return "industrial", False
@@ -462,6 +464,8 @@ def _classify(b: BuildingInfo) -> tuple[str, bool]:
         return "render_warm", shop_floor
     if b.region == "nl":
         return _nl_home(b, year), shop_floor
+    if b.region == "global":        # rendered and painted, warm or light (a stable share per building)
+        return ("render_warm" if _crc("global", b.id) % 2 else "render_modern"), shop_floor
     if b.region == "central":       # plaster, not brick (Helsinki, Zurich: Overture gives no year)
         return ("render_modern" if year >= 1995 and _crc("render", b.id) % 3 == 0 else "render_central"), shop_floor
     if 0 < year < 1940:
