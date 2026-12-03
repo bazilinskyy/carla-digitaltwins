@@ -72,6 +72,47 @@ def test_datum_prefers_covering_road_over_nearer_reference_line():
     assert d.z(0.0, 2.0) == pytest.approx(10.0)
 
 
+def _deck_pair(zb=12.0):
+    """Two carriageways of one deck (layer 3) drawn on one median line, as OSM draws Shibuya's
+    Route 3: A runs +x with z 10 -> 14, B runs -x 0.3 m beside it at z ``zb``; each has its two
+    lanes on its left and a 1 m shoulder on its right (over the other's inner lane)."""
+    lanes = [Lane(id=1, type="driving", width=3.5), Lane(id=2, type="driving", width=3.5),
+             Lane(id=-1, type="shoulder", width=1.0)]
+    A = _road("A", [(-100, 0, 10.0), (100, 0, 14.0)], list(lanes), tags={"layer": "3", "bridge": "yes"})
+    B = _road("B", [(100, 0.3, zb), (-100, 0.3, zb)], list(lanes), tags={"layer": "3", "bridge": "yes"})
+    return A, B
+
+
+def test_seams_between_one_layers_roads_at_different_heights():
+    A, B = _deck_pair()
+    d = RoadDatum([A, B], None)
+    # each lane takes its own road's height
+    assert d.z(0.0, 1.75, layer=3) == pytest.approx(12.0)          # A's lane 1 (A's z at x 0: 12)
+    assert d.z(50.0, 1.75, layer=3) == pytest.approx(13.0)
+    assert d.z(50.0, 0.3 - 1.75, layer=3) == pytest.approx(12.0)   # B's lane 1
+    seams = d.seams(3)
+    assert seams
+    for line, lo, hi in seams:
+        xy = np.asarray(line.coords)
+        assert np.all(hi - lo > 0.1 - 1e-6)
+        assert np.all(np.abs(np.interp(xy[:, 0], [-100, 100], [10.0, 14.0]) - 12.0) > 0.05)  # none near x 0
+        assert np.all(np.abs(xy[:, 1] - 0.15) < 0.3) or np.all(xy[:, 1] > 7.5)  # the median band, A's far edge
+        assert np.ptp(xy[:, 1]) < 0.6                   # each runs along the road, not across it
+    median = [np.asarray(ln.coords)[:, 0] for ln, _, _ in seams if np.asarray(ln.coords)[0, 1] < 1.0]
+    assert min(x.min() for x in median) < -95 and max(x.max() for x in median) > 95
+    assert d.seams(0) == []
+    # a lane of the layer crossing the pair (a ramp merging across): no step in it, the seam stops short
+    C = _road("C", [(50, -20, 12.5), (50, 20, 12.5)], _lanes([3.0], [3.0]), tags={"layer": "3"})
+    cut = RoadDatum([A, B, C], None).seams(3)
+    assert cut
+    for line, _, _ in cut:
+        for xc in (48.5, 51.5):                       # C's lane centres
+            assert line.distance(LineString([(xc, -20), (xc, 20)])) > 1.0 - 1e-6
+    # at one height there is no seam
+    A2 = _road("A", [(-100, 0, 12.0), (100, 0, 12.0)], A.lanes, tags={"layer": "3"})
+    assert RoadDatum([A2, B], None).seams(3) == []
+
+
 def test_datum_end_overshoot_goes_to_connecting_road():
     # wide arm A ends at x=0; narrow connecting road C continues; a point 3 m past A's end
     # and 1 m off C's line belongs to C even though A's reach (16 m) is much larger

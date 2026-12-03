@@ -161,3 +161,53 @@ def test_single_layer_dict_is_the_plain_refinement():
     assert "drivable_layers" not in m.metadata["surfaces"]
     assert m.metadata["surfaces"]["drivable_source"] == "imagery"
     assert m.metadata["surfaces"]["drivable_area"] > prior[None].area * 1.3
+
+
+def _deck_over_street(z_deck: float) -> TwinModel:
+    m = _empty("joint")
+    m.roads = [
+        Road(id="street", reference_line=LineString([(-80, 0, 0), (80, 0, 0)]), lanes=_lanes(),
+             highway="residential"),
+        Road(id="deck", reference_line=LineString([(-60, -60, z_deck), (60, 60, z_deck)]), lanes=_lanes(),
+             highway="secondary", tags={"layer": "1", "bridge": "yes"}),
+    ]
+    build_surfaces(m)
+    return m
+
+
+def _overlap(m: TwinModel) -> float:
+    from shapely.ops import unary_union
+    g = {lay: unary_union([s.geometry for s in _surface(m, lay)]) for lay in (0, 1)}
+    return g[0].intersection(g[1]).area
+
+
+def test_layers_at_nearly_one_height_meet_at_a_joint():
+    """A deck reaching over the street at nearly its height (a bridge end over the quay street, AmsterdamDam
+    2026-12-01: L1 surfaces and risers 0.2-0.5 m over the L0 lanes) leaves the street's surface there; a real
+    overpass keeps both."""
+    over = _deck_over_street(6.0)
+    assert _overlap(over) > 50.0 and "layer_joint_m2" not in over.metadata["surfaces"]
+    joint = _deck_over_street(0.5)
+    assert _overlap(joint) < 1.0
+    assert joint.metadata["surfaces"]["layer_joint_m2"] > 50.0
+    # the deck keeps its parts beyond the street; no sidewalk band of either layer is left on the other's road
+    assert sum(s.geometry.area for s in _surface(joint, 1)) > 500.0
+    road = {lay: [s.geometry for s in _surface(joint, lay)] for lay in (0, 1)}
+    for s in joint.surfaces_of("sidewalk"):
+        for lay, parts in road.items():
+            assert all(s.geometry.intersection(p).area < 0.5 for p in parts)
+
+
+def test_stacked_roads_at_nearly_one_height_are_not_a_joint():
+    """Two layers running over each other for 100 m with road heights under LAYER_JOINT_CLEAR_M apart are stacked
+    roads whose heights sample_z cannot tell apart, not a deck's end: both keep their surfaces (Shibuya 2026-12-02:
+    the trim took 300 m of an elevated road's deck; its lanes then ran 1.3-2.6 m over the deck below)."""
+    m = _empty("stacked")
+    m.roads = [
+        Road(id="low", reference_line=LineString([(-60, 0, 0), (60, 0, 0)]), lanes=_lanes(), highway="secondary"),
+        Road(id="high", reference_line=LineString([(-50, 0.5, 0.5), (50, 0.5, 0.5)]), lanes=_lanes(),
+             highway="secondary", tags={"layer": "1", "bridge": "yes"}),
+    ]
+    build_surfaces(m)
+    assert "layer_joint_m2" not in m.metadata["surfaces"]
+    assert sum(s.geometry.area for s in _surface(m, 1)) > 500.0

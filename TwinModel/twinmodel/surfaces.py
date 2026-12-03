@@ -55,6 +55,16 @@ ARM_PROBE_STEP = 1.0       # sampling step along a junction arm for canyon / cha
 MIN_GROUND_AREA = 2.0
 PLAZA_OPENING = 3.0        # drivable plaza features thinner than 2x this become sidewalk
 MIN_CHAMFER = 2.0          # an arm's face must recede at least this far past its end to open a corner
+# two OSM layers whose surfaces overlap in plan less than this far apart in height meet at a joint (a bridge deck
+# reaching onto the junction or quay street at its end), not over each other: there the lower layer's surface is
+# the one (2026-12-01: AmsterdamDam's L1 deck surfaces and risers 0.2-0.5 m over the L0 lanes). With 2.0 m the
+# feet of ramps beside a street lost their surface (NYC +63 m, Shibuya +51 m of lane over nothing)
+LAYER_JOINT_CLEAR_M = 0.6
+LAYER_JOINT_STEP_M = 0.5
+# a joint is a deck's end on the street: a patch at most this long. Longer overlaps "at one height" are stacked roads
+# whose per-layer road heights (sample_z) are too coarse to tell apart: on Shibuya the trim took 300 m of an elevated
+# road's deck whose lanes run 1.3-2.6 m above the deck below (77,833 lane samples over nothing against 18,069)
+LAYER_JOINT_MAX_M = 25.0
 # regional values live in twinmodel.profiles (P = profiles.get() at call time):
 #   P.sidewalk.z / curb_height / verge_z            sidewalk, curb, planting-strip heights
 #   P.crossing.width / z                            default zebra width, crossing lift
@@ -1095,6 +1105,53 @@ def crossing_polygon(model: TwinModel, sig: Signal) -> Optional[Polygon]:
 
 # --------------------------------------------------------------------------- curbs
 
+def close_overlap(model: TwinModel, a: BaseGeometry, lay_a: Optional[int], b: BaseGeometry,
+                  lay_b: Optional[int], clear: float = LAYER_JOINT_CLEAR_M,
+                  step: float = LAYER_JOINT_STEP_M, max_len: float = LAYER_JOINT_MAX_M) -> Polygon | MultiPolygon:
+    """Where ``a`` (a surface of OSM layer ``lay_a``) and ``b`` (of ``lay_b``) overlap in plan with less than
+    ``clear`` between the two layers' road heights there (``model.sample_z(..., layer=)``, sampled every
+    ``step``): a joint of two layers at nearly one height, where only one surface can be. An overpass (both
+    layers ``clear`` or more apart) gives an empty polygon, and so does a patch longer than ``max_len`` (stacked
+    roads, not a deck's end)."""
+    if a.is_empty or b.is_empty:
+        return Polygon()
+    ov = _clean(a.intersection(b))
+    if ov.is_empty or ov.area < MIN_SURFACE_AREA:
+        return Polygon()
+    x0, y0, x1, y1 = ov.bounds
+    xs = np.arange(x0 + step / 2.0, x1, step)
+    ys = np.arange(y0 + step / 2.0, y1, step)
+    if not len(xs) or not len(ys):
+        return Polygon()
+    gx, gy = np.meshgrid(xs, ys)
+    gx, gy = gx.ravel(), gy.ravel()
+    inside = shapely.contains_xy(ov, gx, gy)
+    if not inside.any():
+        return Polygon()
+    gx, gy = gx[inside], gy[inside]
+    za = np.asarray(model.sample_z(gx, gy, layer=lay_a), dtype=np.float64)
+    zb = np.asarray(model.sample_z(gx, gy, layer=lay_b), dtype=np.float64)
+    close = np.abs(za - zb) < clear
+    if not close.any():
+        return Polygon()
+    h = step / 2.0 + GRID
+    boxes = shapely.box(gx[close] - h, gy[close] - h, gx[close] + h, gy[close] + h)
+    j = _clean(unary_union(list(boxes)).intersection(ov), min_area=MIN_SURFACE_AREA)
+    return _clean(unary_union([g for g in getattr(j, "geoms", [j]) if _longest_side(g) <= max_len]),
+                  min_area=MIN_SURFACE_AREA)
+
+
+def _longest_side(g: BaseGeometry) -> float:
+    """The longer side of g's minimum rotated rectangle (m)."""
+    if g.is_empty:
+        return 0.0
+    r = g.minimum_rotated_rectangle
+    if r.geom_type != "Polygon":
+        return float(r.length / 2.0)
+    xy = np.asarray(r.exterior.coords)
+    return float(max(np.hypot(*(xy[1] - xy[0])), np.hypot(*(xy[2] - xy[1]))))
+
+
 def ground_layer_of(layers: Iterable[int]) -> int:
     """The OSM layer the ground (and the islands, parking lots, ground fill) sits on: 0 when a
     road is on it, else the lowest layer above ground (a bbox with only decks), else the
@@ -1549,6 +1606,26 @@ def build_surfaces(model: TwinModel,
             drivable = _fill_holes(_clean(unary_union([g for _, g in layer_groups])), islands,
                                    inferred_lots)
     multi_layer = len(layer_groups) > 1
+    if multi_layer:
+        # a deck or ramp reaching onto the ground layer's junction or street at nearly its height is a joint:
+        # the layer nearer the ground keeps the surface there (close_overlap), the other ends at it
+        gl = ground_layer_of(layers)
+        rank = lambda lay: (abs(lay - gl), lay)          # nearer the ground first
+        geoms = dict(layer_groups)
+        joints = 0.0
+        order = sorted(geoms, key=rank)
+        for i, low_lay in enumerate(order):
+            for up_lay in order[i + 1:]:
+                j = close_overlap(model, geoms[low_lay], low_lay, geoms[up_lay], up_lay)
+                if not j.is_empty:
+                    geoms[up_lay] = _clean(geoms[up_lay].difference(j), min_area=MIN_SURFACE_AREA)
+                    joints += j.area
+        if joints:
+            layer_groups = [(lay, geoms[lay]) for lay, _ in layer_groups if not geoms[lay].is_empty]
+            stats["layer_joint_m2"] = round(joints, 1)
+            log.info("surfaces: %.0f m2 where two layers meet at nearly one height left to the lower one",
+                     joints)
+        multi_layer = len(layer_groups) > 1
     drivable_by_layer = {lay: g for lay, g in layer_groups}
 
     def part_layer(rids, jids) -> Optional[int]:
@@ -1662,6 +1739,14 @@ def build_surfaces(model: TwinModel,
             # the buildings stand on the ground: a tunnel's sidewalk runs under them
             cut_buildings = not buildings.is_empty and not (lay is not None and lay < 0)
             geom = _clean(unary_union([g for g, _ in group]))
+            if multi_layer:
+                # another layer's carriageway at nearly this band's height (a deck end over the quay street's
+                # sidewalk, a bridge footway reaching onto the street at its end): the carriageway is there
+                for olay, og in drivable_by_layer.items():
+                    if olay != lay:
+                        j = close_overlap(model, geom, lay, og, olay)
+                        if not j.is_empty:
+                            low = _clean(unary_union([low, j]))
             geom = _clean(geom.difference(low))
             if cut_buildings:
                 geom = _clean(geom.difference(buildings))

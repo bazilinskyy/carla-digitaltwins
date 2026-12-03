@@ -31,7 +31,7 @@ from typing import Iterable, Optional
 
 import numpy as np
 import shapely
-from shapely.geometry import LineString, Polygon, box
+from shapely.geometry import LineString, Point, Polygon, box
 from shapely.geometry.base import BaseGeometry
 from shapely.ops import unary_union
 
@@ -486,6 +486,62 @@ def _add_plate_walls(mb_of, model: TwinModel, geom: BaseGeometry, z_top_offset: 
     return n
 
 
+SEAM_GAP_M = 0.01   # the slit cut along a seam (closed by its wall)
+
+
+def _layer_int(layer) -> Optional[int]:
+    try:
+        return int(round(float(layer)))
+    except (TypeError, ValueError):
+        return None
+
+
+def deck_seams(model: TwinModel, datum) -> dict[int, list]:
+    """{layer: RoadDatum.seams(layer)} for the deck layers (above the ground) the surfaces are on: two
+    roads of one deck meeting at different heights, e.g. its two carriageways with their own profiles.
+    Not on the ground or in tunnels: there roads meet at blended heights everywhere and the seams lie
+    within lanes' width (Shibuya: walls by the lanes 24 -> 283, steps 251 -> 412 with layer 0 cut too)."""
+    if datum is None:
+        return {}
+    out = {}
+    for lay in sorted({_layer_int(s.tags.get("layer")) for s in model.surfaces} - {None}):
+        if lay <= 0:
+            continue
+        sm = datum.seams(lay)
+        if sm:
+            out[lay] = sm
+    if out:
+        log.info("ue: %d seams between roads of one layer at different heights (%s)",
+                 sum(len(v) for v in out.values()), ", ".join(f"layer {k}: {len(v)}" for k, v in out.items()))
+    return out
+
+
+def _add_seam_wall(mb_of, line: LineString, zlo: np.ndarray, zhi: np.ndarray, on: BaseGeometry,
+                   tile_m: float) -> float:
+    """Both faces of the wall along a seam where a layer's surfaces are (``on``), from the lower
+    road's height up to the higher one's; returns its length (m)."""
+    s_pts = np.array([line.project(Point(c)) for c in line.coords])
+    n = 0.0
+    for piece in _lines_of(line.intersection(on) if not on.is_empty else line):
+        piece = piece.segmentize(1.0)
+        s = np.array([line.project(Point(c)) for c in piece.coords])
+        lo, hi = np.interp(s, s_pts, zlo), np.interp(s, s_pts, zhi)
+        cen = piece.centroid
+        b = mb_of(_tile_index(cen.x, cen.y, tile_m))
+        _add_wall_ring(b, piece, hi, lo, outward_right=True)
+        _add_wall_ring(b, piece, hi, lo, outward_right=False)
+        n += piece.length
+    return n
+
+
+def _lines_of(g: BaseGeometry) -> list[LineString]:
+    if g is None or g.is_empty:
+        return []
+    if isinstance(g, LineString):
+        return [g] if g.length > 0.05 else []
+    return [y for x in getattr(g, "geoms", []) for y in _lines_of(x)]
+
+
 class RoadMeshZ:
     """z lookup on an already tessellated road surface (the drivable / parking triangles of
     one layer), so overlays sit exactly on the triangles they cover. Points outside every
@@ -775,11 +831,18 @@ def export_ue(model: TwinModel, out_dir: Path | str, name: Optional[str] = None,
     cover_union = unary_union([s.geometry for s in model.surfaces])
     overlays: list[tuple] = []   # (surface, polygon) crossings drawn on the road mesh
     n_cross_overlay = n_cross_base = 0
+    seams = deck_seams(model, datum)
+    seam_cut = {lay: unary_union([ln for ln, _, _ in sm]).buffer(SEAM_GAP_M / 2.0, cap_style="flat")
+                for lay, sm in seams.items()}
     for s in model.surfaces:
         kind = s.kind if s.kind in KIND_MATERIAL else "drivable"
         layer = s.tags.get("layer")
+        geom = s.geometry
+        cut = seam_cut.get(_layer_int(layer))
+        if cut is not None and geom.intersects(cut):
+            geom = geom.difference(cut)      # no triangle spans a seam (deck_seams)
         if s.kind == "crossing":
-            for poly in _polygons(s.geometry):
+            for poly in _polygons(geom):
                 if road_cover is not None and road_cover.contains(poly):
                     overlays.append((s, poly))
                     n_cross_overlay += 1
@@ -788,8 +851,13 @@ def export_ue(model: TwinModel, out_dir: Path | str, name: Optional[str] = None,
                     for tile, piece in _tiles_of(poly, tile_m):
                         _add_surface(mb(layer, kind, tile), model, piece, s.z_offset, kind, subdivide, layer)
             continue
-        for tile, piece in _tiles_of(s.geometry, tile_m):
+        for tile, piece in _tiles_of(geom, tile_m):
             _add_surface(mb(layer, kind, tile), model, piece, s.z_offset, kind, subdivide, layer)
+    n_seam_m = 0.0
+    for lay, sm in seams.items():     # the step at a seam: a wall from the lower road up to the higher
+        on = unary_union([x.geometry for x in model.surfaces if _layer_int(x.tags.get("layer")) == lay])
+        for line, zlo, zhi in sm:
+            n_seam_m += _add_seam_wall(lambda tile, l=lay: mb(l, "riser", tile), line, zlo, zhi, on, tile_m)
     # slots between the road and the raised plates get paved (see road_plate_gaps)
     gaps = road_plate_gaps(road_union, plates_union, cover_union)
     n_gap_m2 = float(gaps.area) if not gaps.is_empty else 0.0
@@ -871,8 +939,8 @@ def export_ue(model: TwinModel, out_dir: Path | str, name: Optional[str] = None,
     else:
         n_boundary = 0
     log.info("crossings: %d on the road mesh, %d as road; paved %.1f m2 of road/plate slots; "
-             "%d plate wall faces; %d boundary wall faces", n_cross_overlay, n_cross_base,
-             n_gap_m2, n_wall_faces, n_boundary)
+             "%d plate wall faces; %d boundary wall faces; %.0f m of seam walls", n_cross_overlay, n_cross_base,
+             n_gap_m2, n_wall_faces, n_boundary, n_seam_m)
     n_clipped = n_skipped = 0
     buildings_out: list[dict] = []
     if buildings:

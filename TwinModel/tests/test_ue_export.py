@@ -527,3 +527,41 @@ def test_sidewalk_top_sits_a_curb_height_above_the_road_edge(tmp_path):
     # crossings stay at road level (vehicles must not beach): their z offset is millimetres
     cross = [s for s in m.surfaces if s.kind == "crossing"]
     assert all(s.z_offset <= 0.01 for s in cross)
+
+
+def test_a_decks_carriageways_at_two_heights_keep_their_own_surface(tmp_path):
+    """Shibuya's Route 3 (2026-12-03): the two carriageways share a median line at up to 3.8 m apart in
+    height; deck triangles spanning the seam took neither height (inner lanes 1-2.6 m off). Cut along the
+    seam, each lane lies on its own road's height, and a wall closes the step."""
+    from tests.test_datum import _deck_pair
+    A, B = _deck_pair()
+    deck = unary_union([box(-100, -7.2, 100, 1.0), box(-100, 0.0, 100, 7.0)])
+    m = TwinModel(name="t", origin_lat=35.66, origin_lon=139.70, bbox_wgs84=(35.65, 139.69, 35.67, 139.71), roads=[A, B],
+                  surfaces=[Surface(id="deck", kind="drivable", geometry=deck, tags={"layer": 3})])
+    man = ue.export_ue(m, tmp_path / "ue", name="t", tile_m=0.0, buildings=False)
+    tris = []
+    for a in man["assets"]:
+        if a["kind"] == "drivable":
+            d = ue.read_glb(tmp_path / "ue" / a["file"])
+            p = ue.gltf_to_model(d["positions"])
+            tris.append(p[d["faces"].astype(int)])
+    tris = np.concatenate(tris)
+    import shapely
+    tree = shapely.STRtree(shapely.polygons(tris[:, :, :2]))
+    xs = np.arange(-90.0, 90.0, 0.7)
+    for y, zf in ((1.75, lambda x: 12.0 + 0.02 * x), (0.3 - 1.75, lambda x: np.full_like(x, 12.0))):
+        pi, ti = tree.query(shapely.points(xs, np.full_like(xs, y)), predicate="intersects")
+        assert len(set(pi.tolist())) == len(xs)                  # covered all along
+        t = tris[ti]
+        a, b, c = t[:, 0], t[:, 1], t[:, 2]
+        px, py = xs[pi], np.full(len(pi), y)
+        den = (b[:, 1] - c[:, 1]) * (a[:, 0] - c[:, 0]) + (c[:, 0] - b[:, 0]) * (a[:, 1] - c[:, 1])
+        l1 = ((b[:, 1] - c[:, 1]) * (px - c[:, 0]) + (c[:, 0] - b[:, 0]) * (py - c[:, 1])) / den
+        l2 = ((c[:, 1] - a[:, 1]) * (px - c[:, 0]) + (a[:, 0] - c[:, 0]) * (py - c[:, 1])) / den
+        z = l1 * a[:, 2] + l2 * b[:, 2] + (1 - l1 - l2) * c[:, 2]
+        err = np.abs(z - zf(xs)[pi])
+        assert err.max() < 0.1, (y, err.max())      # (no seam where they are under 0.1 m apart)
+    walls = [a for a in man["assets"] if a["kind"] == "riser" and a.get("layer") == 3]
+    assert walls
+    p = np.concatenate([ue.gltf_to_model(ue.read_glb(tmp_path / "ue" / a["file"])["positions"]) for a in walls])
+    assert p[:, 2].max() - p[:, 2].min() > 1.5
