@@ -42,6 +42,12 @@ LEFT_HAND = frozenset("""
 # "central" = plaster and stucco instead of brick (old towns of stucco, homes of light plaster)
 SOUTH = frozenset("ES PT IT GR MT CY HR FR MC AD SM VA MX AR CL UY PE CO BR EC BO PY VE MA TN DZ IL LB TR".split())
 CENTRAL = frozenset("CH AT LI FI EE LV LT CZ SK HU SI PL".split())
+# "eu" (brick homes) stays for the rest of Europe and the brick-building English-speaking countries; everywhere else
+# (Africa, the Middle East, South, Southeast and Central Asia, the Pacific) is "global": a concrete frame with rendered,
+# painted walls is the common city building there, not brick (2026-12-02: Kigali came out 95 % post-war Dutch brick)
+BRICK = frozenset("""
+    NL BE LU DE DK NO SE IS GB IE IM JE GG RU UA BY MD RO BG RS BA ME MK AL XK GL FO AU NZ
+""".split())
 
 # (s, w, n, e) boxes each provider covers; outside them it is skipped without a request
 COVERAGE = {
@@ -116,7 +122,7 @@ def plan_for(iso2: Optional[str], bbox_swne=None) -> RegionPlan:
     ortho, dem, blds, region = COUNTRIES.get(cc or "", (("osm_tiles",), GLOBAL_DEM, GLOBAL_BUILDINGS, None))
     if region is None:
         region = "south" if cc in SOUTH else "central" if cc in CENTRAL else "us" if cc in ("US", "CA") else \
-            "jp" if cc == "JP" else "eu"
+            "jp" if cc == "JP" else "eu" if cc is None or cc in BRICK else "global"
     notes = []
     if bbox_swne is not None:
         ortho = tuple(p for p in ortho if covers(p, bbox_swne))

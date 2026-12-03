@@ -333,3 +333,19 @@ def test_central_buildings_keep_the_eu_geometry():
     for table in (be.REGION_ROOF, be.STOREY_M, be.DEFAULT_LEVELS):
         assert table["central"] == table["eu"]
     assert be.guess_roof("", 150.0, 8.0, "central") == be.guess_roof("", 150.0, 8.0, "eu") == "gabled"
+
+
+def test_global_region_renders_homes_instead_of_brick():
+    """Outside Europe, North America, Japan and Oceania city homes are rendered and painted concrete frames: Kigali
+    came out 95 % post-war Dutch brick before the "global" region (2026-12-02)."""
+    from twinmodel import regions
+    from twinmodel.export import facades as F
+    assert regions.plan_for("RW").facade_region == "global"
+    assert regions.plan_for("IN").facade_region == "global"
+    assert regions.plan_for("GB").facade_region == "eu" and regions.plan_for(None).facade_region == "eu"
+    assert regions.plan_for("BR").facade_region == "south"
+    styles = {F.classify(F.BuildingInfo(id=f"b{i}", uses={"residential": 400}, height_m=12.0, area_m2=250.0,
+                                        region="global"))[0] for i in range(40)}
+    assert styles == {"render_warm", "render_modern"}
+    shed = F.classify(F.BuildingInfo(id="s", uses={}, height_m=3.0, area_m2=20.0, region="global"))[0]
+    assert shed == "blank_render"
