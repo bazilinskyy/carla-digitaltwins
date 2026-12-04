@@ -55,6 +55,10 @@ SEAM_RES_M = 0.25      # across it (then bisected)
 SEAM_LANE_CLEAR_M = 1.0   # a seam stays this far from every lane centre line of its layer (a step in a lane: no)
 SEAM_LANE_TYPES = ("driving", "bidirectional", "bus", "taxi", "entry", "exit", "onRamp", "offRamp",
                    "connectingRamp")
+# ranking classes (RoadDatum.nearest): what lies at a point in a candidate road's own cross-section, before the
+# normalised distance decides
+RANK_DRIVING, RANK_LANE, RANK_PAD = 0, 1, 2
+RANK_END_M = 0.01  # a query whose foot lies this close to a candidate road's start or end is past that end
 SEAM_PARALLEL_COS = 0.966  # only between roads running side by side (within 15 deg): where roads meet at an angle
                        # or end to end, their lanes cross the switch, and a step there would stand in the lane
 # regional (twinmodel.profiles, read at call time): P.elevation.datum_max_dist_m,
@@ -102,9 +106,13 @@ class RoadDatum:
         lines, covers, s_arrays, z_arrays, wl, wr = [], [], [], [], [], []
         self.covers = covers
         self._lane_offsets: list[list[float]] = []    # signed (left +) centre offsets of the driving lanes
+        # per road and side (left, right): (outer edges of its lanes going outwards, their RANK_* classes)
+        self._lane_bands: list[tuple[tuple[np.ndarray, np.ndarray], tuple[np.ndarray, np.ndarray]]] = []
+        self._drive_span: list[tuple[float, float]] = []   # signed (left +) offsets bounding its driving lanes
         self._lane_lines: dict[int, Any] = {}
         pts, zs, rid = [], [], []
         road_layers: list[int] = []
+        in_junction: list[bool] = []
         for r in roads:
             c = np.asarray(r.reference_line.coords, dtype=np.float64)
             if len(c) < 2:
@@ -126,20 +134,29 @@ class RoadDatum:
             wl.append(l + self.reach_pad)
             wr.append(rr + self.reach_pad)
             road_layers.append(road_osm_layer(r))
-            offs = []
-            for sign, side in ((1.0, r.lanes_left()), (-1.0, r.lanes_right())):
+            in_junction.append(r.junction_id is not None)
+            offs, bands, span = [], [], [0.0, 0.0]
+            for k, (sign, side) in enumerate(((1.0, r.lanes_left()), (-1.0, r.lanes_right()))):
                 cum = 0.0
+                edges, kinds = [], []
                 for lane in side:
                     if lane.type in SEAM_LANE_TYPES and lane.width > 0.5:
                         offs.append(sign * (cum + lane.width / 2.0))
+                        span[k] = cum + lane.width
                     cum += lane.width
+                    edges.append(cum)
+                    kinds.append(RANK_DRIVING if lane.type in SEAM_LANE_TYPES else RANK_LANE)
+                bands.append((np.asarray(edges, dtype=np.float64), np.asarray(kinds + [RANK_PAD], dtype=np.int64)))
             self._lane_offsets.append(offs)
+            self._lane_bands.append((bands[0], bands[1]))
+            self._drive_span.append((-span[1], span[0]))
             dense = _densify(c[:, :3], segment)
             pts.append(dense[:, :2])
             zs.append(dense[:, 2])
             rid.append(np.full(len(dense), i, dtype=np.int64))
         self.n_roads = len(lines)
         self.layers = np.asarray(road_layers, dtype=np.int64)
+        self.in_junction = np.asarray(in_junction, dtype=bool)
         # a tunnel is under the ground: no query for the surface (layer >= 0, or no layer)
         # may ever land on it, see ``nearest``
         self.has_tunnels = bool(len(self.layers)) and bool((self.layers < 0).any())
@@ -206,9 +223,15 @@ class RoadDatum:
         """(road z at the covering reference-line point, distance to it) for each xy.
 
         Candidates are the roads whose coverage polygon contains the point; they are ranked
-        by lateral distance over the road's reach on that side (own road wins inside its own
-        cross-section) and z is interpolated along the winning road's reference line. Points
-        outside every coverage polygon take the nearest 1 m sample of any road.
+        first by what the point lies on in each road's cross-section (a driving lane, another
+        lane, the reach pad beyond its lanes: RANK_*); among driving lanes the road the point lies
+        deepest inside wins (overlapping carriageways switch half way across the overlap), among
+        the rest the lateral distance over the road's reach on that side (own road wins inside its
+        own cross-section). Where a junction's connecting road is among the candidates, a candidate
+        runs at an angle to the nearest one, or the point lies past a candidate's end, only the
+        lateral distance ranks them, as before. z is interpolated along the winning road's
+        reference line. Points outside every coverage polygon take the nearest 1 m sample of any
+        road.
 
         ``layer``: restrict the candidates to roads on that OSM layer (grade separation — the
         deck of an overpass and the road under it cover the same xy). Points that no road of
@@ -258,10 +281,51 @@ class RoadDatum:
             reach = np.where(left, self.wl[ri], self.wr[ri])
             nd = dist / reach
             z = np.empty(len(pi))
+            kind = np.empty(len(pi), dtype=np.int64)
+            inset = np.empty(len(pi))
+            off = np.where(left, dist, -dist)
             for road in np.unique(ri):
                 sel = ri == road
                 z[sel] = np.interp(s[sel], self.s_arrays[road], self.z_arrays[road])
-            order = np.lexsort((nd, pi))
+                for side, on in ((0, sel & left), (1, sel & ~left)):
+                    if on.any():
+                        edges, kinds = self._lane_bands[road][side]
+                        kind[on] = kinds[np.searchsorted(edges, dist[on], side="left")]
+                lo, hi = self._drive_span[road]
+                inset[sel] = np.minimum(off[sel] - lo, hi - off[sel])
+            # on driving lanes of two roads at once, the road the point lies deeper inside wins (the switch falls
+            # half way across their overlap); elsewhere the normalised distance
+            key = np.where(kind == RANK_DRIVING, -inset, nd)
+            # the new ranking is for roads side by side (overlapping carriageways); elsewhere the normalised distance
+            # alone ranks, as before: (1) where a junction's connecting road is a candidate (they all cross one
+            # another, and by depth the winner changed patchily among them: Helsinki Senate Square +142 lane holes
+            # moved between neighbouring lanes, Salamanca +119); (2) where a candidate runs at an angle to the
+            # nearest one (more than SEAM_PARALLEL_COS: a road linked on at a bend, Salamanca r133 -> r93 overlap 3 m
+            # with 0.3 m between their ends, and by depth the switch put a 5 cm step in a lane); (3) where the point
+            # lies past a candidate's end (its foot at the line's start or end): the offset to an end point is no
+            # lateral position, and of two roads end to end the one the point is past would win
+            ln_t = np.hypot(tx, ty)
+            ux, uy = tx / np.where(ln_t > 0, ln_t, 1.0), ty / np.where(ln_t > 0, ln_t, 1.0)
+            by_nd = np.lexsort((nd, pi))
+            near = by_nd[np.concatenate([[True], pi[by_nd][1:] != pi[by_nd][:-1]])]
+            ref = np.zeros(n, dtype=np.int64)
+            ref[pi[near]] = near                       # each point's candidate with the smallest nd
+            angled = np.abs(ux * ux[ref[pi]] + uy * uy[ref[pi]]) < SEAM_PARALLEL_COS
+            length = shapely.length(lines)
+            at_end = (s <= RANK_END_M) | (s >= length - RANK_END_M)
+            jp = np.zeros(n, dtype=bool)
+            jp[pi[self.in_junction[ri] | angled | at_end]] = True
+            old = jp[pi]
+            key = np.where(old, nd, key)
+            kind = np.where(old, 0, kind)
+            # a road's driving lane beats another road's shoulder or sidewalk over it, and any lane beats the reach
+            # pad beyond the last one; only then the depth inside the driving lanes (key) or the normalised
+            # distance. Two carriageways of Shibuya's Route 3 overlap by 0.8 m, each road's 1 m shoulder over the
+            # other's inner lane, 3.4 m apart in height: by the distance alone (a 2 m reach on the shoulder side,
+            # 10.5 m on the lanes' side) each road won a strip around its own reference line inside the other's
+            # lane, three switches within 1.3 m, and the seams 0.9 m from a lane centre could not be cut
+            # (SEAM_LANE_CLEAR_M): the inner lanes lay 1-2 m off the deck
+            order = np.lexsort((key, kind, pi))
             first = np.concatenate([[True], pi[order][1:] != pi[order][:-1]])
             win = order[first]
             z_out[pi[win]] = z[win]
