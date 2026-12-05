@@ -69,12 +69,22 @@ KIND_MATERIAL: dict[str, tuple[str, str]] = {
     "groundplane": ("ground", "Terrain"),
     # invisible collision wall around the ground slab (the baker hides the actor in game)
     "boundary": ("ground", "Static"),
+    # the water step (twinmodel.water, export/water_mesh.py): the bed under the water, the quay walls down to it and
+    # the water surfaces (rivers/canals/harbours/sea, and still water: lakes/ponds/basins)
+    "waterbed": ("waterbed", "Terrain"),
+    "quay": ("quay", "Wall"),
+    "water": ("water", "Water"),
+    "water_still": ("water_still", "Water"),
 }
 # glTF base colours (preview only; the baker swaps in CARLA materials)
 _BASE_COLORS = dict(MATERIALS)
 _BASE_COLORS["building"] = (0.72, 0.66, 0.58)
 _BASE_COLORS["riser"] = MATERIALS.get("curb", (0.6, 0.6, 0.6))
 _BASE_COLORS["groundplane"] = (0.45, 0.50, 0.40)
+_BASE_COLORS["waterbed"] = (0.36, 0.33, 0.27)
+_BASE_COLORS["quay"] = (0.55, 0.53, 0.50)
+_BASE_COLORS["water"] = (0.16, 0.30, 0.36)
+_BASE_COLORS["water_still"] = (0.18, 0.32, 0.30)
 
 ZEBRA_STRIPE = 0.5   # m, stripe width along the crossing
 ZEBRA_GAP = 0.5      # m
@@ -825,10 +835,23 @@ def drop_stage_backups(out_dir: Path | str) -> list[str]:
     return dropped
 
 
+def _cut(geom: BaseGeometry, hole: BaseGeometry, min_area: float = 1e-4) -> BaseGeometry:
+    """``geom`` less ``hole``, polygons only (a difference can leave slivers, lines and points)."""
+    d = geom.difference(hole)
+    if not d.is_valid:
+        d = shapely.make_valid(d)
+    ps = [p for p in _polygons(d) if not p.is_empty and p.area > min_area]
+    return unary_union(ps) if ps else Polygon()
+
+
 def export_ue(model: TwinModel, out_dir: Path | str, name: Optional[str] = None,
               xodr_path: Optional[Path | str] = None, tile_m: float = 250.0,
-              buildings: bool = True) -> dict:
-    """Write ``<out_dir>/meshes/*.glb`` and ``<out_dir>/manifest.json``; returns the manifest."""
+              buildings: bool = True, water=None) -> dict:
+    """Write ``<out_dir>/meshes/*.glb`` and ``<out_dir>/manifest.json``; returns the manifest.
+
+    ``water``: a ``twinmodel.water.WaterLayer`` (``water_layer_for`` builds one): the ground fill and the slab are
+    cut out of the water, the bed, quay walls and water surfaces go in (``export.water_mesh``), and the manifest gets
+    a ``water`` section. Without it (or with no bodies) the export is what it was before the water step."""
     out_dir = Path(out_dir)
     drop_stage_backups(out_dir)
     mesh_dir = out_dir / "meshes"
@@ -854,6 +877,13 @@ def export_ue(model: TwinModel, out_dir: Path | str, name: Optional[str] = None,
     cover_union = unary_union([s.geometry for s in model.surfaces])
     overlays: list[tuple] = []   # (surface, polygon) crossings drawn on the road mesh
     n_cross_overlay = n_cross_base = 0
+    burn = None
+    water_stats = None
+    if water:
+        from .water_mesh import burn_region
+        burn = burn_region(model, water)
+        if burn.is_empty:
+            burn = None
     seams = deck_seams(model, datum)
     seam_cut = {lay: unary_union([ln for ln, _, _ in sm]).buffer(SEAM_GAP_M / 2.0, cap_style="flat")
                 for lay, sm in seams.items()}
@@ -864,6 +894,10 @@ def export_ue(model: TwinModel, out_dir: Path | str, name: Optional[str] = None,
         cut = seam_cut.get(_layer_int(layer))
         if cut is not None and geom.intersects(cut):
             geom = geom.difference(cut)      # no triangle spans a seam (deck_seams)
+        if burn is not None and s.kind == "ground" and geom.intersects(burn):
+            geom = _cut(geom, burn)          # the ground fill does not cover the water
+            if geom.is_empty:
+                continue
         if s.kind == "crossing":
             for poly in _polygons(geom):
                 if road_cover is not None and road_cover.contains(poly):
@@ -920,7 +954,10 @@ def export_ue(model: TwinModel, out_dir: Path | str, name: Optional[str] = None,
     for s in model.surfaces:
         if s.kind in SKIRT_KINDS:
             key = (int(s.tags.get("layer") or 0), round(float(s.z_offset), 4))
-            plate_groups.setdefault(key, []).append(s.geometry)
+            g = s.geometry
+            if burn is not None and s.kind == "ground" and g.intersects(burn):
+                g = _cut(g, burn)
+            plate_groups.setdefault(key, []).append(g)
     n_wall_faces = 0
     for (layer, z_top), geoms in sorted(plate_groups.items()):
         n_wall_faces += _add_plate_walls(lambda tile, lay=layer: mb(lay, "riser", tile), model,
@@ -945,7 +982,8 @@ def export_ue(model: TwinModel, out_dir: Path | str, name: Optional[str] = None,
     if minx is not None:
         slab = box(minx - GROUND_PLANE_MARGIN, miny - GROUND_PLANE_MARGIN,
                    maxx + GROUND_PLANE_MARGIN, maxy + GROUND_PLANE_MARGIN)
-        for tile, piece in _tiles_of(slab, tile_m):
+        land = _cut(slab, burn) if burn is not None else slab
+        for tile, piece in _tiles_of(land, tile_m):
             b = mb(0, "groundplane", tile)
             for poly in _grid_split(piece, GROUND_PLANE_GRID):
                 verts, faces = triangulate_polygon(poly)
@@ -959,6 +997,15 @@ def export_ue(model: TwinModel, out_dir: Path | str, name: Optional[str] = None,
         xy = np.asarray(rim.coords)[:, :2]
         zg = np.asarray(model.sample_z(xy[:, 0], xy[:, 1]), dtype=np.float64) - GROUND_PLANE_DROP
         n_boundary = _add_wall_ring(mb(0, "boundary", (0, 0)), rim, zg + BOUNDARY_WALL_HEIGHT, zg)
+        if burn is not None:
+            from .water_mesh import add_water
+            water_stats = add_water(
+                lambda kind, tile: mb(0, kind, tile), model, water, burn, slab, tile_m,
+                lambda x, y: np.asarray(model.sample_z(x, y), dtype=np.float64) - GROUND_PLANE_DROP,
+                lambda x, y: np.asarray(model.sample_z(x, y, layer=0), dtype=np.float64) - GROUND_PLANE_DROP,
+                _tiles_of, _add_wall_ring)
+            log.info("water: %d bodies, bed %.0f m2, surfaces %.0f m2, quay walls %.0f m", len(water.bodies),
+                     water_stats["bed_m2"], water_stats["surface_m2"], water_stats["quay_wall_m"])
     else:
         n_boundary = 0
     log.info("crossings: %d on the road mesh, %d as road; paved %.1f m2 of road/plate slots; "
@@ -1050,6 +1097,16 @@ def export_ue(model: TwinModel, out_dir: Path | str, name: Optional[str] = None,
                   "buildings_clipped_by_roads": n_clipped, "buildings_skipped": n_skipped,
                   "layers": sorted({a["layer"] for a in assets})},
     }
+    if water:
+        from ..frame import LocalFrame
+        wdir = out_dir / "water"
+        water.save(wdir, LocalFrame(model.origin_lat, model.origin_lon))
+        manifest["water"] = {
+            "file": "water/water.json", "bodies": [b.as_dict() for b in water.bodies],
+            "credits": water.credits, "notes": water.notes, "stats": water.stats(),
+            "mesh": water_stats or {}, "burn_m2": round(float(burn.area), 1) if burn is not None else 0.0}
+        manifest["stats"]["water_bodies"] = len(water.bodies)
+        manifest["stats"]["water_m2"] = round(float(water_stats["surface_m2"]), 1) if water_stats else 0.0
     (out_dir / "manifest.json").write_text(json.dumps(manifest, indent=1))
     log.info("wrote %d glb assets (%d triangles), %d spawn points -> %s", len(assets),
              manifest["stats"]["triangles"], len(sp), out_dir)

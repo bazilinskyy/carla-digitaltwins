@@ -106,6 +106,14 @@ MATERIAL_PARENTS = {
     ],
 }
 
+# the water step (twinmodel.water; export/water_mesh.py). Single-member pools for the surfaces: one body crossing
+# a tile border must not change colour there. Rivers, canals, harbours and the sea take CARLA's river water, lakes
+# and ponds its lake water; the bed under them CARLA's dirt; quay walls brick (the Dutch kademuur), then concrete.
+MATERIAL_PARENTS["water"] = [_p("Water/MI_Water_River")]
+MATERIAL_PARENTS["water_still"] = [_p("Water/MI_Water_Lake")]
+MATERIAL_PARENTS["waterbed"] = [_p("Ground/MI_Dirt")]
+MATERIAL_PARENTS["quay"] = [_p("Facade/MI_Brick01"), _p("Facade/MI_Brick05_Opt")]
+
 # roofs when the twin has no aerial photo to texture them with (3DBAG roofs, see TEXTURED_PARENT)
 MATERIAL_PARENTS["roof"] = [_p("Facade/MI_Facade05"), _p("Facade/MI_Facade11"), _p("Facade/MI_Facade08")]
 
@@ -222,6 +230,7 @@ KIND_KEY = {
     "curb": "curb", "riser": "riser",
     "marking_white": "marking_white", "marking_yellow": "marking_yellow",
     "building": "building",
+    "water": "water", "water_still": "water_still", "waterbed": "waterbed", "quay": "quay",
 }
 
 # The bake writes metric planar UVs (1 uv unit = 1 m) while the CARLA masters are tuned for

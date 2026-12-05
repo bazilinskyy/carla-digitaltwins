@@ -326,7 +326,11 @@ def twin(args) -> int:
     plan = regions.plan_for(iso2, bbox)
     summary["country"], summary["region_plan"] = iso2, plan.as_dict()
     # 3. export
-    if not step("export", [py, "-m", "twinmodel", "bake-export", out, name], man_path.exists,
+    export_cmd = [py, "-m", "twinmodel", "bake-export", out, name, "--cache", cache,
+                  "--water", getattr(args, "water", "auto")]
+    if getattr(args, "water_tile", None):
+        export_cmd += ["--water-tile", args.water_tile]
+    if not step("export", export_cmd, man_path.exists,
                 lambda: _export_text(man_path)):
         raise TwinError("The meshes for Unreal could not be written.", f"See {log_path}.")
     # 4. buildings
@@ -492,7 +496,10 @@ def _build_text(out: Path) -> str:
 
 def _export_text(man_path: Path) -> str:
     st = (_json(man_path) or {}).get("stats", {})
-    return f"{st.get('assets', '?')} meshes, {st.get('spawn_points', '?')} spawn points"
+    txt = f"{st.get('assets', '?')} meshes, {st.get('spawn_points', '?')} spawn points"
+    if st.get("water_bodies"):
+        txt += f", {st['water_bodies']} water bodies ({st.get('water_m2', 0) / 1e4:.1f} ha of water)"
+    return txt
 
 
 def _buildings_text(man_path: Path) -> str:
@@ -608,6 +615,10 @@ def add_parser(sub):
     t.add_argument("--profile", default="auto", help="region profile (default auto: by country)")
     t.add_argument("--skip", help="comma-separated steps to skip: build,export,buildings,ground,clearance,bake,nav")
     t.add_argument("--force", action="store_true", help="redo steps done before")
+    t.add_argument("--water", choices=("auto", "on", "off"), default="auto",
+                   help="the export's water step (twinmodel.water): auto (default) = on, skipped with a warning when "
+                        "its data cannot be fetched; off = no water (the land fill over rivers, as before 2026-12-05)")
+    t.add_argument("--water-tile", help="a coupled-carla port tile folder (water_5m.npz, water.geojson) for the water")
     t.add_argument("--no-global-buildings", action="store_true",
                    help="where no national building model exists keep the OSM blocks (no Overture/OSM prisms)")
     t.add_argument("--clearance-max-road", type=int, default=0,

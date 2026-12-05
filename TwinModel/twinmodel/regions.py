@@ -194,6 +194,11 @@ SOURCES = {
                  "CC BY 4.0", "https://www.catastro.hacienda.gob.es/webinspire/index.html"),
     "bdtopo": ("IGN France BD TOPO buildings (height, floors, year, use)", "Licence Ouverte 2.0 (Etalab)",
                "https://geoservices.ign.fr/bdtopo"),
+    # water (twinmodel.water, twinmodel.ingest.water_data)
+    "bgt_water": ("BGT waterdeel and quay walls (scheiding: kademuur, walbescherming) via PDOK", "CC BY 4.0",
+                  "https://www.pdok.nl/introductie/-/article/basisregistratie-grootschalige-topografie-bgt-"),
+    "rws_bodemhoogte": ("Rijkswaterstaat bed levels (bodemhoogte 1 m / 20 m, WCS)", "CC0 1.0",
+                        "https://www.rijkswaterstaat.nl/zakelijk/open-data"),
     # far landscape ring (tools/far_ring.py; twinmodel.ingest.farring_data)
     "eox_s2cloudless_2016": ("Sentinel-2 cloudless 2016 by EOX IT Services GmbH (contains modified Copernicus "
                              "Sentinel data 2016)", "CC BY 4.0", "https://s2maps.eu"),
@@ -235,6 +240,11 @@ def used_sources(report: Optional[dict], manifest: Optional[dict]) -> list:
     if gp.get("credit") and any("AHN" in c for c in gp["credit"]):
         used.append("ahn_wcs")
     used += [p for p in (st.get("far_ring") or {}).get("providers") or () if p in SOURCES]   # tools/far_ring.py
+    for c in ((manifest or {}).get("water") or {}).get("credits") or ():    # the water step (twinmodel.water)
+        if "BGT" in c:
+            used.append("bgt_water")
+        if "Rijkswaterstaat" in c:
+            used.append("rws_bodemhoogte")
     out = []
     for u in used:
         if u not in out:

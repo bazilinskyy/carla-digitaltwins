@@ -74,6 +74,10 @@ MESH_ROOT = "/Game/Carla/Static/{semantic}/Twins/{name}"
 MATERIAL_PARENTS = twin_materials.MATERIAL_PARENTS
 SKY_BP = "/Game/Carla/Blueprints/LevelDesign/BP_Carla_Sky.BP_Carla_Sky_C"
 NO_COLLISION_KINDS = {"marking_white", "marking_yellow"}
+# the water step's surfaces (twinmodel.water): no Nanite (water materials are translucent), no shadow, and an
+# overlap-only collision profile: vehicles and walkers fall through to the bed, while world.cast_ray (an overlap
+# trace) still sees the surface, labelled Water, which is how a simulator finds the level's water height
+WATER_KINDS = {"water", "water_still"}
 
 
 def log(msg):
@@ -658,6 +662,8 @@ def static_mesh_subsystem():
 def finish_mesh(mesh, mic, kind, nanite=True):
     """Material slot 0, Nanite (full-res fallback), complex-as-simple collision."""
     info = {}
+    if kind in WATER_KINDS:
+        nanite = False
     # material
     n_mat = len(mesh.get_editor_property("static_materials"))
     for slot in range(max(n_mat, 1)):
@@ -952,6 +958,12 @@ def place(world, manifest, mesh_paths, name):
         smc.set_editor_property("mobility", unreal.ComponentMobility.STATIC)
         if not smc.set_static_mesh(mesh):
             smc.set_editor_property("static_mesh", mesh)
+        if a["kind"] in WATER_KINDS:
+            try:
+                smc.set_collision_profile_name("OverlapAll")
+                smc.set_editor_property("cast_shadow", False)
+            except Exception as exc:
+                warn("water collision %s: %s" % (a["asset"], exc))
         if a["kind"] == "boundary":
             # collision-only wall around the terrain apron: invisible to every camera
             # (hidden actors are not rendered, so segmentation never sees it), still solid

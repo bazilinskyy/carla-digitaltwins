@@ -127,6 +127,9 @@ class Project:
         if stage == 'export':
             inputs['model'] = checksum(self.path('build/model'))
             inputs['exporter'] = checksum(ROOT/'twinmodel/export/ue.py')
+            if spec['build'].get('water'):
+                inputs['water'] = {m: checksum(ROOT/'twinmodel'/m) for m in
+                                   ('water.py', 'export/water_mesh.py', 'ingest/water_data.py')}
         return digest(inputs)
 
     def status(self):
@@ -171,8 +174,13 @@ class Project:
                                 self.build_model(work)
                             else:
                                 from .cli import main
+                                # the water step downloads its own data (OSM/BGT water, RWS beds), which the
+                                # project does not pin: on only with build setting "water": true, its downloads
+                                # cached in sources/water-cache (builds are offline otherwise)
+                                water = (['--water', 'auto', '--cache', str(self.path('sources/water-cache'))]
+                                         if self.spec['build'].get('water') else ['--water', 'off'])
                                 code = main(['bake-export', str(self.path('build/model')), self.spec['name'],
-                                             '--out', str(work)])
+                                             '--out', str(work)] + water)
                                 if code:
                                     raise ValueError(f'Export failed ({code})')
                         if before != self.fingerprint(stage):
