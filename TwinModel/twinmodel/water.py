@@ -56,6 +56,7 @@ FREEBOARD_M = {"river": 0.8, "canal": 1.0, "stream": 0.4, "ditch": 0.3, "harbour
 BANK_RUN = 2.5           # under the water a natural bank falls 1 m over this many metres (a 1:2.5 slope) to the bed
 BANK_TOP_RUN = 1.5       # above the water it falls 1:1.5 from the land to the waterline (the export's land slab can
                          # stand well over the level at the outline: a flat top slope left a dry strip in the water)
+BANK_TOP_MAX_M = 1.0     # and reaches the waterline within this distance of the outline (higher banks are steeper)
 MIN_DEPTH_M = 0.2        # the bed is at least this far under the surface (a survey value is kept as it is)
 RIM_OFFSET_M = 2.0       # the banks are read this far outside the body
 RIM_PCT = 10.0           # the banks' low percentile: the water stands under the lowest bank, not the average
@@ -695,7 +696,7 @@ def bed_grid(bodies: list[WaterBody], land_z: Callable, quays: BaseGeometry = No
     a = 2.0 / (1.0 + K)
     d = dist[wj, wi]
     top = np.maximum(edge - lv, 0.0)                              # the bank above the water
-    d_top = np.minimum(BANK_TOP_RUN * top, 0.4 * hw[wj, wi])
+    d_top = np.minimum(np.minimum(BANK_TOP_RUN * top, BANK_TOP_MAX_M), 0.4 * hw[wj, wi])
     wet = edge - top                                              # the bank at the waterline
     # (a narrow water's banks are steeper: the profile reaches the bottom by the middle)
     run = np.maximum(np.minimum(a * BANK_RUN * (wet - bottom), 0.9 * hw[wj, wi] - d_top), res)

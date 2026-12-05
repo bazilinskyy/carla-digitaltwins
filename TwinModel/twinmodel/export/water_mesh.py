@@ -4,8 +4,9 @@
   (roads, pavements, verges and buildings that the data put on the water's edge stay where they are; bridge decks
   and tunnels do not count, so the water runs under a bridge and over a tunnel);
 * the ground (the export's ``ground`` fill plates and its ``groundplane`` slab) is cut out of it; the bed under it
-  is the ``waterbed`` assets (the slab's material, Terrain semantic), 4 m triangles within ``BED_BAND_M`` of the
-  banks and 16 m further out;
+  is the ``waterbed`` assets (the slab's material, Terrain semantic), 1 m triangles within ``BED_BANK_BAND_M`` of
+  the banks (a bank falls up to 2 m over a few metres: coarser cells spread it into a dry shelf in the water), 4 m
+  within ``BED_BAND_M`` and 16 m further out;
 * walls close the step from the land slab down to the bed along the region's edge: ``quay`` assets (the risers'
   concrete, Wall semantic) where the edge is a quay wall (``water.quay_edges``), else bed material (an earth bank
   steeper than the bed grid); along the slab's outer rim the wall stops at the water surface;
@@ -31,6 +32,8 @@ log = logging.getLogger("twinmodel.export.water")
 
 HARD_KINDS = ("drivable", "parking", "crossing", "sidewalk", "island", "median")   # a quay where they meet water
 COVER_KINDS = HARD_KINDS + ("verge",)        # at grade on the water's edge: stays land (the ground fill does not)
+BED_BANK_BAND_M = 4.0    # 1 m bed triangles this close to the banks (the bank profile)
+BED_GRID_BANK = 1.0
 BED_BAND_M = 30.0        # finer bed triangles this close to the banks
 BED_GRID_NEAR = 4.0
 BED_GRID_FAR = 16.0
@@ -160,12 +163,14 @@ def add_water(mb_of: Callable, model: TwinModel, layer: W.WaterLayer, burn: Base
         return st
     quay_zone = layer.quays.buffer(0.3) if layer.quays is not None and not layer.quays.is_empty else None
     bedz = _bed_z(layer, land_z, slab_z, region, layer.union.boundary.buffer(0.3), quay_zone)
-    edge_zone = unary_union([ln.buffer(BED_BAND_M) for ln in [region.boundary]])
+    bank_zone = region.boundary.buffer(BED_BANK_BAND_M)
+    edge_zone = region.boundary.buffer(BED_BAND_M)
     for tile, piece in tiles_of(region, tile_m):
-        near = piece.intersection(edge_zone)
+        bank = piece.intersection(bank_zone)
+        near = piece.intersection(edge_zone).difference(bank_zone)
         far = piece.difference(edge_zone)
         b = mb_of("waterbed", tile)
-        for part, cell in ((near, BED_GRID_NEAR), (far, BED_GRID_FAR)):
+        for part, cell in ((bank, BED_GRID_BANK), (near, BED_GRID_NEAR), (far, BED_GRID_FAR)):
             for poly in _polygons(part):
                 if poly.area < MIN_PIECE_M2:
                     continue

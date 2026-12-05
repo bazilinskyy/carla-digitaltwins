@@ -267,6 +267,23 @@ def test_terrain_under_the_water_is_lowered(exports):
     assert man["water"]["burn_m2"] > 0.9 * (RIVER.area + POND.area - 20 * 6)
 
 
+def test_a_high_bank_reaches_the_water_within_a_metre(tmp_path, monkeypatch):
+    # a bank 1.45 m over the water (EhvCentre's Dommel: land 1.5 m over the level): the bank falls to the waterline
+    # within BANK_TOP_MAX_M of the outline and the bed mesh follows it (1 m cells near the banks); before, a 1:1.5 or
+    # 1:2.5 top slope and 4 m cells left a dry shelf of 2-4 m inside the mapped water
+    monkeypatch.setitem(W.FREEBOARD_M, "river", 1.8)
+    m = _model()
+    lay = _layer(m)
+    river = next(b for b in lay.bodies if b.kind == "river")
+    assert LAND - ue.GROUND_PLANE_DROP - river.level > 1.4
+    man = ue.export_ue(m, tmp_path, buildings=False, water=lay)
+    bed = _assets(tmp_path, man, "waterbed")
+    for x in (-120.3, -80.3, -30.6, 100.2, 130.7):
+        zb = _under(bed, x, -8.8)                            # 1.2 m in from the natural south bank
+        assert zb and max(zb) < river.level, (x, zb)
+        assert max(_under(bed, x, -9.95)) > river.level      # the bank top itself stands over the water
+
+
 def test_water_surface_at_the_level(exports):
     _, lay, _, (wat, man) = exports
     river = next(b for b in lay.bodies if b.kind == "river")
