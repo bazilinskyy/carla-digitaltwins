@@ -247,6 +247,9 @@ def _tile(x: float, y: float, tile_m: float) -> tuple[int, int]:
     return int(np.floor(x / tile_m)), int(np.floor(y / tile_m))
 
 
+MAX_EXTENT_KM2 = 150.0      # the largest twin box the water step takes on (a 12 km square)
+
+
 def water_layer_for(model: TwinModel, cache_dir, port_tile_dir=None, bgt: Optional[bool] = None,
                     survey: Optional[bool] = None, margin: float = 60.0) -> W.WaterLayer:
     """The twin's water from the open data (``ingest.water_data.gather``) with the export's land: levels clamped
@@ -256,13 +259,18 @@ def water_layer_for(model: TwinModel, cache_dir, port_tile_dir=None, bgt: Option
     from ..ingest.water_data import gather
     from .ue import GROUND_PLANE_DROP
     frame = LocalFrame(model.origin_lat, model.origin_lon)
-    data = gather(model, frame, cache_dir, port_tile_dir=port_tile_dir, bgt=bgt, survey=survey)
     s, w, n, e = model.bbox_wgs84
     xs, ys = frame.to_local(np.array([w, e, w, e]), np.array([s, s, n, n]))
     if model.surfaces:
         b = unary_union([x.geometry for x in model.surfaces]).bounds
         xs, ys = np.r_[xs, b[0], b[2]], np.r_[ys, b[1], b[3]]
     extent = box(min(xs) - margin, min(ys) - margin, max(xs) + margin, max(ys) + margin)
+    if extent.area > MAX_EXTENT_KM2 * 1e6:
+        # a city-region box (or a placeholder bbox) would fetch a whole region's water and rasterize its bed on a
+        # metre grid: the export goes on without water (bake-export --water auto logs it, --water on fails)
+        raise ValueError(f"the twin's box ({extent.area / 1e6:.0f} km2) is larger than the water step's "
+                         f"{MAX_EXTENT_KM2:.0f} km2")
+    data = gather(model, frame, cache_dir, port_tile_dir=port_tile_dir, bgt=bgt, survey=survey)
 
     def land_z(x, y):
         return np.asarray(model.sample_z(x, y, layer=0), dtype=float) - GROUND_PLANE_DROP

@@ -211,11 +211,12 @@ def test_bed_profile_quay_straight_natural_bank_sloped():
     assert lay.bed.sample(-80, 0)[0] == pytest.approx(bottom, abs=0.15)
     # the north bank west of x=-10 is a quay (the street on it): already deep 1 m from the wall
     assert lay.bed.sample(-80, 9.0)[0] < river.level - 0.5 * depth
-    # the south bank is natural (ground fill only): 1 m from it the bed is still near the land
+    # the south bank is natural (ground fill only): from the land down to the water at 1:1.5, then 1:2.5 under it
     land = LAND - ue.GROUND_PLANE_DROP
-    z1, z2 = lay.bed.sample(-80, -9.5)[0], lay.bed.sample(-80, -8.5)[0]
-    assert land - 1.0 / W.BANK_RUN - 0.05 <= z1 <= land + 1e-6         # 1 m in: a 1:2.5 bank, above the water
-    assert z1 > river.level and z1 > z2 > bottom
+    z1, z2, z3 = (lay.bed.sample(-80, y)[0] for y in (-9.5, -8.5, -6.5))
+    assert land - 1.0 / W.BANK_TOP_RUN - 0.1 <= z1 <= land + 1e-6       # 0.5-1 m in: the bank over the water
+    assert river.level > z2 > river.level - 2.0 / W.BANK_RUN            # just under the waterline: shallow
+    assert z1 > z2 > z3 > bottom
     # measured beds override the estimate (clamped under the surface)
     meas = W.Measured(-160.0, -20.0, 5.0, np.full((9, 65), 4.0), np.full((9, 65), W.SRC_MEASURED, np.uint8))
     lay2 = W.build_layer(_cands(), m.elevation, lambda x, y: np.full(np.shape(x), land), box(-210, -210, 210, 210),
@@ -372,3 +373,15 @@ def test_userdata_round_trip_keeps_roads(tmp_path):
     assert text.count('code="twinWater"') == 1
     W.write_userdata(p, None)
     assert p.read_text() == XODR
+
+
+def test_a_region_sized_box_skips_the_water_step(monkeypatch):
+    # a placeholder or city-region bbox (2 x 2 degrees) must not fetch and rasterize a whole region's water: the
+    # export goes on without it (bake-export --water auto); found when the project tests' 2-degree twin took 45 min
+    def no_fetch(*a, **k):
+        raise AssertionError("gather must not run for a region-sized box")
+    monkeypatch.setattr(WD, "gather", no_fetch)
+    m = TwinModel(name="region", origin_lat=41, origin_lon=2, bbox_wgs84=(40, 1, 42, 3))
+    with pytest.raises(ValueError, match="larger than the water step"):
+        WM.water_layer_for(m, "/nonexistent-cache")
+

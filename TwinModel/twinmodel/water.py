@@ -16,8 +16,8 @@ under the water from here instead:
   along its axis when its banks fall consistently the way it flows (``river_slope``), else flat;
 * **bed**: measured where a national survey has it (Rijkswaterstaat bodemhoogte in the Netherlands, a port tile's
   beds), else estimated (``estimated_depth``: a depth by kind and local width, documented as such in the manifest)
-  with a bank-to-centre profile: from the land at a natural bank down to the depth over a 1:``BANK_RUN`` slope
-  (parabolic), and straight down at quay walls (BGT ``kademuur`` / ``walbescherming``, OSM ``man_made=quay``, and any
+  with a bank-to-centre profile: from the land at a natural bank down to the water at 1:``BANK_TOP_RUN``, under
+  it to the depth over a 1:``BANK_RUN`` slope (parabolic), and straight down at quay walls (BGT ``kademuur`` / ``walbescherming``, OSM ``man_made=quay``, and any
   edge an at-grade pavement, road or building stands on);
 * **userdata**: the bodies as an OpenDRIVE ``<userData code="twinWater">`` element ("<body> <level> x,y x,y ..." per
   ring in CARLA metres: x east, y south), so a simulator can read the level's water without the export (coupled-carla
@@ -53,7 +53,9 @@ KINDS = MOVING + STILL
 # values: city canals 1.0-1.5 m under the quay, managed rivers ~0.8 m under their banks, ponds ~0.4 m)
 FREEBOARD_M = {"river": 0.8, "canal": 1.0, "stream": 0.4, "ditch": 0.3, "harbour": 1.5, "sea": 0.0,
                "lake": 0.5, "pond": 0.4, "basin": 0.5, "reservoir": 1.0, "water": 0.5}
-BANK_RUN = 2.5           # a natural bank falls 1 m over this many metres (a 1:2.5 slope) to the bed
+BANK_RUN = 2.5           # under the water a natural bank falls 1 m over this many metres (a 1:2.5 slope) to the bed
+BANK_TOP_RUN = 1.5       # above the water it falls 1:1.5 from the land to the waterline (the export's land slab can
+                         # stand well over the level at the outline: a flat top slope left a dry strip in the water)
 MIN_DEPTH_M = 0.2        # the bed is at least this far under the surface (a survey value is kept as it is)
 RIM_OFFSET_M = 2.0       # the banks are read this far outside the body
 RIM_PCT = 10.0           # the banks' low percentile: the water stands under the lowest bank, not the average
@@ -687,15 +689,19 @@ def bed_grid(bodies: list[WaterBody], land_z: Callable, quays: BaseGeometry = No
         widths = 2.0 * np.maximum(hw[wj[m], wi[m]], res)
         bottom[m] = lv[m] - np.array([estimated_depth(b.kind, wv) for wv in np.round(widths, 0)])
     edge = np.maximum(edge, bottom + 0.05)                        # land under its own bed (a bad level): no bank
-    # a natural bank falls 1:BANK_RUN from the land and rounds into the bottom over its last 30 % (f linear up to
-    # s = K, then a parabola meeting the bottom level with zero slope)
+    # a natural bank falls 1:BANK_TOP_RUN from the land to the waterline, then 1:BANK_RUN and rounds into the
+    # bottom over its last 30 % (f linear up to s = K, then a parabola meeting the bottom level with zero slope)
     K = 0.7
     a = 2.0 / (1.0 + K)
+    d = dist[wj, wi]
+    top = np.maximum(edge - lv, 0.0)                              # the bank above the water
+    d_top = np.minimum(BANK_TOP_RUN * top, 0.4 * hw[wj, wi])
+    wet = edge - top                                              # the bank at the waterline
     # (a narrow water's banks are steeper: the profile reaches the bottom by the middle)
-    run = np.maximum(np.minimum(a * BANK_RUN * (edge - bottom), 0.9 * hw[wj, wi]), res)
-    s = np.clip(dist[wj, wi] / run, 0.0, 1.0)
+    run = np.maximum(np.minimum(a * BANK_RUN * (wet - bottom), 0.9 * hw[wj, wi] - d_top), res)
+    s = np.clip((d - d_top) / run, 0.0, 1.0)
     f = np.where(s < K, a * s, 1.0 - a / (2.0 * (1.0 - K)) * (1.0 - s) ** 2)
-    zz = edge - (edge - bottom) * np.minimum(f, 1.0)
+    zz = np.where(d < d_top, edge - top * d / np.maximum(d_top, 1e-9), wet - (wet - bottom) * np.minimum(f, 1.0))
     z[wj, wi] = zz
     src[wj, wi] = SRC_ESTIMATE
     # the natural bank cells keep the land's height (source 0, no body): the bed sampled on the water's edge then
@@ -813,8 +819,8 @@ def build_layer(cands: list[Candidate], elevation, land_z: Callable, extent: Bas
                          f"by kind (twinmodel.water.FREEBOARD_M)")
     if lay.bed is not None and (lay.bed.source == SRC_ESTIMATE).any():
         lay.notes.append("beds without a survey are estimated: a depth by kind and width "
-                         "(twinmodel.water.estimated_depth) with natural banks at 1:%.1f and quay walls straight down"
-                         % BANK_RUN)
+                         "(twinmodel.water.estimated_depth) with natural banks at 1:%.1f to the water and 1:%.1f under it, quay walls straight down"
+                         % (BANK_TOP_RUN, BANK_RUN))
     return lay
 
 

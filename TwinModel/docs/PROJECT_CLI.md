@@ -25,7 +25,10 @@ Bounds order is **south, west, north, east**. Creation does not fetch. First bui
 acquires and pins OSM, DEM and imagery. Creation flags `--no-dem`, `--no-imagery`
 and `--no-refine` disable unwanted inputs/stages. `--profile auto` is resolved and
 pinned during acquisition. Unavailable requested sources fail explicitly.
-Subsequent builds use pinned inputs offline.
+Subsequent builds use pinned inputs offline. The export's water step (rivers, canals and ponds burnt
+into the terrain, see the README's Water section) fetches data the project does not pin, so a project
+export runs it only with `"water": true` in `project.json`'s `build` settings (downloads cached in
+`sources/water-cache`); otherwise it exports with `--water off`.
 
 The project web app combines Layout, Trees & plants, Furniture, and project
 build/apply controls. Layout Save persists corrections; valid placement edits save
