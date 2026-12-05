@@ -565,3 +565,24 @@ def test_a_decks_carriageways_at_two_heights_keep_their_own_surface(tmp_path):
     assert walls
     p = np.concatenate([ue.gltf_to_model(ue.read_glb(tmp_path / "ue" / a["file"])["positions"]) for a in walls])
     assert p[:, 2].max() - p[:, 2].min() > 1.5
+
+
+def test_a_new_export_drops_the_previous_exports_stage_backups(tmp_path):
+    # twin --force into a used folder: the later stages restore their backup first, so a backup of the previous
+    # export would put its meshes back over the new ones (Salamanca, 2026-12-05)
+    m = build_surfaces(synthetic.straight_road(length=120.0))
+    out = tmp_path / "ue"
+    man = ue.export_ue(m, out, name="t", tile_m=0.0, buildings=False)
+    rel = next(a["file"] for a in man["assets"] if a["kind"] == "drivable")
+    for d in ue.STAGE_BACKUPS:
+        (out / d / "meshes").mkdir(parents=True)
+        (out / d / rel).write_bytes(b"previous export")
+        (out / d / "manifest.json").write_text("{}")
+    (out / "far_ring").mkdir()
+    (out / "far_ring" / "far_ring.json").write_text("{}")
+    man2 = ue.export_ue(m, out, name="t", tile_m=0.0, buildings=False)
+    assert not any((out / d).exists() for d in ue.STAGE_BACKUPS)
+    assert (out / "far_ring" / "far_ring.json").exists()          # not a stage backup: kept
+    assert (out / rel).read_bytes() != b"previous export"
+    assert man2["stats"]["assets"] == man["stats"]["assets"]
+    assert ue.drop_stage_backups(out) == []                         # nothing left to drop

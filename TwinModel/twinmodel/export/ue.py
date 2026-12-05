@@ -803,11 +803,34 @@ def _profile_building_rules() -> tuple[float, int]:
     return float(b.level_height_m), int(b.default_levels)
 
 
+# the folders the later stages keep the export's own files in (tools/landmarks.py, osm_detail.py, surface_gaps.py,
+# road_paving.py, cycle_paths.py), so that re-running a stage, e.g. after it was interrupted, starts from the export
+# again: each restores its backup first. They belong to the export they were taken of, so a new export drops them;
+# kept, the next stage put the previous export's meshes back over the new ones (``twin --force`` into a used folder:
+# Salamanca +119 lane holes from the code before, 2026-12-05)
+STAGE_BACKUPS = ("landmarks_backup", "steps_backup", "gaps_backup", "paving_backup", "cycle_backup")
+
+
+def drop_stage_backups(out_dir: Path | str) -> list[str]:
+    """Delete the later stages' backups (``STAGE_BACKUPS``) in an export folder; returns the ones dropped."""
+    import shutil
+    out_dir = Path(out_dir)
+    dropped = []
+    for d in STAGE_BACKUPS:
+        if (out_dir / d).is_dir():
+            shutil.rmtree(out_dir / d)
+            dropped.append(d)
+    if dropped:
+        log.info("ue: dropped the previous export's stage backups (%s)", ", ".join(dropped))
+    return dropped
+
+
 def export_ue(model: TwinModel, out_dir: Path | str, name: Optional[str] = None,
               xodr_path: Optional[Path | str] = None, tile_m: float = 250.0,
               buildings: bool = True) -> dict:
     """Write ``<out_dir>/meshes/*.glb`` and ``<out_dir>/manifest.json``; returns the manifest."""
     out_dir = Path(out_dir)
+    drop_stage_backups(out_dir)
     mesh_dir = out_dir / "meshes"
     mesh_dir.mkdir(parents=True, exist_ok=True)
     name = name or model.name
