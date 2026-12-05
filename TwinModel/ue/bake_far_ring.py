@@ -148,7 +148,11 @@ def finish_ring_mesh(mesh, mic):
 # bluer than the sky: the "sea" under twin_drones' horizon (stills with r.Fog 0 on win5090, 2026-11-29: the strip
 # went and the sky met the land). Past this margin beyond the ring's ground nothing but the sky is left.
 FOG_CUTOFF_MARGIN_M = 10000.0
-SKY_HEIGHT_FOG_CONTRIBUTION = 0.0
+SKY_HEIGHT_FOG_CONTRIBUTION = 1.0
+# The strip under the horizon had the hue of Unreal's default fog colour (0.447, 0.638, 1.0) at about 0.115 of it on
+# screen, against the sky just above at sRGB ~111/111/99: the fog's own light set to match that horizon (linear
+# ~0.16/0.16/0.125 on screen / 0.115). Tuned from 400 m over EhvCentre in the clips' daylight (2026-11-29).
+FOG_INSCATTERING = (1.4, 1.4, 1.15)
 
 
 def apply_haze(haze, horizon_m=None):
@@ -163,9 +167,9 @@ def apply_haze(haze, horizon_m=None):
              or a.get_actor_label() == "CarlaSky"]
     for sky in skies:
         for comp in sky.get_components_by_class(unreal.SkyAtmosphereComponent):
-            # the sky shader adds the height fog onto the sky itself (HeightFogContribution) and ignores the fog's
-            # cutoff: below the horizontal that fog is opaque (the strip under the horizon; stills 2026-11-29: the
-            # cutoff alone left it). 0: the sky stays the sky; the land keeps its fog and aerial perspective.
+            # the sky shader adds the height fog onto the sky (HeightFogContribution) and ignores the fog's cutoff;
+            # below the horizontal that fog is opaque, and without it the sky there is black (stills 2026-11-29 with
+            # 0): keep it (1) and give the fog the horizon's colour instead (FOG_INSCATTERING below)
             v = haze.get("sky_height_fog_contribution", SKY_HEIGHT_FOG_CONTRIBUTION)
             if v is not None:
                 done["sky_height_fog_contribution"] = (bl.set_prop(comp, "height_fog_contribution", float(v)) or
@@ -186,6 +190,11 @@ def apply_haze(haze, horizon_m=None):
             if cut:     # cm: the sky (at infinity) gets no fog, the ring's ground (to horizon_m) still does
                 done["fog_cutoff_m"] = (bl.set_prop(comp, "fog_cutoff_distance", float(cut) * 100.0) or
                                         bl.set_prop(comp, "FogCutoffDistance", float(cut) * 100.0)) and float(cut)
+            v = haze.get("fog_inscattering", FOG_INSCATTERING)
+            if v is not None:   # the fog's own light (Town10's copy kept Unreal's default blue 0.447/0.638/1.0)
+                col = unreal.LinearColor(float(v[0]), float(v[1]), float(v[2]), 1.0)
+                done["fog_inscattering"] = (bl.set_prop(comp, "fog_inscattering_luminance", col) or
+                                            bl.set_prop(comp, "fog_inscattering_color", col)) and list(v)
             if haze.get("second_fog_density") is not None:
                 try:
                     d = unreal.ExponentialHeightFogData()
