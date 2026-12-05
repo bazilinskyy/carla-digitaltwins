@@ -156,7 +156,14 @@ def _grid_split(geom: BaseGeometry, cell: float) -> list[Polygon]:
     """Cut a polygon by a square grid so a flat triangulation can follow the terrain."""
     out: list[Polygon] = []
     for poly in _polygons(geom):
-        poly = poly.segmentize(cell)
+        if poly.is_empty:            # an empty member of a collection (a cut can leave one): NaN bounds
+            continue
+        seg = poly.segmentize(cell)
+        if not np.isfinite(seg.bounds).all():    # GEOS gives NaN for some degenerate rings: repair, else as is
+            seg = poly.buffer(0).segmentize(cell)
+            if not np.isfinite(seg.bounds).all():
+                seg = poly
+        poly = seg
         minx, miny, maxx, maxy = poly.bounds
         x0 = np.floor(minx / cell) * cell
         y0 = np.floor(miny / cell) * cell

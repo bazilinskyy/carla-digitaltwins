@@ -146,12 +146,20 @@ def steps_assets(man: dict) -> list:
     return [a for a in man.get("assets", []) if a.get("kind") == "landmark" and a["asset"].endswith("_steps")]
 
 
-def steps_mask(ue: Path, man: dict, grid) -> np.ndarray:
+WATER_KINDS = ("water", "water_still", "waterbed")   # the export's water step (twinmodel.water)
+
+
+def water_mask(ue: Path, man: dict, grid) -> np.ndarray:
+    """Grid cells of the water step's bed and surfaces: water between two roads is a canal, never a gap."""
+    return steps_mask(ue, man, grid, [a for a in man.get("assets", []) if a.get("kind") in WATER_KINDS], pad=0.0)
+
+
+def steps_mask(ue: Path, man: dict, grid, assets=None, pad: float = STEPS_PAD) -> np.ndarray:
     """Grid cells under steps (and ``STEPS_PAD`` around them): no patch goes there."""
     im = Image.new("1", (grid.w, grid.h), 0)
     d = ImageDraw.Draw(im)
     any_ = False
-    for a in steps_assets(man):
+    for a in (steps_assets(man) if assets is None else assets):
         g = read_glb(ue / a["file"])
         f = g["faces"].astype(np.int64)
         if not len(f):
@@ -161,8 +169,8 @@ def steps_mask(ue: Path, man: dict, grid) -> np.ndarray:
             d.polygon([(t[0, 0], t[0, 1]), (t[1, 0], t[1, 1]), (t[2, 0], t[2, 1])], fill=1, outline=1)
         any_ = True
     m = np.array(im, bool)
-    if any_:
-        m = ndimage.binary_dilation(m, iterations=max(1, int(round(STEPS_PAD / RES))))
+    if any_ and pad > 0:
+        m = ndimage.binary_dilation(m, iterations=max(1, int(round(pad / RES))))
     return m
 
 
@@ -179,7 +187,7 @@ def find(ue: Path, man: dict, fills=False, within=None, grid=None):
     road = rid > 0
     n = int(round(REACH / RES))
     both = (_near(road, n, 0, 1) & _near(road, n, 0, -1)) | (_near(road, n, 1, 0) & _near(road, n, -1, 0))
-    gap = ~cover & both & ~steps_mask(ue, man, grid)
+    gap = ~cover & both & ~steps_mask(ue, man, grid) & ~water_mask(ue, man, grid)
     if within is not None:        # later passes: only what is left of the first pass's gaps (patches must not grow)
         gap &= within
     lab, nlab = ndimage.label(gap)

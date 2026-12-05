@@ -59,6 +59,31 @@ python -m twinmodel bake-export build/mycity MyCity
 
 Writes `build/mycity/ue/manifest.json` and one `.glb` per (layer, kind, tile) under `build/mycity/ue/meshes/`, plus the spawn points.
 
+#### Water
+
+Terrain models leave water empty (AHN has no data on it at all) and the elevation ingest fills those cells from their
+neighbours (`ingest/elevation.py`, `_fill_nan`), which the road profiles keep (a bridge deck is profiled from its
+banks). The export's water step (`twinmodel/water.py`, downloads in `twinmodel/ingest/water_data.py`, meshes in
+`twinmodel/export/water_mesh.py`; on by default, `bake-export --water off` for the export as before) replaces that
+fill under the water:
+
+| | Where from |
+|---|---|
+| Water bodies | OSM everywhere: `natural=water`, `waterway=riverbank\|dock`, `water=*`, `landuse=reservoir\|basin` (with multipolygons), the sea from `natural=coastline`, waterway lines with a width (rivers 12 m, canals 8 m, streams 2 m when untagged). The Netherlands: the BGT's current `waterdeel` at ground level (PDOK, CC BY 4.0; dry ditches left out). A coupled-carla port tile (`--water-tile DIR`: `water.geojson`, `water_5m.npz`). Better sources win where they overlap (port tile, BGT, OSM areas, coastline, OSM lines); touching pieces merge into one body. Culverts and covered water (OSM `tunnel=*`, `covered=yes`, `layer<0`) stay dry, also where an area runs over them. |
+| Level | The sea and a port tile's navigable water: 0 m (NAP / mean sea level). A terrain model that measured the water surface (Copernicus, GSI, ICGC, ...): its 20th percentile inside the body. Else (AHN): the 10th percentile of the banks 2 m outside the body less a freeboard by kind (river 0.8 m, canal 1.0, stream 0.4, ditch 0.3, harbour 1.5, lake 0.5, pond 0.4; `FREEBOARD_M`, an estimate). A river over 300 m long is sloped along its axis when its banks fall consistently the way it flows (at most 3 m/km), else flat. No estimated surface stands above its own banks. |
+| Bed | Measured where surveyed: Rijkswaterstaat's bodemhoogte (1 m NAP grids, then 20 m; CC0) in the Netherlands, a port tile's beds. Else estimated: a depth by kind and local width (`estimated_depth`: a river 0.5 m + 6 % of its width, 1-10 m; a city canal 1.5-6 m; ponds 0.6-3 m; ...), reached from a natural bank over a 1:2.5 slope rounded into the bottom, and straight down at a quay wall: the BGT's `kademuur`/`walbescherming`/`damwand`, OSM `man_made=quay`, an edge where an at-grade road, pavement or building meets the water, and an edge whose land stands 2 m or more over the water (a walled channel). Over a tunnel the bed stays 0.5 m above its ceiling. |
+
+In the export the ground fill and the ground slab are cut out of the water (less what stands at grade on it: roads,
+pavements, verges and buildings stay; bridge decks and tunnels do not count), the bed goes in as `waterbed` assets
+(CARLA's dirt, Terrain), walls from the land down to the bed as `quay` assets (brick, Wall), and the surfaces at each
+body's level as `water` (rivers, canals, harbours, the sea: `MI_Water_River`) and `water_still` (lakes, ponds,
+basins: `MI_Water_Lake`), Water semantic. The baker gives the water surfaces no Nanite, no shadow and the
+`OverlapAll` collision profile: vehicles and walkers fall through to the bed, `world.cast_ray` still reports the
+surface as Water. The manifest gets a `water` section (bodies, levels and where they came from, bed sources, wall
+lengths), `ue/water/` the bodies as GeoJSON (`water.json`) and the bed grid (`bed.npz`), and the OpenDRIVE a
+`<userData code="twinWater">` element: one line per ring, "<body> <level> x,y x,y ..." in CARLA metres (coupled-carla's
+`coupledcarla.water` format), roads and junctions untouched. `tools/surface_gaps.py` never fills water as a gap.
+
 #### The Netherlands: national open data
 
 `--profile nl_urban` (also chosen by `auto` when the country lookup returns NL) uses the Dutch national datasets

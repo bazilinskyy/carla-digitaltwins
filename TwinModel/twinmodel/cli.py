@@ -1254,11 +1254,29 @@ def bake_export(args: argparse.Namespace) -> int:
         profiles.activate(prof)
     xodr = build_dir / f"{args.name}.xodr"
     out = Path(args.out) if args.out else build_dir / "ue"
+    water = None
+    if getattr(args, "water", "auto") != "off":
+        from . import water as W
+        from .export.water_mesh import water_layer_for
+        cache = Path(args.cache) if getattr(args, "cache", None) else build_dir / "data"
+        try:
+            water = water_layer_for(model, cache, port_tile_dir=getattr(args, "water_tile", None))
+        except Exception as exc:  # noqa: BLE001 - the water step never stops an export
+            if args.water == "on":
+                raise
+            log.warning("water step skipped: %s", exc)
+            water = None
+        if water is not None and xodr.exists():
+            W.write_userdata(xodr, water)      # the level's water for the simulator (roads untouched)
     m = export_ue(model, out, name=args.name, xodr_path=xodr if xodr.exists() else None,
-                  tile_m=args.tile, buildings=not args.no_buildings)
+                  tile_m=args.tile, buildings=not args.no_buildings, water=water)
     st = m["stats"]
     print(f"{st['assets']} assets, {st['triangles']} triangles, {st['spawn_points']} spawn points, "
           f"{st['buildings']} buildings, layers {st['layers']} -> {out / 'manifest.json'}")
+    if m.get("water"):
+        wm = m["water"]
+        print(f"water: {len(wm['bodies'])} bodies, {wm['mesh'].get('surface_m2', 0):.0f} m2 of surface, "
+              f"bed {wm['stats'].get('bed_m2', {})}, {wm['mesh'].get('quay_wall_m', 0):.0f} m of quay walls")
     if not xodr.exists():
         print(f"warning: {xodr} not found; manifest has no xodr")
     return 0
@@ -1331,6 +1349,12 @@ def _build_parser() -> argparse.ArgumentParser:
     u.add_argument("--no-buildings", action="store_true")
     u.add_argument("--profile", default=None, choices=list(PROFILE_CHOICES),
                    help="region profile (default: the one recorded in the twin's metadata)")
+    u.add_argument("--water", choices=("auto", "on", "off"), default="auto",
+                   help="the water step (twinmodel.water): auto = on, skipped with a warning when its data cannot be "
+                        "fetched; on = fail then; off = the export as before the water step")
+    u.add_argument("--water-tile", default=None,
+                   help="a coupled-carla port tile folder (tools/port_water.py: water_5m.npz, water.geojson)")
+    u.add_argument("--cache", default=None, help="download cache (default <build_dir>/data)")
     u.set_defaults(func=bake_export)
 
     sub.add_parser("validate", add_help=False,
