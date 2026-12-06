@@ -57,6 +57,9 @@ BANK_RUN = 2.5           # under the water a natural bank falls 1 m over this ma
 BANK_TOP_RUN = 1.5       # above the water it falls 1:1.5 from the land to the waterline (the export's land slab can
                          # stand well over the level at the outline: a flat top slope left a dry strip in the water)
 BANK_TOP_MAX_M = 1.0     # and reaches the waterline within this distance of the outline (higher banks are steeper)
+BED_SMOOTH_FRAC = 0.5     # the estimated depth is smoothed over half the body's width (a Gaussian's sigma) ...
+BED_SMOOTH_MIN_M = 2.0
+BED_SMOOTH_MAX_M = 15.0   # ... at most this
 MIN_DEPTH_M = 0.2        # the bed is at least this far under the surface (a survey value is kept as it is)
 RIM_OFFSET_M = 2.0       # the banks are read this far outside the body
 RIM_PCT = 10.0           # the banks' low percentile: the water stands under the lowest bank, not the average
@@ -94,6 +97,10 @@ def kind_of(tags: dict) -> Optional[str]:
     water, dry ditches)."""
     t = tags or {}
     if t.get("tunnel") not in (None, "", "no") or t.get("covered") not in (None, "", "no"):
+        return None
+    # a fountain's basin stands on its plaza with a rim (Salamanca, Midtown, Zurich HB, 2026-12-06): burnt down a
+    # freeboard under the paving with walls around it, it would be a pit in the square that walkers fall into
+    if t.get("amenity") == "fountain" or (t.get("water") or "").lower() == "fountain":
         return None
     try:
         if int(round(float(t.get("layer", 0)))) < 0:
@@ -618,6 +625,34 @@ def _outward(poly: Polygon, pts: np.ndarray, d: float) -> np.ndarray:
     return a
 
 
+def smooth_depth(body: np.ndarray, wj: np.ndarray, wi: np.ndarray, depth: np.ndarray, bodies: list[WaterBody],
+                 res: float, out: np.ndarray, level: np.ndarray) -> np.ndarray:
+    """``out[k] = level[k] - smoothed depth[k]`` for the water cells (wj, wi): each body's depth field blurred by a
+    Gaussian of ``BED_SMOOTH_FRAC`` x its width (``BED_SMOOTH_MIN_M`` .. ``BED_SMOOTH_MAX_M``), normalised over the
+    body's own cells (its edges do not pull the depth towards zero, other bodies do not mix in)."""
+    from scipy import ndimage
+    grid = np.zeros(body.shape)
+    grid[wj, wi] = depth
+    bid = body[wj, wi]
+    for b in bodies:
+        m = body == b.id
+        if not m.any():
+            continue
+        sigma = min(max(BED_SMOOTH_FRAC * b.width, BED_SMOOTH_MIN_M), BED_SMOOTH_MAX_M) / res
+        if sigma < 0.75:
+            continue
+        pad = int(math.ceil(3 * sigma))
+        sl = ndimage.find_objects(m.astype(np.int8))[0]
+        sl = tuple(slice(max(s.start - pad, 0), s.stop + pad) for s in sl)
+        mm = m[sl].astype(float)
+        num = ndimage.gaussian_filter(grid[sl] * mm, sigma, mode="constant")
+        den = ndimage.gaussian_filter(mm, sigma, mode="constant")
+        sm = np.where(den > 1e-9, num / np.maximum(den, 1e-9), 0.0)
+        k = bid == b.id
+        out[k] = level[k] - sm[wj[k] - sl[0].start, wi[k] - sl[1].start]
+    return out
+
+
 def bed_grid(bodies: list[WaterBody], land_z: Callable, quays: BaseGeometry = None,
              measured: Optional[list[Measured]] = None, extent: Optional[BaseGeometry] = None,
              res: Optional[float] = None, tunnels: Optional[list[tuple[BaseGeometry, Callable]]] = None) -> BedGrid:
@@ -688,7 +723,13 @@ def bed_grid(bodies: list[WaterBody], land_z: Callable, quays: BaseGeometry = No
         b = by_id[int(k)]
         lv[m] = b.surface_z(xs[wi[m]], ys[wj[m]])
         widths = 2.0 * np.maximum(hw[wj[m], wi[m]], res)
-        bottom[m] = lv[m] - np.array([estimated_depth(b.kind, wv) for wv in np.round(widths, 0)])
+        bottom[m] = lv[m] - np.array([estimated_depth(b.kind, wv) for wv in widths])
+    # the estimated depth follows the local width, which the square window above turns into plateaus with steps
+    # where a body widens (a basin off a canal, the step in a quay line): up to a metre over one cell, which the
+    # translucent water shows as a lighter strip with straight, axis-aligned edges (the Eindhovensch Kanaal,
+    # 2026-12-05). The depth is smoothed over each body (a normalised Gaussian of BED_SMOOTH_FRAC of its width), so
+    # it changes over tens of metres; a body of one width keeps its depth
+    smooth_depth(body, wj, wi, lv - bottom, bodies, res, out=bottom, level=lv)
     edge = np.maximum(edge, bottom + 0.05)                        # land under its own bed (a bad level): no bank
     # a natural bank falls 1:BANK_TOP_RUN from the land to the waterline, then 1:BANK_RUN and rounds into the
     # bottom over its last 30 % (f linear up to s = K, then a parabola meeting the bottom level with zero slope)

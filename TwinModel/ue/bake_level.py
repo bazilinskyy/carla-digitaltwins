@@ -50,6 +50,14 @@ What it does (DESIGN.md §Baker):
   6. report              <manifest dir>/bake_report.json
 
 Idempotent: re-running replaces the meshes and recreates the level.
+
+Chunked (a city that does not fit one editor's memory; ue/bake_city.py drives it):
+  ``--level-mode new``     (default) create the level, then everything above for the manifest given
+  ``--level-mode append``  open the existing level and add this manifest's meshes to it (import, place,
+                           save): no new level, no sky, spawn points, OpenDRIVE, TM cache or navigation;
+                           textures imported by an earlier chunk are kept, not imported again
+  ``--level-mode finish``  open the existing level, import nothing: OpenDRIVE, credits, TM cache, map
+                           weather and the navigation volume over every asset of the (full) manifest
 """
 import argparse
 import json
@@ -435,9 +443,10 @@ def ensure_night_parent(scratch):
         return None
 
 
-def import_textures(manifest, keys, tex_dir):
+def import_textures(manifest, keys, tex_dir, keep_existing=False):
     """Import the PNGs the manifest's ``textures`` entries for ``keys`` name (each file once);
-    returns relative file -> Texture2D."""
+    returns relative file -> Texture2D. ``keep_existing``: a texture already in tex_dir (an
+    earlier chunk of a chunked bake imported it) is used as it is."""
     base = os.path.dirname(os.path.abspath(manifest["_path"]))
     files = {}
     for key in sorted(keys):
@@ -446,7 +455,12 @@ def import_textures(manifest, keys, tex_dir):
                 files.setdefault(rel, slot)
     unreal.EditorAssetLibrary.make_directory(tex_dir)
     tasks = []
+    kept, fresh = 0, set()
     for rel in sorted(files):
+        if keep_existing and asset_exists("%s/%s" % (tex_dir, os.path.splitext(os.path.basename(rel))[0])):
+            kept += 1
+            continue
+        fresh.add(rel)
         t = unreal.AssetImportTask()
         t.set_editor_property("filename", os.path.join(base, rel))
         t.set_editor_property("destination_path", tex_dir)
@@ -465,6 +479,9 @@ def import_textures(manifest, keys, tex_dir):
             warn("texture %s not found after import" % path)
             continue
         tex = load_asset(path)
+        if rel not in fresh:   # kept from an earlier chunk: settings already applied and saved
+            out[rel] = tex
+            continue
         srgb, comp = TEXTURE_SETTINGS[slot]
         try:
             tex.set_editor_property("srgb", srgb)
@@ -475,11 +492,11 @@ def import_textures(manifest, keys, tex_dir):
             warn("texture settings %s: %s" % (path, exc))
         unreal.EditorAssetLibrary.save_asset(path, only_if_is_dirty=False)
         out[rel] = tex
-    log("imported %d textures in %.1f s" % (len(out), time.time() - t0))
+    log("imported %d textures in %.1f s (%d kept from before)" % (len(out) - kept, time.time() - t0, kept))
     return out
 
 
-def make_textured_instances(name, manifest, keys, mat_dir, tex_dir, window_hour=None):
+def make_textured_instances(name, manifest, keys, mat_dir, tex_dir, window_hour=None, keep_existing=False):
     """One MIC per textured key (MI_<Name>_<key>) on twin_materials.TEXTURED_PARENT, its texture
     parameters pointing at the imported PNGs. Keys with a night mask (``windows``) sit on
     twin_materials.NIGHT_PARENT with the lit share of their use at ``window_hour`` (None: no lit
@@ -490,7 +507,7 @@ def make_textured_instances(name, manifest, keys, mat_dir, tex_dir, window_hour=
         warn("textured parent %s missing; facades fall back to the building pool"
              % twin_materials.TEXTURED_PARENT)
         return {}
-    texs = import_textures(manifest, keys, tex_dir)
+    texs = import_textures(manifest, keys, tex_dir, keep_existing=keep_existing)
     parent = load_asset(twin_materials.TEXTURED_PARENT)
     night = None
     if window_hour is not None and any(manifest["textures"][k].get("windows") for k in keys):
@@ -499,6 +516,11 @@ def make_textured_instances(name, manifest, keys, mat_dir, tex_dir, window_hour=
     if any(twin_materials.is_lawn(manifest["textures"][k]) for k in keys):
         import twin_lawn
         lawn_master = twin_lawn.ensure_master(manifest, name, manifest["_scratch"])
+        if lawn_master is None:     # loud: the tiles then draw the photo's turquoise lawns (bake45, 2026-11-28)
+            n_lawn = sum(1 for k in keys if twin_materials.is_lawn(manifest["textures"][k]))
+            msg = "lawn master unavailable: %d lawn tiles keep the aerial photo" % n_lawn
+            warn(msg)
+            manifest.setdefault("_warnings", []).append(msg)
     manifest["_window_lights"] = {}
     tools = unreal.AssetToolsHelpers.get_asset_tools()
     unreal.EditorAssetLibrary.make_directory(mat_dir)
@@ -942,7 +964,9 @@ def spawn(world, cls, loc, rot, label=None, folder=None):
     return actor
 
 
-def place(world, manifest, mesh_paths, name):
+def place(world, manifest, mesh_paths, name, extras=True):
+    """One StaticMeshActor per imported asset; with ``extras`` also the spawn points, PlayerStart and sky
+    (a chunked bake's later chunks only add meshes)."""
     placed = []
     for a in manifest["assets"]:
         path = mesh_paths.get(a["asset"])
@@ -973,6 +997,8 @@ def place(world, manifest, mesh_paths, name):
             except Exception:
                 pass
         placed.append(a["asset"])
+    if not extras:
+        return placed, 0
     # spawn points
     n_sp = 0
     for sp in manifest["spawn_points"]:
@@ -1681,6 +1707,24 @@ def setup_navigation(manifest, name, map_root=MAP_ROOT):
     return info
 
 
+def editor_binary():
+    """The full editor (UnrealEditor / UnrealEditor.exe) of the running engine, for the builders' own runs."""
+    plat, exe = ("Win64", "UnrealEditor.exe") if sys.platform == "win32" else (
+        ("Mac", "UnrealEditor") if sys.platform == "darwin" else ("Linux", "UnrealEditor"))
+    return os.path.join(unreal.Paths.convert_relative_path_to_full(unreal.Paths.engine_dir()), "Binaries", plat, exe)
+
+
+def open_level(map_path):
+    """Open an existing (World Partition) level in the editor; returns its world."""
+    if not asset_exists(map_path):
+        raise RuntimeError("level %s does not exist; bake the first chunk with --level-mode new" % map_path)
+    if not unreal.EditorLoadingAndSavingUtils.load_map(map_path):
+        raise RuntimeError("could not open " + map_path)
+    world = unreal.get_editor_subsystem(unreal.UnrealEditorSubsystem).get_editor_world()
+    log("opened level %s (world %s)" % (map_path, world.get_name()))
+    return world
+
+
 def build_navigation_data(name, map_root=MAP_ROOT):
     """Run the crosswalk and navigation-data World Partition builders over the saved level.
 
@@ -1688,7 +1732,7 @@ def build_navigation_data(name, map_root=MAP_ROOT):
     external actors, which the commandlet running this script still has open.
     """
     level = "%s/%s/%s" % (map_root.rstrip("/"), name, name)
-    editor = os.path.join(unreal.Paths.engine_dir(), "Binaries", "Linux", "UnrealEditor")
+    editor = editor_binary()
     uproject = unreal.Paths.convert_relative_path_to_full(unreal.Paths.get_project_file_path())
     done = {}
     for builder in NAV_BUILDERS:
@@ -1757,7 +1801,14 @@ def main(argv):
     ap.add_argument("--far-ring", default="auto",
                     help="far_ring.json (tools/far_ring.py) to add the landscape around the twin to the level "
                          "(bake_far_ring.py); auto: the one the manifest names, if any; none: no ring")
+    ap.add_argument("--level-mode", choices=("new", "append", "finish"), default="new",
+                    help="new: create the level (default); append: add this manifest's meshes to the existing "
+                         "level (a chunk of a city); finish: OpenDRIVE, TM cache and navigation over the existing "
+                         "level, no meshes (ue/bake_city.py)")
+    ap.add_argument("--xodr", default=None, help="OpenDRIVE file (default: the manifest's)")
     args = ap.parse_args(argv)
+    if args.level_mode == "finish":
+        return finish_level(args)
 
     t_start = time.time()
     with open(args.manifest) as f:
@@ -1765,6 +1816,9 @@ def main(argv):
     manifest["_path"] = os.path.abspath(args.manifest)
     # scratch files go beside the report, not into the fingerprinted export dir
     manifest["_scratch"] = os.path.dirname(os.path.abspath(args.report or args.manifest))
+    if args.xodr:
+        manifest["xodr"] = args.xodr
+    append = args.level_mode == "append"
     name = args.name
     if args.buildings == "procedural":
         n_all = len(manifest["assets"])
@@ -1773,7 +1827,8 @@ def main(argv):
     map_dir = "%s/%s" % (args.map_root, name)
     map_path = "%s/%s" % (map_dir, name)
     mat_dir = "%s/Materials" % map_dir
-    report = {"name": name, "map": map_path, "manifest": manifest["_path"], "assets": {}, "warnings": []}
+    report = {"name": name, "map": map_path, "manifest": manifest["_path"], "assets": {}, "warnings": [],
+              "level_mode": args.level_mode}
 
     log("bake %s: %d assets, %d spawn points, xodr %s" % (
         name, len(manifest["assets"]), len(manifest["spawn_points"]), manifest.get("xodr")))
@@ -1787,7 +1842,7 @@ def main(argv):
         tex_keys |= win_keys
     mats = make_material_instances(name, keys - tex_keys, mat_dir)
     textured = make_textured_instances(name, manifest, tex_keys, mat_dir, "%s/Textures" % map_dir,
-                                       None if args.no_window_lights else args.window_hour)
+                                       None if args.no_window_lights else args.window_hour, keep_existing=append)
     for k in tex_keys - set(textured):   # no textured parent: the old pools
         mats.setdefault("building", make_material_instances(name, {"building"}, mat_dir).get("building", []))
         mats[k] = mats["building"]
@@ -1797,6 +1852,7 @@ def main(argv):
                                                 None if args.no_window_lights else args.window_hour))
     report["materials"] = {k: [m.get_path_name() for m in v] for k, v in mats.items()}
     report["textured_materials"] = len(textured)
+    report["warnings"].extend(manifest.pop("_warnings", []))
     report["window_lights"] = {"hour": None if args.no_window_lights else args.window_hour,
                                "parent": twin_materials.NIGHT_PARENT,
                                "materials": manifest.get("_window_lights", {})}
@@ -1821,10 +1877,18 @@ def main(argv):
     log("finished %d meshes (nanite on: %d)" % (
         len(report["assets"]), sum(1 for i in report["assets"].values() if i.get("nanite"))))
 
-    world = new_level(map_path)
-    placed, n_sp = place(world, manifest, mesh_paths, name)
+    world = open_level(map_path) if append else new_level(map_path)
+    placed, n_sp = place(world, manifest, mesh_paths, name, extras=not append)
     report["actors_placed"] = len(placed)
     report["spawn_points_placed"] = n_sp
+    if append:
+        ok = save_all()
+        log("saved level: %s" % ok)
+        report["level_saved"] = bool(ok)
+        report["content_total_mb"] = None
+        report["seconds"] = round(time.time() - t_start, 1)
+        write_report(report, args.report or os.path.join(os.path.dirname(manifest["_path"]), "bake_report.json"))
+        return 0
     if manifest.get("window_instances") and not args.no_windows:
         report["windows"] = bake_windows.place_windows(
             world, manifest, name, mats, spawn, args.mesh_root.format(semantic="Building", name=name) + "/Windows",
@@ -1832,17 +1896,10 @@ def main(argv):
     if args.buildings == "procedural":
         roof_mat = load_asset(args.roof_material) if args.roof_material else None
         report["procedural_buildings"] = place_buildings(world, manifest, name, mats, roof_mat)
-    ring_path = None
-    if args.far_ring == "auto" and manifest.get("far_ring"):
-        ring_path = os.path.join(os.path.dirname(manifest["_path"]), manifest["far_ring"])
-    elif args.far_ring not in ("auto", "none"):
-        ring_path = args.far_ring
+    ring_path = far_ring_path(args, manifest)
     if ring_path:
-        if os.path.exists(ring_path):
-            import bake_far_ring
-            report["far_ring"] = bake_far_ring.add_ring(world, ring_path, name, args.map_root)
-        else:
-            warn("far ring %s not found: the level has no landscape beyond the twin" % ring_path)
+        import bake_far_ring
+        report["far_ring"] = bake_far_ring.add_ring(world, ring_path, name, args.map_root)
     xodr = copy_xodr(manifest, name, args.map_root, args.server_signs)
     report["xodr"] = xodr
     report["attribution"] = copy_attribution(manifest, name, args.map_root)
@@ -1866,28 +1923,96 @@ def main(argv):
     report["navigation_builders"] = (None if args.no_navmesh or args.no_nav_build
                                      else build_navigation_data(name, args.map_root))
 
+    report["content_bytes"], report["content_total_mb"] = content_sizes(args, name, manifest)
+    report["seconds"] = round(time.time() - t_start, 1)
+    write_report(report, args.report or os.path.join(os.path.dirname(manifest["_path"]), "bake_report.json"))
+    return 0
+
+
+def far_ring_path(args, manifest):
+    """The far_ring.json to bake into the level (--far-ring, or the manifest's with --far-ring auto), or None."""
+    ring_path = None
+    if args.far_ring == "auto" and manifest.get("far_ring"):
+        ring_path = os.path.join(os.path.dirname(manifest["_path"]), manifest["far_ring"])
+    elif args.far_ring not in ("auto", "none"):
+        ring_path = args.far_ring
+    if ring_path and not os.path.exists(ring_path):
+        warn("far ring %s not found: the level has no landscape beyond the twin" % ring_path)
+        return None
+    return ring_path
+
+
+def write_report(report, rep):
+    with open(rep, "w") as f:
+        json.dump(report, f, indent=1)
+    log("report -> %s (%s MB of content, %.0f s)" % (rep, report.get("content_total_mb"), report["seconds"]))
+
+
+def content_sizes(args, name, manifest):
+    """Bytes on disk of the level folder, the World Partition external actors/objects and the twin's mesh
+    folders; (sizes, total MB)."""
     sizes = {}
     map_dir = content_dir_for(args.map_root)
-    mount = args.map_root.strip("/").split("/")[0]
-    external = os.path.dirname(map_dir)
-    for label, p in (
-            (args.map_root + "/" + name, os.path.join(map_dir, name)),
-            ("__ExternalActors__", os.path.join(external, "__ExternalActors__")),
-            ("__ExternalObjects__", os.path.join(external, "__ExternalObjects__"))):
-        if os.path.isdir(p):
-            sizes[label] = dir_size(p)
+    if os.path.isdir(os.path.join(map_dir, name)):
+        sizes[args.map_root + "/" + name] = dir_size(os.path.join(map_dir, name))
+    # World Partition keeps the level's actors apart: <Content>/<mount>/__ExternalActors__/<map path> (CARLA's
+    # /Game/Carla is its own mount point, so Content/Carla/__ExternalActors__/Carla/Maps/Twins/<Name>)
+    content = unreal.Paths.convert_relative_path_to_full(unreal.Paths.project_content_dir())
+    rel = [p for p in args.map_root.strip("/").split("/")[1:] if p] + [name]
+    for ext in ("__ExternalActors__", "__ExternalObjects__"):
+        for p in (os.path.join(content, rel[0], ext, *rel), os.path.join(content, ext, *rel)):
+            if os.path.isdir(p):
+                sizes[ext] = dir_size(p)
+                break
     for sem in sorted({a["semantic"] for a in manifest["assets"]}):
         root = args.mesh_root.format(semantic=sem, name=name)
         p = content_dir_for(root)
         if os.path.isdir(p):
             sizes[root] = dir_size(p)
-    report["content_bytes"] = sizes
-    report["content_total_mb"] = round(sum(sizes.values()) / 1e6, 1)
+    return sizes, round(sum(sizes.values()) / 1e6, 1)
+
+
+def finish_level(args):
+    """--level-mode finish: the level's meshes are all in (chunks); now the OpenDRIVE, credits, TM cache, the map's
+    weather and the navigation volume over the whole twin (the builders run after, each in its own editor)."""
+    t_start = time.time()
+    with open(args.manifest) as f:
+        manifest = json.load(f)
+    manifest["_path"] = os.path.abspath(args.manifest)
+    manifest["_scratch"] = os.path.dirname(os.path.abspath(args.report or args.manifest))
+    if args.xodr:
+        manifest["xodr"] = args.xodr
+    name = args.name
+    map_path = "%s/%s/%s" % (args.map_root, name, name)
+    report = {"name": name, "map": map_path, "manifest": manifest["_path"], "level_mode": "finish"}
+    world = open_level(map_path)
+    ring_path = far_ring_path(args, manifest)
+    if ring_path:
+        import bake_far_ring
+        report["far_ring"] = bake_far_ring.add_ring(world, ring_path, name, args.map_root)
+    xodr = copy_xodr(manifest, name, args.map_root, args.server_signs)
+    report["xodr"] = xodr
+    report["attribution"] = copy_attribution(manifest, name, args.map_root)
+    if report.get("far_ring"):     # the copy above replaced the file: the ring's credits again
+        import bake_far_ring
+        report["far_ring"]["attribution"] = bake_far_ring.append_attribution(
+            bake_far_ring.load_ring(ring_path), name, args.map_root)
+    report["place"] = copy_place(manifest, name, args.map_root)
+    t0 = time.time()
+    report["tm_cache"] = (None if args.no_tm_cache
+                          else cook_tm_cache(xodr, name, args.map_root, args.python_bin))
+    report["tm_seconds"] = round(time.time() - t0, 1)
+    report["map_default_weather"] = write_map_default_weather(name)
+    ok = save_all()
+    report["level_saved"] = bool(ok)
+    t0 = time.time()
+    report["navigation"] = None if args.no_navmesh else setup_navigation(manifest, name, args.map_root)
+    report["navigation_setup_seconds"] = round(time.time() - t0, 1)
+    report["navigation_builders"] = (None if args.no_navmesh or args.no_nav_build
+                                     else build_navigation_data(name, args.map_root))
+    report["content_bytes"], report["content_total_mb"] = content_sizes(args, name, manifest)
     report["seconds"] = round(time.time() - t_start, 1)
-    rep = args.report or os.path.join(os.path.dirname(manifest["_path"]), "bake_report.json")
-    with open(rep, "w") as f:
-        json.dump(report, f, indent=1)
-    log("report -> %s (%.1f MB of content, %.0f s)" % (rep, report["content_total_mb"], report["seconds"]))
+    write_report(report, args.report or os.path.join(os.path.dirname(manifest["_path"]), "bake_report.json"))
     return 0
 
 

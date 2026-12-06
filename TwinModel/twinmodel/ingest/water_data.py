@@ -188,6 +188,9 @@ def osm_parts(data: dict, frame) -> dict:
                 out["cands"].append(W.Candidate(line.buffer(wdt / 2.0, cap_style="flat"),
                                                 {"drain": "ditch"}.get(ww, ww), "osm line", name=tags.get("name", "")))
             continue
+        if closed and (tags.get("amenity") == "fountain" or tags.get("water") == "fountain"):
+            out["covered"].append(Polygon(c))     # a fountain stays dry, also where a BGT waterdeel covers it
+            continue
         if wid in in_relation and not W.kind_of(tags):
             continue
         kind = W.kind_of(tags)

@@ -193,6 +193,12 @@ def test_sea_and_port_tile_levels_are_given():
     assert all(b.level == 0.0 for b in bodies)
 
 
+def test_fountains_stay_dry():
+    assert W.kind_of({"natural": "water", "amenity": "fountain"}) is None
+    assert W.kind_of({"natural": "water", "water": "fountain"}) is None
+    assert W.kind_of({"natural": "water", "water": "basin"}) == "basin"
+
+
 def test_estimated_depth_by_kind_and_width():
     assert W.estimated_depth("river", 20) == pytest.approx(1.7)
     assert W.estimated_depth("river", 300) == 10.0
@@ -223,6 +229,26 @@ def test_bed_profile_quay_straight_natural_bank_sloped():
                          hard=WM.hard_ground(m), measured=[meas], res=1.0)
     assert lay2.bed.sample(-80, 0)[0] == pytest.approx(4.0, abs=0.05)
     assert (lay2.bed.source == W.SRC_MEASURED).any()
+
+
+def test_estimated_bed_has_no_step_where_a_canal_widens():
+    """A canal opening into a basin (the Eindhovensch Kanaal's end, 2026-12-05): the estimated depth follows the
+    width, but changes gradually, not in an axis-aligned step under the water (a lighter strip in the render)."""
+    channel, basin = box(-150, -8, 150, 8), box(-150, -8, -100, 30)
+    land = LAND - ue.GROUND_PLANE_DROP
+    m = _model()
+    m.surfaces = [Surface("fill", "ground", box(-200, -200, 200, 200), tags={"layer": 0})]
+    lay = W.build_layer([W.Candidate(unary_union([channel, basin]), "canal", "osm")], m.elevation,
+                        lambda x, y: np.full(np.shape(x), land), box(-210, -210, 210, 210), res=1.0)
+    canal = lay.bodies[0]
+    xs = np.arange(-140.0, 140.0, 1.0)
+    z = lay.bed.sample(xs, np.zeros_like(xs))
+    depth = canal.level - z
+    assert depth[xs == -125][0] > depth[xs == 100][0] + 0.5                     # the basin is deeper ...
+    assert np.max(np.abs(np.diff(depth))) < 0.08                                # ... without a step on the way
+    far = (xs > 20) & (xs < 120)                                                # the channel keeps its own depth
+    assert np.ptp(depth[far]) < 0.05
+    assert depth[far].mean() == pytest.approx(W.estimated_depth("canal", 16), abs=0.15)
 
 
 def test_bed_stays_over_a_tunnel():
