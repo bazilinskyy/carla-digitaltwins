@@ -68,6 +68,9 @@ QUAY_REACH_M = 1.5       # a body edge this close to a mapped quay line or polyg
 STEEP_BANK_M = 2.0       # an edge whose land stands this far over the water is a wall (a river in a walled channel)
 HARD_REACH_M = 0.6       # ... and this close to an at-grade pavement, road or building (a path a metre or two from
                          # the water usually runs along a grassy bank, one on its edge along a wall)
+BUILDING_FREEBOARD_M = 0.3  # an estimated level stands at least this far under the ground where a building meets the
+                         # water (its ground floor stays dry; a measured level only has to stay under that ground)
+BUILDING_EDGE_PCT = 5.0  # ... the ground there read as this low percentile of the land along the building edges
 SLOPE_MIN_LEN_M = 300.0  # a river shorter than this stays flat
 SLOPE_MAX = 0.003        # at most 3 m per km
 SLOPE_MIN_DROP_M = 0.15  # a fitted drop smaller than this over the river's length stays flat
@@ -418,10 +421,18 @@ def estimate_levels(bodies: list[WaterBody], elevation, flow: Optional[list[Line
                 b.level_source += ", sloped along the river"
 
 
-def clamp_levels(bodies: list[WaterBody], land_z: Callable, margin: float = 0.05) -> int:
+def clamp_levels(bodies: list[WaterBody], land_z: Callable, margin: float = 0.05,
+                 buildings: Optional[BaseGeometry] = None) -> int:
     """No estimated surface above its own banks: an estimated level is lowered to the 5th percentile of the land
-    along the body's edge less ``margin`` (given levels, the sea's and a port tile's, stay). Returns how many moved."""
+    along the body's edge less ``margin`` (given levels, the sea's and a port tile's, stay). With ``buildings``
+    (footprints) also under the ground wherever a building stands on the edge: the ``BUILDING_EDGE_PCT`` percentile
+    of the land along those stretches less ``BUILDING_FREEBOARD_M`` (an estimated level; ``margin`` for one a terrain
+    model measured). The 5 % the first rule lets through were the low ground at a building on a canal's end
+    (EhvCentre's Eindhovensch Kanaal, water62): its ground floor stood in the water. Returns how many moved."""
     n = 0
+    has_b = buildings is not None and not buildings.is_empty
+    if has_b:
+        shapely.prepare(buildings)
     for b in bodies:
         if b.level is None or b.level_source.startswith(("given", "sea", "port tile")):
             continue
@@ -431,11 +442,40 @@ def clamp_levels(bodies: list[WaterBody], land_z: Callable, margin: float = 0.05
         land = np.asarray(land_z(pts[:, 0], pts[:, 1]), dtype=float)
         surf = b.surface_z(pts[:, 0], pts[:, 1])
         over = float(np.percentile(surf - land, 95)) + margin
+        why = "its banks"
+        if has_b:
+            at = shapely.dwithin(shapely.points(pts[:, 0], pts[:, 1]), buildings, HARD_REACH_M)
+            at &= np.isfinite(land)
+            if at.sum() >= 2:
+                fb = BUILDING_FREEBOARD_M if "estimate" in b.level_source else margin
+                over_b = float(np.percentile(surf[at] - land[at], 100.0 - BUILDING_EDGE_PCT)) + fb
+                if over_b > over:
+                    over, why = over_b, "the buildings on its edge"
         if over > 0:
             b.level = float(b.level) - over
-            b.level_source += f", lowered {over:.2f} m under its banks"
+            b.level_source += f", lowered {over:.2f} m under {why}"
             n += 1
     return n
+
+
+def cut_buildings(bodies: list[WaterBody], buildings: Optional[BaseGeometry], min_area: float = 4.0) -> list[WaterBody]:
+    """The bodies less the building footprints: no water inside a building (a water polygon drawn under a building
+    on the edge, or a building standing in the water on piles, is the building's), so the levels read the ground at
+    its walls, the walls along them are quays and the OpenDRIVE's twinWater has no water inside a building. A body
+    a building covers whole goes; the ids are numbered again in order."""
+    if buildings is None or buildings.is_empty or not bodies:
+        return bodies
+    shapely.prepare(buildings)
+    out = []
+    for b in bodies:
+        if shapely.intersects(buildings, b.geometry):
+            g = _clean(b.geometry.difference(buildings), 1.0)
+            if g.is_empty or g.area < min_area:
+                continue
+            b.geometry = g
+        b.id = len(out)
+        out.append(b)
+    return out
 
 
 def _max_inscribed(g: BaseGeometry) -> float:
@@ -841,14 +881,16 @@ def build_layer(cands: list[Candidate], elevation, land_z: Callable, extent: Bas
                 quay_lines: Optional[list[BaseGeometry]] = None, hard: Optional[BaseGeometry] = None,
                 measured: Optional[list[Measured]] = None, flow: Optional[list[LineString]] = None,
                 tunnels=None, credits: Optional[list[str]] = None, res: Optional[float] = None,
-                covered: Optional[list[BaseGeometry]] = None) -> WaterLayer:
-    """Bodies, levels, quays and bed in one go (the export's entry point)."""
+                covered: Optional[list[BaseGeometry]] = None, buildings: Optional[BaseGeometry] = None) -> WaterLayer:
+    """Bodies, levels, quays and bed in one go (the export's entry point). ``buildings``: the footprints the export
+    lays (``cut_buildings``, and ``clamp_levels`` keeps the water under their ground)."""
     bodies = merge_bodies(cands, extent, covered=unary_union(covered) if covered else None)
+    bodies = cut_buildings(bodies, buildings)
     lay = WaterLayer(bodies=bodies, credits=list(credits or []), flow=list(flow or []))
     if not bodies:
         return lay
     estimate_levels(bodies, elevation, flow)
-    clamp_levels(bodies, land_z)
+    clamp_levels(bodies, land_z, buildings=buildings)
     q = quay_edges(bodies, quay_lines or [], hard)
     st = steep_edges(bodies, land_z)
     lay.quays = unary_union([g for g in (q, st) if not g.is_empty]) if not (q.is_empty and st.is_empty) else q

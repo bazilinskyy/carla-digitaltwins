@@ -72,6 +72,12 @@ def hard_ground(model: TwinModel, kinds=HARD_KINDS, buildings: bool = True) -> B
     return unary_union(parts) if parts else Polygon()
 
 
+def building_footprints(model: TwinModel) -> BaseGeometry:
+    """The footprints of the model's buildings (what ``burn_region`` keeps out of the water)."""
+    parts = [b.footprint for b in model.buildings if getattr(b, "footprint", None) is not None]
+    return unary_union(parts) if parts else Polygon()
+
+
 def burn_region(model: TwinModel, layer: W.WaterLayer, min_area: float = 1.0) -> BaseGeometry:
     """The water less what stands at grade on it (``COVER_KINDS`` surfaces and buildings)."""
     wat = layer.union
@@ -282,6 +288,7 @@ def water_layer_for(model: TwinModel, cache_dir, port_tile_dir=None, bgt: Option
 
     lay = W.build_layer(data["cands"], model.elevation, land_z, extent, quay_lines=data["quays"],
                         hard=hard_ground(model), measured=data["measured"], flow=data["flow"],
-                        tunnels=tunnels(model), credits=data["credits"], covered=data.get("covered"))
+                        tunnels=tunnels(model), credits=data["credits"], covered=data.get("covered"),
+                        buildings=building_footprints(model))
     lay.notes.insert(0, "sources: " + ", ".join(f"{k} {v}" for k, v in data["sources"].items()))
     return lay
