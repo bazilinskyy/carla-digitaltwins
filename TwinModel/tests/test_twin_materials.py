@@ -247,3 +247,17 @@ def test_window_scalars_and_night_paths():
     assert tm.NIGHT_SOURCE_MASTER.endswith("/M_GeneralMaster.M_GeneralMaster")
     assert tm.NIGHT_MPC.endswith("/WeatherMaterialParameters.WeatherMaterialParameters")
     assert tm.TEXTURE_PARAMS["windows"] == tm.WINDOW_TEXTURE_PARAM
+
+
+def test_quay_bricks_get_their_real_size():
+    """Quay walls (metric UVs) draw CARLA's brick textures at a real course height, the same in u and v, whatever
+    tiling the parent ships (MI_Brick05_Opt ships Scale 3: 1 cm courses that aliased into a checkerboard)."""
+    for parent in tm.pool("quay"):
+        sc = tm.real_size_scalars("quay", parent)
+        assert sc and sc["Scale X"] == sc["Scale Y"]
+        name = parent.rsplit("/", 1)[-1].split(".")[0]
+        courses_per_m = sc["Scale Y"] * tm.REAL_SIZE_TILE_M[name] / tm.BRICK_COURSE_M
+        assert 1.0 / courses_per_m == pytest.approx(tm.BRICK_COURSE_M, rel=1e-3)
+        assert 0.3 < sc["Scale X"] < 0.6
+    assert tm.real_size_scalars("building", tm.pool("quay")[0]) == {}     # facades keep their shipped tiling
+    assert tm.real_size_scalars("quay", "/Game/X/MI_Other.MI_Other") == {}

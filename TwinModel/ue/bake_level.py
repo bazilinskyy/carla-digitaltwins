@@ -196,6 +196,9 @@ def mic_scalars(key, parent, name, index):
     # Reviewed world-space lawn already carries its authored centimetre tiling.
     if base_master_name(parent) == "M_TwinUrbanLawn":
         return {}
+    real = twin_materials.real_size_scalars(key, parent.get_name())
+    if real:
+        return real      # a texture drawn at its real size (quay bricks): no metric rescale, no jitter
     out = {}
     for pname in twin_materials.METRIC_UV_PARAMS.get(key, ()):
         shipped = chain_scalar(parent, pname)

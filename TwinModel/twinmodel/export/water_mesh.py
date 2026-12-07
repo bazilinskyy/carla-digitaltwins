@@ -7,9 +7,11 @@
   is the ``waterbed`` assets (the slab's material, Terrain semantic), 1 m triangles within ``BED_BANK_BAND_M`` of
   the banks (a bank falls up to 2 m over a few metres: coarser cells spread it into a dry shelf in the water), 4 m
   within ``BED_BAND_M`` and 16 m further out;
-* walls close the step from the land slab down to the bed along the region's edge: ``quay`` assets (the risers'
-  concrete, Wall semantic) where the edge is a quay wall (``water.quay_edges``), else bed material (an earth bank
-  steeper than the bed grid); along the slab's outer rim the wall stops at the water surface;
+* walls close the step from the land slab down to the bed along the region's edge: ``quay`` assets (brick, Wall
+  semantic; UVs in metres along the wall and up from the water line, so the courses stay level and the bake's
+  ``twin_materials.REAL_SIZE_TILE_M`` gives the bricks their real size) where the edge is a quay wall
+  (``water.quay_edges``), else bed material (an earth bank steeper than the bed grid); along the slab's outer rim
+  the wall stops at the water surface;
 * the water surfaces at each body's level: ``water`` (rivers, canals, streams, harbours, the sea: CARLA's river
   water) and ``water_still`` (lakes, ponds, basins: its lake water), Water semantic.
 """
@@ -221,7 +223,8 @@ def add_water(mb_of: Callable, model: TwinModel, layer: W.WaterLayer, burn: Base
                     seg = LineString(xy[sel])
                     cen = seg.centroid
                     kind = "quay" if c == 1 else "waterbed"
-                    add_wall_ring(mb_of(kind, _tile(cen.x, cen.y, tile_m)), seg, top, bot2, outward_right=False)
+                    add_wall_ring(mb_of(kind, _tile(cen.x, cen.y, tile_m)), seg, top, bot2, outward_right=False,
+                                  v_ref=surf[sel])   # brick courses level with the water line
                     st[("bank_wall_m", "quay_wall_m", "rim_wall_m")[c]] += float(seg.length)
                 start = i
     # the water surfaces

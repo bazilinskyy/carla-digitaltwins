@@ -398,6 +398,24 @@ def test_quay_walls_along_the_street_bank(exports):
     assert on_bank[:, 0].min() <= -148 and on_bank[:, 0].max() >= -11                     # the whole street bank
 
 
+def test_quay_wall_uvs_measure_up_from_the_water_line(exports):
+    """The brick quays' v is the height over the water surface (level courses, the bake's real-size bricks), u the
+    metres along the wall."""
+    _, lay, _, (wat, man) = exports
+    river = next(b for b in lay.bodies if b.kind == "river")
+    n = 0
+    for a in man["assets"]:
+        if a["kind"] != "quay":
+            continue
+        g = ue.read_glb(wat / a["file"])
+        z = ue.gltf_to_model(g["positions"].astype(float))[:, 2]
+        uv = np.asarray(g["uvs"], dtype=float)
+        near = np.abs(z - river.level) < 5.0
+        assert np.allclose(np.abs(uv[near, 1]), np.abs(z[near] - river.level), atol=0.01)
+        n += int(near.sum())
+    assert n > 0
+
+
 def test_manifest_water_section_and_files(exports):
     _, _, _, (wat, man) = exports
     w = man["water"]

@@ -428,11 +428,14 @@ def _curb_band_uv(along: float, z_top: float, z: float, band_m: float = CURB_TEX
 
 
 def _add_wall_ring(mb: MeshBuilder, line: LineString, z_top: np.ndarray, z_bottom: np.ndarray,
-                   outward_right: bool = True, curb_uv: Optional[float] = None) -> int:
+                   outward_right: bool = True, curb_uv: Optional[float] = None,
+                   v_ref: Optional[np.ndarray] = None) -> int:
     """Vertical quad strip along ``line`` between per-vertex ``z_bottom`` and ``z_top``. The
     outward normal is the right-hand normal of each segment (``outward_right``), or the left one.
     UVs are metric (along, height), or with ``curb_uv`` (band height in m) the curb-material
-    band mapping of :func:`_curb_band_uv`."""
+    band mapping of :func:`_curb_band_uv`. With ``v_ref`` (per vertex) v is the height over it
+    instead of over the wall's own bottom: a textured wall (the water step's brick quays, measured
+    from the water line) keeps level courses where its foot follows a sloping bed."""
     xy = np.asarray(line.coords, dtype=np.float64)[:, :2]
     if len(xy) < 2:
         return 0
@@ -450,7 +453,10 @@ def _add_wall_ring(mb: MeshBuilder, line: LineString, z_top: np.ndarray, z_botto
                          [b[0], b[1], z_top[i + 1]], [a[0], a[1], z_top[i]]])
         verts.append(quad)
         nrms.append(np.tile(n, (4, 1)))
-        if curb_uv is None:
+        if curb_uv is None and v_ref is not None:
+            uvs.append(np.array([[along[i], z_bottom[i] - v_ref[i]], [along[i + 1], z_bottom[i + 1] - v_ref[i + 1]],
+                                 [along[i + 1], z_top[i + 1] - v_ref[i + 1]], [along[i], z_top[i] - v_ref[i]]]))
+        elif curb_uv is None:
             uvs.append(np.array([[along[i], 0.0], [along[i + 1], 0.0],
                                  [along[i + 1], z_top[i + 1] - z_bottom[i + 1]], [along[i], z_top[i] - z_bottom[i]]]))
         else:
