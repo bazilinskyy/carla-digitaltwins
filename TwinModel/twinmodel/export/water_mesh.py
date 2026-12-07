@@ -161,6 +161,21 @@ def _bed_z(layer: W.WaterLayer, land_z: Callable, slab_z: Optional[Callable] = N
     return f
 
 
+def water_line(surf: np.ndarray, fallback: np.ndarray) -> np.ndarray:
+    """The water surface along a ring of wall vertices, for the quay bricks' v. ``surf`` is NaN at a vertex the bed
+    grid puts in no body (the nearest cell of a vertex on the region's edge is often outside it); those take the
+    surface of the nearest vertices along the ring that have one (linear between them), else ``fallback``. Falling
+    back to the land height there instead sheared the brick courses (v jumps by the bank height between neighbours)."""
+    surf = np.asarray(surf, dtype=float)
+    ok = np.isfinite(surf)
+    if ok.all():
+        return surf
+    if not ok.any():
+        return np.asarray(fallback, dtype=float)
+    i = np.arange(len(surf))
+    return np.interp(i, i[ok], surf[ok])
+
+
 def add_water(mb_of: Callable, model: TwinModel, layer: W.WaterLayer, burn: BaseGeometry, slab: Polygon,
               tile_m: float, slab_z: Callable, land_z: Callable, tiles_of: Callable, add_wall_ring: Callable) -> dict:
     """Adds the bed, the edge walls and the water surfaces (``mb_of(kind, tile)`` gives the builder); returns stats."""
@@ -207,6 +222,7 @@ def add_water(mb_of: Callable, model: TwinModel, layer: W.WaterLayer, burn: Base
                     continue
                 m = bid == k
                 surf[m] = layer.body(int(k)).surface_z(xy[m, 0], xy[m, 1])
+            vref = water_line(surf, zt_land)
             surf = np.where(np.isfinite(surf), surf, zt_land)
             # runs of segments of one class
             cls = np.where(on_rim, 2, np.where(is_quay, 1, 0))
@@ -224,7 +240,7 @@ def add_water(mb_of: Callable, model: TwinModel, layer: W.WaterLayer, burn: Base
                     cen = seg.centroid
                     kind = "quay" if c == 1 else "waterbed"
                     add_wall_ring(mb_of(kind, _tile(cen.x, cen.y, tile_m)), seg, top, bot2, outward_right=False,
-                                  v_ref=surf[sel])   # brick courses level with the water line
+                                  v_ref=vref[sel])   # brick courses level with the water line
                     st[("bank_wall_m", "quay_wall_m", "rim_wall_m")[c]] += float(seg.length)
                 start = i
     # the water surfaces

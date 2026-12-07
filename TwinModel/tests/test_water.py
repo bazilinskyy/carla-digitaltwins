@@ -416,6 +416,18 @@ def test_quay_wall_uvs_measure_up_from_the_water_line(exports):
     assert n > 0
 
 
+def test_quay_water_line_fills_vertices_outside_the_bed_grid():
+    """A wall vertex whose nearest bed cell lies outside the body takes the water line of its neighbours, not the
+    land height (that sheared the brick courses)."""
+    from twinmodel.export.water_mesh import water_line
+    surf = np.array([16.5, np.nan, 16.5, 16.5, np.nan, np.nan, 16.6])
+    land = np.full(7, 19.0)
+    v = water_line(surf, land)
+    assert np.allclose(v, [16.5, 16.5, 16.5, 16.5, 16.533333, 16.566667, 16.6], atol=1e-5)
+    assert np.allclose(water_line(np.full(3, np.nan), land[:3]), 19.0)
+    assert np.allclose(water_line(np.array([np.nan, 12.0]), land[:2]), 12.0)
+
+
 def test_manifest_water_section_and_files(exports):
     _, _, _, (wat, man) = exports
     w = man["water"]
