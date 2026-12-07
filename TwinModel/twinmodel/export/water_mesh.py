@@ -7,9 +7,11 @@
   is the ``waterbed`` assets (the slab's material, Terrain semantic), 1 m triangles within ``BED_BANK_BAND_M`` of
   the banks (a bank falls up to 2 m over a few metres: coarser cells spread it into a dry shelf in the water), 4 m
   within ``BED_BAND_M`` and 16 m further out;
-* walls close the step from the land slab down to the bed along the region's edge: ``quay`` assets (the risers'
-  concrete, Wall semantic) where the edge is a quay wall (``water.quay_edges``), else bed material (an earth bank
-  steeper than the bed grid); along the slab's outer rim the wall stops at the water surface;
+* walls close the step from the land slab down to the bed along the region's edge: ``quay`` assets (brick, Wall
+  semantic; UVs in metres along the wall and up from the water line, so the courses stay level and the bake's
+  ``twin_materials.REAL_SIZE_TILE_M`` gives the bricks their real size) where the edge is a quay wall
+  (``water.quay_edges``), else bed material (an earth bank steeper than the bed grid); along the slab's outer rim
+  the wall stops at the water surface;
 * the water surfaces at each body's level: ``water`` (rivers, canals, streams, harbours, the sea: CARLA's river
   water) and ``water_still`` (lakes, ponds, basins: its lake water), Water semantic.
 """
@@ -69,6 +71,12 @@ def hard_ground(model: TwinModel, kinds=HARD_KINDS, buildings: bool = True) -> B
     parts = [s.geometry for s in model.surfaces if s.kind in kinds and at_grade(model, s)]
     if buildings:
         parts += [b.footprint for b in model.buildings if getattr(b, "footprint", None) is not None]
+    return unary_union(parts) if parts else Polygon()
+
+
+def building_footprints(model: TwinModel) -> BaseGeometry:
+    """The footprints of the model's buildings (what ``burn_region`` keeps out of the water)."""
+    parts = [b.footprint for b in model.buildings if getattr(b, "footprint", None) is not None]
     return unary_union(parts) if parts else Polygon()
 
 
@@ -153,6 +161,21 @@ def _bed_z(layer: W.WaterLayer, land_z: Callable, slab_z: Optional[Callable] = N
     return f
 
 
+def water_line(surf: np.ndarray, fallback: np.ndarray) -> np.ndarray:
+    """The water surface along a ring of wall vertices, for the quay bricks' v. ``surf`` is NaN at a vertex the bed
+    grid puts in no body (the nearest cell of a vertex on the region's edge is often outside it); those take the
+    surface of the nearest vertices along the ring that have one (linear between them), else ``fallback``. Falling
+    back to the land height there instead sheared the brick courses (v jumps by the bank height between neighbours)."""
+    surf = np.asarray(surf, dtype=float)
+    ok = np.isfinite(surf)
+    if ok.all():
+        return surf
+    if not ok.any():
+        return np.asarray(fallback, dtype=float)
+    i = np.arange(len(surf))
+    return np.interp(i, i[ok], surf[ok])
+
+
 def add_water(mb_of: Callable, model: TwinModel, layer: W.WaterLayer, burn: BaseGeometry, slab: Polygon,
               tile_m: float, slab_z: Callable, land_z: Callable, tiles_of: Callable, add_wall_ring: Callable) -> dict:
     """Adds the bed, the edge walls and the water surfaces (``mb_of(kind, tile)`` gives the builder); returns stats."""
@@ -199,6 +222,7 @@ def add_water(mb_of: Callable, model: TwinModel, layer: W.WaterLayer, burn: Base
                     continue
                 m = bid == k
                 surf[m] = layer.body(int(k)).surface_z(xy[m, 0], xy[m, 1])
+            vref = water_line(surf, zt_land)
             surf = np.where(np.isfinite(surf), surf, zt_land)
             # runs of segments of one class
             cls = np.where(on_rim, 2, np.where(is_quay, 1, 0))
@@ -215,7 +239,8 @@ def add_water(mb_of: Callable, model: TwinModel, layer: W.WaterLayer, burn: Base
                     seg = LineString(xy[sel])
                     cen = seg.centroid
                     kind = "quay" if c == 1 else "waterbed"
-                    add_wall_ring(mb_of(kind, _tile(cen.x, cen.y, tile_m)), seg, top, bot2, outward_right=False)
+                    add_wall_ring(mb_of(kind, _tile(cen.x, cen.y, tile_m)), seg, top, bot2, outward_right=False,
+                                  v_ref=vref[sel])   # brick courses level with the water line
                     st[("bank_wall_m", "quay_wall_m", "rim_wall_m")[c]] += float(seg.length)
                 start = i
     # the water surfaces
@@ -282,6 +307,7 @@ def water_layer_for(model: TwinModel, cache_dir, port_tile_dir=None, bgt: Option
 
     lay = W.build_layer(data["cands"], model.elevation, land_z, extent, quay_lines=data["quays"],
                         hard=hard_ground(model), measured=data["measured"], flow=data["flow"],
-                        tunnels=tunnels(model), credits=data["credits"], covered=data.get("covered"))
+                        tunnels=tunnels(model), credits=data["credits"], covered=data.get("covered"),
+                        buildings=building_footprints(model))
     lay.notes.insert(0, "sources: " + ", ".join(f"{k} {v}" for k, v in data["sources"].items()))
     return lay

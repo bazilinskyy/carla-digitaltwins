@@ -114,6 +114,19 @@ MATERIAL_PARENTS["water_still"] = [_p("Water/MI_Water_Lake")]
 MATERIAL_PARENTS["waterbed"] = [_p("Ground/MI_Dirt")]
 MATERIAL_PARENTS["quay"] = [_p("Facade/MI_Brick01"), _p("Facade/MI_Brick05_Opt")]
 
+# Real-size textures on the metric UVs (1 uv unit = 1 m; M_GeneralMaster's "Scale X"/"Scale Y" = texture tiles per
+# metre). CARLA's brick instances are tuned for their own building meshes: on the quay walls MI_Brick01 (Scale 1)
+# drew 2.8 cm courses and MI_Brick05_Opt (Scale 3) 1.1 cm ones, which aliased into a two-tone checkerboard
+# (EhvCentre's Kanaal, water62) and vertical streaks (ZurichHB's Limmat). The keys below get, for each pool member
+# named in REAL_SIZE_TILE_M, Scale X = Scale Y = 1 / (the metres one texture tile covers), counted off the texture
+# (courses per tile) at BRICK_COURSE_M a course: a 65 mm brick and its joint, about 21 cm long in these textures.
+BRICK_COURSE_M = 0.075
+REAL_SIZE_KEYS = ("quay",)
+REAL_SIZE_TILE_M = {
+    "MI_Brick01": 36 * BRICK_COURSE_M,       # T_Brick_01_d: 36 courses, ~12.5 bricks across a tile
+    "MI_Brick05_Opt": 30 * BRICK_COURSE_M,   # T_Brick_02_d: 30 courses, ~12 bricks across
+}
+
 # roofs when the twin has no aerial photo to texture them with (3DBAG roofs, see TEXTURED_PARENT)
 MATERIAL_PARENTS["roof"] = [_p("Facade/MI_Facade05"), _p("Facade/MI_Facade11"), _p("Facade/MI_Facade08")]
 
@@ -318,6 +331,18 @@ def building_variant_index(name, key, building_id, n):
     if n <= 1:
         return 0
     return _crc(name, key, building_id) % int(n)
+
+
+def real_size_scalars(key, parent_name):
+    """{"Scale X": s, "Scale Y": s} that draw ``parent_name``'s texture at its real size on a ``key`` surface (s = 1 /
+    REAL_SIZE_TILE_M), or {} when the key or the parent is not listed. Never jittered: a brick keeps its shape."""
+    if key not in REAL_SIZE_KEYS:
+        return {}
+    tile = REAL_SIZE_TILE_M.get(str(parent_name).rsplit("/", 1)[-1].split(".")[0])
+    if not tile:
+        return {}
+    s = round(1.0 / float(tile), 6)
+    return {"Scale X": s, "Scale Y": s}
 
 
 def jitter_factors(name, key, index, master):

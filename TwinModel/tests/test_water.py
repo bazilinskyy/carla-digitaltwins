@@ -269,6 +269,39 @@ def test_estimated_level_never_above_its_banks():
     assert bodies[0].level < LAND
 
 
+def test_level_stays_under_the_ground_of_a_building_on_the_edge():
+    """A building on a canal's end with its ground lower than the rest of the banks (EhvCentre's Eindhovensch Kanaal,
+    water62): a few metres of its wall are under 5 % of the edge, so the banks' rule let the water stand over its
+    ground floor. The water polygon also reached under it. Now no water inside the building and the level stands
+    BUILDING_FREEBOARD_M under the ground along it."""
+    bld = box(80, 6, 100, 30)                     # its south wall 4 m into the river's polygon
+    low = LAND - 1.2
+
+    def land(x, y):
+        x, y = np.asarray(x, float), np.asarray(y, float)
+        z = np.full(np.shape(x), LAND)
+        z[(x > 76) & (x < 104) & (y > 3)] = low   # the low ground around the building
+        return z
+    cands = [W.Candidate(RIVER, "canal", "osm")]
+    ext = box(-210, -210, 210, 210)
+    dem = _model().elevation                      # the terrain model's banks stand at LAND all round
+    old = W.build_layer(cands, dem, land, ext, res=1.0)
+    assert old.bodies[0].level > low               # before: the water over the building's ground
+    lay = W.build_layer(cands, dem, land, ext, hard=bld, buildings=bld, res=1.0)
+    b = lay.bodies[0]
+    assert not b.geometry.intersects(bld.buffer(-0.01))                # no water inside the building
+    assert b.level <= low - W.BUILDING_FREEBOARD_M + 1e-6
+    assert "buildings on its edge" in b.level_source
+    assert lay.quays.intersection(bld.boundary.buffer(0.1)).length > 15   # its wall is a quay
+    # a measured level only has to stay under the ground
+    bodies = W.cut_buildings(W.merge_bodies(cands), bld)
+    bodies[0].level, bodies[0].level_source = low + 0.5, "terrain model on the water"
+    W.clamp_levels(bodies, land, buildings=bld)
+    assert low - W.BUILDING_FREEBOARD_M < bodies[0].level <= low - 0.05 + 1e-6
+    # a building over a whole pond takes it
+    assert W.cut_buildings([W.WaterBody(0, POND)], POND.buffer(1)) == []
+
+
 # --------------------------------------------------------------------------- the export
 
 def test_without_the_step_the_slab_covers_the_river(exports):
@@ -363,6 +396,36 @@ def test_quay_walls_along_the_street_bank(exports):
     assert (distance(points(xy[:, 0], xy[:, 1]), hard) < W.QUAY_REACH_M + WM.WALL_STEP_M + 0.1).all()    # only where hard ground is
     on_bank = xy[(np.abs(xy[:, 1] - 10) < 0.01)]
     assert on_bank[:, 0].min() <= -148 and on_bank[:, 0].max() >= -11                     # the whole street bank
+
+
+def test_quay_wall_uvs_measure_up_from_the_water_line(exports):
+    """The brick quays' v is the height over the water surface (level courses, the bake's real-size bricks), u the
+    metres along the wall."""
+    _, lay, _, (wat, man) = exports
+    river = next(b for b in lay.bodies if b.kind == "river")
+    n = 0
+    for a in man["assets"]:
+        if a["kind"] != "quay":
+            continue
+        g = ue.read_glb(wat / a["file"])
+        z = ue.gltf_to_model(g["positions"].astype(float))[:, 2]
+        uv = np.asarray(g["uvs"], dtype=float)
+        near = np.abs(z - river.level) < 5.0
+        assert np.allclose(np.abs(uv[near, 1]), np.abs(z[near] - river.level), atol=0.01)
+        n += int(near.sum())
+    assert n > 0
+
+
+def test_quay_water_line_fills_vertices_outside_the_bed_grid():
+    """A wall vertex whose nearest bed cell lies outside the body takes the water line of its neighbours, not the
+    land height (that sheared the brick courses)."""
+    from twinmodel.export.water_mesh import water_line
+    surf = np.array([16.5, np.nan, 16.5, 16.5, np.nan, np.nan, 16.6])
+    land = np.full(7, 19.0)
+    v = water_line(surf, land)
+    assert np.allclose(v, [16.5, 16.5, 16.5, 16.5, 16.533333, 16.566667, 16.6], atol=1e-5)
+    assert np.allclose(water_line(np.full(3, np.nan), land[:3]), 19.0)
+    assert np.allclose(water_line(np.array([np.nan, 12.0]), land[:2]), 12.0)
 
 
 def test_manifest_water_section_and_files(exports):
