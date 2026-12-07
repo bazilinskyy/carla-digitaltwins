@@ -85,6 +85,14 @@ lengths), `ue/water/` the bodies as GeoJSON (`water.json`) and the bed grid (`be
 `coupledcarla.water` format), roads and junctions untouched. `tools/surface_gaps.py` never fills water as a gap. A twin box larger than 150 km2
 (`water_mesh.MAX_EXTENT_KM2`) gets no water step (logged; `--water on` fails instead).
 
+Walkers stay out of the water: the bed meshes carry no navigation data (`bake_level.NAV_EXCLUDED_KINDS`, the static
+mesh's `bHasNavigationData` off), so the pedestrian navigation mesh (built from blocking collision, which the
+overlap-only surface is not) has a hole where the water is instead of lying on the bed under it. Before this
+(2026-12-07) 7.05 % of AmsterdamDam's `get_random_location_from_navigation` points, 4.85 % of ZurichHB's and 0.25 % of
+EhvCentre's lay under the water; after it none. A level baked before: `python ue/water_navmesh.py --editor ...
+--uproject ... --name <Level>` turns the flag off on its bed meshes and runs `WorldPartitionNavigationDataBuilder`
+again (the navigation data chunk actors are written under new names, the old ones deleted).
+
 #### The Netherlands: national open data
 
 `--profile nl_urban` (also chosen by `auto` when the country lookup returns NL) uses the Dutch national datasets
