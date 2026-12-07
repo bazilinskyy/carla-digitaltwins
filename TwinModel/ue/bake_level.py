@@ -44,7 +44,9 @@ What it does (DESIGN.md §Baker):
                          the level, then the CarlaCrosswalkNavBuilder and
                          WorldPartitionNavigationDataBuilder World Partition builders. Without
                          the saved RecastNavMesh the server spawns an empty one and every
-                         get_random_location_from_navigation returns the origin.
+                         get_random_location_from_navigation returns the origin. The water
+                         beds give the navigation mesh nothing (NAV_EXCLUDED_KINDS), so no
+                         walker spawns or walks under the water
                          ``--no-nav-build`` keeps the volume and the RecastNavMesh but leaves the
                          builders (two more editors) to a later, separate run
   6. report              <manifest dir>/bake_report.json
@@ -86,6 +88,13 @@ NO_COLLISION_KINDS = {"marking_white", "marking_yellow"}
 # overlap-only collision profile: vehicles and walkers fall through to the bed, while world.cast_ray (an overlap
 # trace) still sees the surface, labelled Water, which is how a simulator finds the level's water height
 WATER_KINDS = {"water", "water_still"}
+# kinds kept out of the walker navigation mesh: the water beds (with their earth banks). UE builds the navigation mesh
+# from blocking collision only, so it does not see the overlap-only surface over a bed: without this the mesh lay on
+# the canal and river floors, get_random_location_from_navigation gave points there and WalkerAIController walked
+# people across the bed under the water (2026-12-07: 7 % of AmsterdamDam's navigation points). The mesh asset's
+# bHasNavigationData takes every component of it out of navigation (UStaticMesh::IsNavigationRelevant); quay walls
+# stay obstacles. A level baked before: ue/water_navmesh.py
+NAV_EXCLUDED_KINDS = {"waterbed"}
 
 
 def log(msg):
@@ -736,11 +745,24 @@ def finish_mesh(mesh, mic, kind, nanite=True):
         else:
             bs.set_editor_property("collision_trace_flag", unreal.CollisionTraceFlag.CTF_USE_COMPLEX_AS_SIMPLE)
             info["collision"] = "complex_as_simple"
+    if kind in NAV_EXCLUDED_KINDS:
+        info["navigation"] = keep_off_navmesh(mesh)
     try:
         info["triangles"] = int(mesh.get_num_triangles(0))
     except Exception:
         pass
     return info
+
+
+def keep_off_navmesh(mesh):
+    """The mesh asset gives the walker navigation mesh nothing (NAV_EXCLUDED_KINDS); False when it now has no
+    navigation data, None when the property could not be set."""
+    try:
+        mesh.set_editor_property("has_navigation_data", False)
+        return bool(mesh.get_editor_property("has_navigation_data"))
+    except Exception as exc:
+        warn("navigation data off %s: %s" % (mesh.get_name(), exc))
+        return None
 
 
 # --------------------------------------------------------------------------- Town10 look
