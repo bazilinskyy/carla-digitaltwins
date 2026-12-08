@@ -12,6 +12,14 @@ varies (RGB x 2). This module builds the master that draws it, once per level, i
     rough    = lerp(0.9, lerp(0.78, 1.0, grass roughness(uv1)), mask)
     specular = lerp(0.5, Lawn Specular, mask)                (no sky sheen on grass: part of the cyan look)
 
+With paving maps in the export (twin_materials.PAVING_SHARED, round 72) the photo part gets street-scale detail:
+
+    uvp      = world XY / Paving Tile M                      (2 m: tools/paving_textures.py's tile)
+    w        = saturate(((photo.r - photo.b) / (photo.r + photo.g + photo.b) - Clinker Redness) x 8)
+    pattern  = lerp(luma(pavers(uvp)) / Pavers Luma, luma(clinker(uvp)) / Clinker Luma, w)
+    photo'   = photo x lerp(1, pattern, Paving Detail)       (the photo's colour kept, its brightness patterned)
+    normal   = lerp(lerp(flat, paving normal(uvp), Paving Detail), grass normal, mask)
+
 The grass maps come from the export (manifest ``lawn_material``, textures/lawn/) and are imported next to the
 master; they are its texture-object defaults, so a tile's instance sets only BaseColor and Lawn Mask Tint. Not
 weather-aware (CARLA's wetness lives in M_GeneralMaster's graph): a wet lawn looks as a dry one.
@@ -94,6 +102,9 @@ def shared_textures(manifest, name, scratch):
         if not rel or not os.path.exists(os.path.join(base, rel)):
             raise RuntimeError("lawn_material.%s missing in the export" % slot)
         out[slot] = _import(os.path.join(base, rel), d, "T_Lawn_%s" % slot, srgb, comp)
+    if all(lm.get(s) and os.path.exists(os.path.join(base, lm[s])) for s in tm.PAVING_SHARED):   # optional
+        for slot, (_, srgb, comp, _) in sorted(tm.PAVING_SHARED.items()):
+            out[slot] = _import(os.path.join(base, lm[slot]), d, "T_Lawn_%s" % slot, srgb, comp)
     plain = os.path.join(scratch, "T_Lawn_plain.png")
     _plain_png(plain)
     out["plain"] = _import(plain, d, "T_Lawn_plain", False, "TC_DEFAULT")
@@ -104,10 +115,16 @@ def build_master(name, texs, scalars=None):
     """(Re)build the level's M_TwinLawn from twin_materials' parameters; returns the material."""
     d = tm.LAWN_DIR_FMT % name
     path = "%s/%s" % (d, tm.LAWN_MASTER)
-    if EAL.does_asset_exist(path):
-        EAL.delete_asset(path)
-    mat = unreal.AssetToolsHelpers.get_asset_tools().create_asset(tm.LAWN_MASTER, d, unreal.Material,
-                                                                  unreal.MaterialFactoryNew())
+    if EAL.does_asset_exist(path):      # rebuilt in place: the tiles' instances keep pointing at it
+        mat = EAL.load_asset(path)
+        MEL.delete_all_material_expressions(mat)
+    else:
+        mat = unreal.AssetToolsHelpers.get_asset_tools().create_asset(tm.LAWN_MASTER, d, unreal.Material,
+                                                                      unreal.MaterialFactoryNew())
+    paving = all(k in texs for k in tm.PAVING_SHARED)
+    scalars = dict(scalars or tm.LAWN_SCALARS)
+    if paving:
+        scalars = {**tm.PAVING_SCALARS, **scalars}
     x0, y0 = -2600, -400
 
     def node(cls, dx, dy, **props):
@@ -126,18 +143,20 @@ def build_master(name, texs, scalars=None):
 
     def scalar(pname, dy, dx=0):
         return node(unreal.MaterialExpressionScalarParameter, dx, dy, parameter_name=pname,
-                    default_value=float((scalars or tm.LAWN_SCALARS)[pname]))
+                    default_value=float(scalars[pname]))
 
     def sampler(st):
         return getattr(unreal.MaterialSamplerType, st)
 
+    shared = {**tm.LAWN_SHARED, **tm.PAVING_SHARED}
+
     def tex_object(slot, dy):
-        pname, _, _, _ = tm.LAWN_SHARED[slot]
+        pname, _, _, _ = shared[slot]
         return node(unreal.MaterialExpressionTextureObjectParameter, 300, dy, parameter_name=pname,
-                    texture=texs[slot], sampler_type=sampler(tm.LAWN_SHARED[slot][3]))
+                    texture=texs[slot], sampler_type=sampler(shared[slot][3]))
 
     def sample(obj, slot, uv, dx, dy):
-        s = node(unreal.MaterialExpressionTextureSample, dx, dy, sampler_type=sampler(tm.LAWN_SHARED[slot][3]))
+        s = node(unreal.MaterialExpressionTextureSample, dx, dy, sampler_type=sampler(shared[slot][3]))
         link(obj, "", s, "Tex")
         link(uv, "", s, "UVs")
         return s
@@ -201,12 +220,53 @@ def build_master(name, texs, scalars=None):
                  parameter_name=tm.TEXTURE_PARAMS["base_color"],
                  texture=EAL.load_asset("/Engine/EngineResources/DefaultTexture"),
                  sampler_type=unreal.MaterialSamplerType.SAMPLERTYPE_COLOR)
-    base = lerp(photo, grass, lt, 2150, -400, a_out="RGB", alpha_out="A")
+    flat = node(unreal.MaterialExpressionConstant3Vector, 1700, 1100, constant=unreal.LinearColor(0.0, 0.0, 1.0, 1.0))
+    photo_rgb, photo_out, ground_n = photo, "RGB", flat
+    if paving:      # street-scale paving detail in the photo part (module docstring)
+        ptile = binop(unreal.MaterialExpressionMultiply, scalar("Paving Tile M", -1000), const(100.0, 0, -900),
+                      150, -1000)
+        uvp = binop(unreal.MaterialExpressionDivide, xy, ptile, 300, -950)
+        luma_w = node(unreal.MaterialExpressionConstant3Vector, 1200, -1500,
+                      constant=unreal.LinearColor(0.2126, 0.7152, 0.0722, 1.0))
+        pats = []
+        for k, (kind, lname) in enumerate((("pavers", "Pavers Luma"), ("clinker", "Clinker Luma"))):
+            obj = tex_object(kind + "_d", -1700 + 300 * k)
+            smp = sample(obj, kind + "_d", uvp, 900, -1700 + 300 * k)
+            lum = binop(unreal.MaterialExpressionDotProduct, smp, luma_w, 1200, -1700 + 300 * k, a_out="RGB")
+            pats.append(binop(unreal.MaterialExpressionDivide, lum, scalar(lname, -1600 + 300 * k, 900),
+                              1400, -1700 + 300 * k))
+        # how red the photo is: (r - b) / (r + g + b), above Clinker Redness -> clinker
+        r_ = node(unreal.MaterialExpressionComponentMask, 1900, -1300, r=True, g=False, b=False, a=False)
+        b_ = node(unreal.MaterialExpressionComponentMask, 1900, -1220, r=False, g=False, b=True, a=False)
+        link(photo, "RGB", r_, "")
+        link(photo, "RGB", b_, "")
+        ones = node(unreal.MaterialExpressionConstant3Vector, 1900, -1140,
+                    constant=unreal.LinearColor(1.0, 1.0, 1.0, 1.0))
+        tot = binop(unreal.MaterialExpressionDotProduct, photo, ones, 2050, -1140, a_out="RGB")
+        tot = binop(unreal.MaterialExpressionAdd, tot, const(0.01, 2050, -1060), 2200, -1140)
+        red = binop(unreal.MaterialExpressionDivide, binop(unreal.MaterialExpressionSubtract, r_, b_, 2050, -1300),
+                    tot, 2350, -1250)
+        red = binop(unreal.MaterialExpressionSubtract, red, scalar("Clinker Redness", -1200, 2200), 2500, -1250)
+        red8 = node(unreal.MaterialExpressionMultiply, 2650, -1250, const_b=8.0)
+        link(red, "", red8, "A")
+        wcl = node(unreal.MaterialExpressionSaturate, 2800, -1250)
+        link(red8, "", wcl, "")
+        pattern = lerp(pats[0], pats[1], wcl, 2950, -1500)
+        amount = scalar("Paving Detail", -900, 2800)
+        det = node(unreal.MaterialExpressionLinearInterpolate, 3100, -1400, const_a=1.0)
+        link(pattern, "", det, "B")
+        link(amount, "", det, "Alpha")
+        photo_rgb = binop(unreal.MaterialExpressionMultiply, photo, det, 3250, -900, a_out="RGB")
+        photo_out = ""
+        nobjs = [tex_object(kind + "_n", -2300 + 200 * k) for k, kind in enumerate(("pavers", "clinker"))]
+        pn = lerp(sample(nobjs[0], "pavers_n", uvp, 900, -2300), sample(nobjs[1], "clinker_n", uvp, 900, -2100),
+                  wcl, 1700, -2200, a_out="RGB", b_out="RGB")
+        ground_n = lerp(flat, pn, amount, 1900, 1000)
+    base = lerp(photo_rgb, grass, lt, 2150 + (1300 if paving else 0), -400, a_out=photo_out, alpha_out="A")
     # normal, roughness, specular
     nrm = tex_object("normal", 1200)
     gn = sample(nrm, "normal", uv1, 900, 1200)
-    flat = node(unreal.MaterialExpressionConstant3Vector, 1700, 1100, constant=unreal.LinearColor(0.0, 0.0, 1.0, 1.0))
-    normal = lerp(flat, gn, lt, 2150, 1150, b_out="RGB", alpha_out="A")
+    normal = lerp(ground_n, gn, lt, 2150, 1150, b_out="RGB", alpha_out="A")
     rgh = tex_object("roughness", 1500)
     gr = sample(rgh, "roughness", uv1, 900, 1500)
     gr2 = node(unreal.MaterialExpressionLinearInterpolate, 1700, 1500, const_a=0.78, const_b=1.0)
@@ -237,7 +297,9 @@ def ensure_master(manifest, name, scratch):
                 return mat
         texs = shared_textures(manifest, name, scratch)
         scalars = dict(tm.LAWN_SCALARS)
-        scalars["Grass Tile M"] = float((manifest.get("lawn_material") or {}).get("tile_m") or scalars["Grass Tile M"])
+        lm = manifest.get("lawn_material") or {}
+        scalars["Grass Tile M"] = float(lm.get("tile_m") or scalars["Grass Tile M"])
+        scalars.update({k: float(v) for k, v in (lm.get("paving_scalars") or {}).items()})
         return build_master(name, texs, scalars)
     except Exception as exc:  # noqa: BLE001
         unreal.log_warning("[twin_lawn] lawn master unavailable (%s): lawns keep the photo" % exc)

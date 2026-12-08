@@ -150,7 +150,8 @@ TEXTURED_SCALARS = {"Scale X": 1.0, "Scale Y": 1.0}
 # content (Carla/Static/*/Twins/<Name>, e.g. bake42's backup and the package jobs' level copies) takes it along.
 LAWN_DIR_FMT = "/Game/Carla/Static/Lawn/Twins/%s"
 LAWN_MASTER = "M_TwinLawn"
-LAWN_VERSION = "1"            # bump when the graph changes: the bake rebuilds a master with another version
+LAWN_VERSION = "2"            # bump when the graph changes: the bake rebuilds a master with another version
+                              # (2: paving detail in the photo part, PAVING_SHARED; 2026-12-07)
 LAWN_TEXTURE_PARAM = "Lawn Mask Tint"
 LAWN_SHARED = {  # manifest lawn_material slot -> (texture object parameter, sRGB, compression, sampler type)
     "albedo": ("Grass Albedo", True, "TC_DEFAULT", "SAMPLERTYPE_COLOR"),
@@ -160,6 +161,23 @@ LAWN_SHARED = {  # manifest lawn_material slot -> (texture object parameter, sRG
 }
 LAWN_SCALARS = {"Grass Tile M": 1.6, "Macro A M": 23.0, "Macro B M": 71.0, "Lawn Specular": 0.3}
 TEXTURE_PARAMS["lawn"] = LAWN_TEXTURE_PARAM
+# Street-scale detail in the photo part of the ground (realism round 72, 2026-12-07): seen from the street a 8-25 cm
+# aerial texel is a smear (sandy, blurred paving), so the master multiplies the photo's colour by the brightness of a
+# generated paving (tools/paving_textures.py: red clinkers where the photo is red-brown, grey concrete pavers
+# elsewhere) at its real size, and takes the paving's normal. Only the brightness pattern (mean 1: the texture's
+# luma divided by its mean) is used, so the photo's colour stays and from above (mip-mapped) nothing changes.
+# Optional: an export without these maps (before round 72) bakes its master without the detail.
+PAVING_SHARED = {   # manifest lawn_material slot -> (texture object parameter, sRGB, compression, sampler type)
+    "clinker_d": ("Clinker Albedo", True, "TC_DEFAULT", "SAMPLERTYPE_COLOR"),
+    "clinker_n": ("Clinker Normal", False, "TC_NORMALMAP", "SAMPLERTYPE_NORMAL"),
+    "pavers_d": ("Pavers Albedo", True, "TC_DEFAULT", "SAMPLERTYPE_COLOR"),
+    "pavers_n": ("Pavers Normal", False, "TC_NORMALMAP", "SAMPLERTYPE_NORMAL"),
+}
+# Paving Tile M: the textures' size (paving_textures.TILE_M); Paving Detail: share of the brightness pattern and
+# normal (0 = the photo as before); Clinker Redness: (R - B) / (R + G + B) of the photo above which it is clinker
+# (red clinker 0.37, grey pavers 0.03); Clinker/Pavers Luma: the textures' mean linear luma (set from the export).
+PAVING_SCALARS = {"Paving Tile M": 2.0, "Paving Detail": 0.85, "Clinker Redness": 0.12, "Clinker Luma": 0.07,
+                  "Pavers Luma": 0.2}
 
 
 def is_lawn(entry):

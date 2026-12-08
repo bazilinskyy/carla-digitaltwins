@@ -284,6 +284,8 @@ def lawn_material(out: Path, src: dict) -> dict:
         from PIL import Image
         Image.fromarray(lawn.macro_noise(), "L").save(macro, optimize=True)
     entry["macro"] = "textures/lawn/" + macro.name
+    import paving_textures
+    entry.update(paving_textures.paving_detail(d))
     return entry
 
 

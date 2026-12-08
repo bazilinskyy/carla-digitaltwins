@@ -10,6 +10,7 @@ import zipfile
 from pathlib import Path
 
 import numpy as np
+import pytest
 from scipy import ndimage
 
 from twinmodel.export import lawn
@@ -210,3 +211,39 @@ def test_twin_materials_lawn_parameters_match_the_bake():
     assert '("never_stream", True)' in lawn_src and "twin_lawn.configure_texture(tex)" in src
     fix = (UE / "twin_textures_never_stream.py").read_text()
     assert '"/Game/Carla/Maps/Twins"' in fix and "never_stream" in fix
+
+
+def test_paving_detail_maps_are_generated_with_their_luma(tmp_path):
+    """Round 72: the photo part of the ground gets a generated paving's brightness pattern (mean 1 after dividing by
+    the texture's mean linear luma) and normal; the maps come from tools/paving_textures.py, nothing from imagery."""
+    pt = _tool("paving_textures")
+    e = pt.paving_detail(tmp_path, px=128)
+    for slot in ("clinker_d", "clinker_n", "pavers_d", "pavers_n"):
+        assert (tmp_path / Path(e[slot]).name).exists() and e[slot].startswith("textures/lawn/")
+    sc = e["paving_scalars"]
+    assert sc["Paving Tile M"] == pt.TILE_M
+    assert 0.05 < sc["Clinker Luma"] < sc["Pavers Luma"] < 0.4      # red clinker darker than grey pavers
+    assert pt.linear_luma(np.full((4, 4, 3), 255, np.uint8)) == pytest.approx(1.0)
+    assert pt.linear_luma(np.full((4, 4, 3), 0, np.uint8)) == 0.0
+    again = pt.paving_detail(tmp_path, px=128)      # kept, not drawn again
+    assert again == e
+
+
+def test_lawn_master_draws_the_paving_detail_when_the_export_has_it():
+    sys.path.insert(0, str(UE))
+    import twin_materials as tm
+    assert set(tm.PAVING_SHARED) == {"clinker_d", "clinker_n", "pavers_d", "pavers_n"}
+    assert not set(tm.PAVING_SHARED) & set(tm.LAWN_SHARED)       # optional: an older export bakes without it
+    assert tm.LAWN_VERSION == "2"
+    assert 0 < tm.PAVING_SCALARS["Paving Detail"] <= 1
+    lawn_src = (UE / "twin_lawn.py").read_text()
+    for pname, *_ in tm.PAVING_SHARED.values():
+        assert pname in json.dumps(tm.PAVING_SHARED)
+    for p in ("Paving Tile M", "Paving Detail", "Clinker Redness", "Clinker Luma", "Pavers Luma"):
+        assert p in lawn_src or p in json.dumps(tm.PAVING_SCALARS)
+    # rebuilt in place, so the tiles' instances keep their parent (twin_ground_detail.py repairs baked levels)
+    assert "delete_all_material_expressions" in lawn_src and "EAL.delete_asset(path)" not in lawn_src
+    fix = (UE / "twin_ground_detail.py").read_text()
+    assert "build_master" in fix and "PAVING_SHARED" in fix
+    gp = (Path(__file__).resolve().parents[1] / "tools" / "ground_photo.py").read_text()
+    assert "paving_textures.paving_detail(d)" in gp

@@ -242,6 +242,32 @@ def write(style: str, out_dir: Path, prefix: str, px: int = 2048) -> dict:
     return names
 
 
+def paving_detail(d: Path, px: int = 1024) -> dict:
+    """The generated paving maps of the ground's street-scale detail (ue/twin_lawn.py, twin_materials.PAVING_SHARED):
+    clinker and concrete pavers from tools/paving_textures.py (nothing from imagery), written into ``d`` once, and
+    their mean linear luma (the master divides by it: a brightness pattern of mean 1). Returns the lawn_material keys."""
+    out, lum = {}, {}
+    for style in ("clinker", "pavers"):
+        dp, np_ = d / f"T_Paving_{style}_d.png", d / f"T_Paving_{style}_n.png"
+        if not dp.exists() or not np_.exists():
+            col, nrm, _ = render(style, px)
+            Image.fromarray(col).save(dp, optimize=True)
+            Image.fromarray(nrm).save(np_, optimize=True)
+        lum[style] = linear_luma(np.asarray(Image.open(dp).convert("RGB")))
+        out[f"{style}_d"], out[f"{style}_n"] = "textures/lawn/" + dp.name, "textures/lawn/" + np_.name
+    out["paving_tile_m"] = TILE_M
+    out["paving_scalars"] = {"Clinker Luma": round(lum["clinker"], 5), "Pavers Luma": round(lum["pavers"], 5),
+                             "Paving Tile M": TILE_M}
+    return out
+
+
+def linear_luma(rgb) -> float:
+    """Mean linear-light luma (Rec. 709) of an sRGB uint8 image: what a shader reads from an sRGB texture."""
+    c = np.asarray(rgb, np.float64) / 255.0
+    lin = np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
+    return float((lin @ np.array([0.2126, 0.7152, 0.0722])).mean())
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("out")
