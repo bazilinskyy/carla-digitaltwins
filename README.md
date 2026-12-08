@@ -149,6 +149,25 @@ above stays; clinker where the photo is reddish ((r - b) / (r + g + b) above 0.1
 (maps with `--maps DIR` outside the editor, then the same script in a commandlet rebuilds each level's
 `M_TwinLawn` in place; `--off` sets the share to 0).
 
+**Asphalt on the photo ground (2026-12-08, realism round 73).** Pavers everywhere also put joints on asphalt
+car parks, service yards and paths. A third surface, a jointless grey asphalt (fine 2-8 mm aggregate, faint
+mottling, a few hairline and sealed cracks; `paving_textures.py` style `asphalt`, a 4 m tile sampled twice, turned
+and scaled, against tiling; luma only with mean 1 and its normal, like the pavers), is drawn where the ground is
+asphalt. The aerial photo cannot tell grey asphalt from grey pavers: measured on the seven twins against OSM surface
+tags, the best photo rule (linear luma and 2 m local contrast) had a balanced accuracy of 0.62 held out per twin
+(0.48-0.71) and an asphalt precision of 0.63, and the classes' brightness even flips between cities. So the choice
+comes from OSM: `tools/ground_surface.py` turns surface-tagged areas (car parks, `area:highway`, squares,
+multipolygons) and highway lines (buffered to `width` or a default per type; smaller features painted over larger
+ones; features without a known surface paint nothing) into one small texture per ground tile
+(`T_<Name>_ground_<x>_<y>_s.png`, 512 px, R = asphalt, G = surface known), which the tile's lawn instance samples as
+`Ground Surface` with the photo's UVs. Unknown ground (no tag, about 92 % of the photo ground on the European
+twins) keeps round 72's rule: clinker where red, pavers elsewhere. `ground_photo.py` writes the textures into new
+exports (`--no-surface`: without); baked levels get them in place:
+`python tools/ground_surface.py EXPORT/ue --out SDIR`, then the commandlet
+`ue/twin_ground_detail.py --maps DIR --surface SDIR [Name ...]` (rebuilds `M_TwinLawn`, imports the asphalt maps and
+the tiles' surface textures, and sets them on `MI_<Name>_ground_<x>_<y>`). A level without the asphalt maps keeps
+round 72's graph; `--off` still sets every surface's share to 0.
+
 **Photo colour (2026-11-29).** An aerial photo is taken through a kilometre of air and lit by its own sun, and as
 albedo that showed: GSI's hazy Shibuya photo (black level 54/72/84, blue the highest) rendered the plaza pale
 blue, and the shadow lift, with a gain per channel up to 2.6, turned EhvCentre's rail yard and dark asphalt (never

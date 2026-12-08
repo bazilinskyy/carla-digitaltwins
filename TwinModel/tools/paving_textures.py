@@ -6,6 +6,9 @@
 * ``pavers``: grey concrete paving blocks (betonstraatstenen elsewhere: paving_stones outside NL), same bond.
 * ``sett``: granite setts about 15 x 10 cm in courses across the road (random lengths, staggered joints), grey with
   blue-grey and brown-grey stones, wider 8 mm joints, rounded tops.
+* ``asphalt``: grey asphalt concrete (the car parks, service yards and paths of a twin's photo ground, round 73): a
+  fine aggregate of 2-8 mm chippings in a dark binder, faint wear mottling and a few hairline and sealed cracks; no
+  joints. Drawn on a 4 m tile (ASPHALT_TILE_M) so its mottling does not repeat at a paver's period.
 * ``red_asphalt``: Dutch red cycle-path asphalt (rood asfalt: an iron-oxide red binder with mostly red and some grey
   chippings, 0-8 mm), worn a little browner in the wheel tracks; no stones, a fine aggregate (tools/cycle_paths.py).
 
@@ -23,6 +26,7 @@ import numpy as np
 from PIL import Image
 
 TILE_M = 2.0      # one texture tile covers 2 x 2 m (road_paving.py writes UVs as metres / TILE_M)
+ASPHALT_TILE_M = 4.0    # the ground detail's asphalt tile (paving_detail): larger, its mottling must not grid
 
 STYLES = {
     # base RGB (0-255), per-stone spread (value, hue), joint RGB, joint width (m), roughness, bevel (m)
@@ -32,6 +36,9 @@ STYLES = {
     "pavers": {"rgb": (128, 126, 120), "spread": (0.10, 0.01), "joint": (104, 100, 92), "joint_m": 0.003,
                "rough": 0.86, "bevel_m": 0.005, "unit_m": 0.1, "bond": "herringbone",
                "mix": [((116, 114, 110), 0.2), ((138, 134, 126), 0.15)]},
+    "asphalt": {"rgb": (78, 78, 76), "spread": (0.035, 0.0), "joint": (0, 0, 0), "joint_m": 0.0,
+                "rough": 0.9, "bevel_m": 0.002, "unit_m": 0.1, "bond": "asphalt", "cracks": 5,
+                "mix": [((110, 108, 104), 0.30), ((60, 60, 60), 0.22), ((132, 128, 122), 0.08)]},
     "red_asphalt": {"rgb": (136, 62, 52), "spread": (0.05, 0.02), "joint": (0, 0, 0), "joint_m": 0.0,
                     "rough": 0.86, "bevel_m": 0.002, "unit_m": 0.1, "bond": "asphalt",
                     "mix": [((96, 88, 84), 0.10), ((160, 84, 70), 0.18), ((112, 48, 42), 0.22)]},
@@ -109,12 +116,13 @@ def courses(x, y, n_units, seed):
     return a, row, np.zeros(x.shape, bool), u, v, w, np.ones_like(x)
 
 
-def render(style: str, px: int = 2048, seed: int | None = None):
-    """(base colour uint8 HxWx3, normal uint8, orm uint8) of one 2 x 2 m tile."""
+def render(style: str, px: int = 2048, seed: int | None = None, tile_m: float = TILE_M):
+    """(base colour uint8 HxWx3, normal uint8, orm uint8) of one tile_m x tile_m tile (asphalt styles only: the
+    stone bonds are drawn on TILE_M)."""
     st = STYLES[style]
     seed = zlib.crc32(style.encode()) if seed is None else seed
     if st["bond"] == "asphalt":
-        return _asphalt(st, px, seed)
+        return _asphalt(st, px, seed, tile_m)
     n_units = TILE_M / st["unit_m"]
     t = (np.arange(px) + 0.5) / px * n_units
     x, y = np.meshgrid(t, t)
@@ -175,11 +183,40 @@ def render(style: str, px: int = 2048, seed: int | None = None):
     return base_color, normal, orm
 
 
-def _asphalt(st: dict, px: int, seed: int):
+def _cracks(px: int, n: int, rng, m_per_px: float):
+    """Darkening factor (px x px, 1 = none) of n seamless cracks: random walks a few metres long (hairline, 1-2 mm,
+    or sealed with bitumen, 8-15 mm), drawn modulo the tile so they wrap."""
+    out = np.ones((px, px))
+    for k in range(n):
+        sealed = k % 2 == 1
+        width = (0.012 if sealed else 0.002) / m_per_px
+        depth = 0.55 if sealed else 0.7
+        length = rng.uniform(0.8, 2.5) / m_per_px
+        x, y = rng.uniform(0, px, 2)
+        ang = rng.uniform(0, 2 * np.pi)
+        steps = max(int(length / max(width, 1.0)), 8)
+        step = length / steps
+        for _ in range(steps):
+            ang += rng.normal(0, 0.25)
+            x, y = x + step * np.cos(ang), y + step * np.sin(ang)
+            r = max(width / 2, 0.5)
+            i0, i1 = int(np.floor(y - r)), int(np.ceil(y + r))
+            j0, j1 = int(np.floor(x - r)), int(np.ceil(x + r))
+            for i in range(i0, i1 + 1):
+                for j in range(j0, j1 + 1):
+                    d = np.hypot(i - y, j - x)
+                    a = np.clip(r + 0.5 - d, 0, 1)
+                    if a > 0:
+                        out[i % px, j % px] = min(out[i % px, j % px], 1 - (1 - depth) * a)
+    return out
+
+
+def _asphalt(st: dict, px: int, seed: int, tile_m: float = TILE_M):
     """An asphalt tile: chippings (a few mm, coloured from the style's mix) in a binder of the base colour, seamless
-    (every pattern wraps at the tile edge), slight wear patches; the normal from the chippings' relief."""
+    (every pattern wraps at the tile edge), slight wear patches, the style's cracks; the normal from the chippings'
+    relief."""
     rng = np.random.default_rng(seed)
-    m_per_px = TILE_M / px
+    m_per_px = tile_m / px
 
     def blur(a, r):         # seamless box blur (wraps)
         out = a.copy()
@@ -215,8 +252,13 @@ def _asphalt(st: dict, px: int, seed: int):
     wear = 0.5 * np.sin(x + ph[0]) * np.sin(2 * y + ph[1]) + 0.5 * np.sin(2 * x + ph[2]) * np.sin(y + ph[3])
     col *= (1 + st["spread"][0] * wear)[..., None]
     col[..., 2] *= 1 + st["spread"][1] * wear                 # worn spots a little browner
+    crack = _cracks(px, st.get("cracks", 0), rng, m_per_px) if st.get("cracks") else None
+    if crack is not None:
+        col *= crack[..., None]
     base_color = np.clip(col, 0, 255).astype(np.uint8)
     height = np.clip(chips, -1.5, 2.5) * 0.4
+    if crack is not None:
+        height -= (1 - crack) * 2.0                           # the cracks are grooves
     hscale = st["bevel_m"]
     gx = (np.roll(height, -1, 1) - np.roll(height, 1, 1)) * hscale / (2 * m_per_px)
     gy = (np.roll(height, -1, 0) - np.roll(height, 1, 0)) * hscale / (2 * m_per_px)
@@ -244,20 +286,21 @@ def write(style: str, out_dir: Path, prefix: str, px: int = 2048) -> dict:
 
 def paving_detail(d: Path, px: int = 1024) -> dict:
     """The generated paving maps of the ground's street-scale detail (ue/twin_lawn.py, twin_materials.PAVING_SHARED):
-    clinker and concrete pavers from tools/paving_textures.py (nothing from imagery), written into ``d`` once, and
-    their mean linear luma (the master divides by it: a brightness pattern of mean 1). Returns the lawn_material keys."""
+    clinker, concrete pavers and (round 73) grey asphalt from tools/paving_textures.py (nothing from imagery),
+    written into ``d`` once, and their mean linear luma (the master divides by it: a brightness pattern of mean 1). Returns the lawn_material keys."""
     out, lum = {}, {}
-    for style in ("clinker", "pavers"):
+    for style in ("clinker", "pavers", "asphalt"):
         dp, np_ = d / f"T_Paving_{style}_d.png", d / f"T_Paving_{style}_n.png"
         if not dp.exists() or not np_.exists():
-            col, nrm, _ = render(style, px)
+            col, nrm, _ = render(style, px, tile_m=ASPHALT_TILE_M if style == "asphalt" else TILE_M)
             Image.fromarray(col).save(dp, optimize=True)
             Image.fromarray(nrm).save(np_, optimize=True)
         lum[style] = linear_luma(np.asarray(Image.open(dp).convert("RGB")))
         out[f"{style}_d"], out[f"{style}_n"] = "textures/lawn/" + dp.name, "textures/lawn/" + np_.name
     out["paving_tile_m"] = TILE_M
     out["paving_scalars"] = {"Clinker Luma": round(lum["clinker"], 5), "Pavers Luma": round(lum["pavers"], 5),
-                             "Paving Tile M": TILE_M}
+                             "Paving Tile M": TILE_M, "Asphalt Luma": round(lum["asphalt"], 5),
+                             "Asphalt Tile M": ASPHALT_TILE_M}
     return out
 
 

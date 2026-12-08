@@ -234,7 +234,7 @@ def test_lawn_master_draws_the_paving_detail_when_the_export_has_it():
     import twin_materials as tm
     assert set(tm.PAVING_SHARED) == {"clinker_d", "clinker_n", "pavers_d", "pavers_n"}
     assert not set(tm.PAVING_SHARED) & set(tm.LAWN_SHARED)       # optional: an older export bakes without it
-    assert tm.LAWN_VERSION == "2"
+    assert tm.LAWN_VERSION == "3"      # 3: asphalt (round 73)
     assert 0 < tm.PAVING_SCALARS["Paving Detail"] <= 1
     lawn_src = (UE / "twin_lawn.py").read_text()
     for pname, *_ in tm.PAVING_SHARED.values():
@@ -247,3 +247,120 @@ def test_lawn_master_draws_the_paving_detail_when_the_export_has_it():
     assert "build_master" in fix and "PAVING_SHARED" in fix
     gp = (Path(__file__).resolve().parents[1] / "tools" / "ground_photo.py").read_text()
     assert "paving_textures.paving_detail(d)" in gp
+
+
+def test_paving_detail_has_a_jointless_asphalt_on_its_own_tile(tmp_path):
+    """Round 73: the third surface of the photo ground, grey asphalt, generated like the pavers (luma of mean 1 after
+    dividing by the texture's mean) on a 4 m tile, without joints."""
+    pt = _tool("paving_textures")
+    e = pt.paving_detail(tmp_path, px=256)
+    for slot in ("asphalt_d", "asphalt_n"):
+        assert (tmp_path / Path(e[slot]).name).exists() and e[slot].startswith("textures/lawn/")
+    sc = e["paving_scalars"]
+    assert sc["Asphalt Tile M"] == pt.ASPHALT_TILE_M == 4.0
+    assert 0.03 < sc["Asphalt Luma"] < sc["Pavers Luma"]           # darker than the concrete pavers
+    from PIL import Image
+    lum = np.asarray(Image.open(tmp_path / Path(e["asphalt_d"]).name).convert("L"), np.float64)
+    # no joints: no row or column is a dark line (the pavers' joints are), and the grain is fine
+    assert lum.mean(axis=0).min() > 0.8 * lum.mean() and lum.mean(axis=1).min() > 0.8 * lum.mean()
+    assert 0.05 < lum.std() / lum.mean() < 0.4
+    # seamless: the wrap-around step is no larger than any other neighbour step
+    step = np.abs(np.diff(lum, axis=1)).mean()
+    assert np.abs(lum[:, 0] - lum[:, -1]).mean() < 1.5 * step
+
+
+def _surface_data():
+    """A synthetic Overpass answer in lon/lat = model metres (identity frame)."""
+    nodes, ways, rels = {}, [], []
+
+    def ring(nid0, pts):
+        ids = []
+        for k, (x, y) in enumerate(pts):
+            nodes[nid0 + k] = (x, y)
+            ids.append(nid0 + k)
+        return ids
+
+    lot = ring(100, [(10, 10), (90, 10), (90, 60), (10, 60)])
+    ways.append({"type": "way", "id": 1, "nodes": lot + [lot[0]],
+                 "tags": {"amenity": "parking", "surface": "asphalt"}})
+    path = ring(200, [(50, 0), (50, 100)])                           # a paved footway across the car park
+    ways.append({"type": "way", "id": 2, "nodes": path, "tags": {"highway": "footway", "surface": "paving_stones"}})
+    bare = ring(300, [(120, 10), (180, 10), (180, 60), (120, 60)])  # a car park without a surface: unknown
+    ways.append({"type": "way", "id": 3, "nodes": bare + [bare[0]], "tags": {"amenity": "parking"}})
+    outer = ring(400, [(10, 110), (110, 110), (110, 190), (10, 190)])
+    inner = ring(500, [(40, 130), (80, 130), (80, 170), (40, 170)])
+    ways.append({"type": "way", "id": 4, "nodes": outer + [outer[0]], "tags": {}})
+    ways.append({"type": "way", "id": 5, "nodes": inner + [inner[0]], "tags": {}})
+    rels.append({"type": "relation", "id": 9, "tags": {"type": "multipolygon", "place": "square", "surface": "sett"},
+                 "members": [{"type": "way", "ref": 4, "role": "outer"}, {"type": "way", "ref": 5, "role": "inner"}]})
+    loop = ring(600, [(130, 120), (190, 120), (190, 180), (130, 180)])   # a closed road loop is a line, not an area
+    ways.append({"type": "way", "id": 6, "nodes": loop + [loop[0]],
+                 "tags": {"highway": "service", "surface": "asphalt", "width": "4"}})
+    els = [{"type": "node", "id": i, "lon": float(x), "lat": float(y)} for i, (x, y) in nodes.items()]
+    return {"elements": els + ways + rels}
+
+
+def test_ground_surface_from_osm_areas_and_lines():
+    gs = _tool("ground_surface")
+    assert gs.surface_class({"surface": "asphalt"}) == 1 and gs.surface_class({"surface": "concrete"}) == 1
+    assert gs.surface_class({"surface": "paving_stones"}) == 2 and gs.surface_class({"surface": "sett"}) == 2
+    assert gs.surface_class({"surface": "paving_stones:30"}) == 2
+    assert gs.surface_class({"amenity": "parking"}) == 0 and gs.surface_class({"surface": "gravel"}) == 0
+    shapes = gs.surface_shapes(_surface_data(), lambda lon, lat: (np.asarray(lon), np.asarray(lat)))
+    assert len(shapes) == 4                       # the untagged car park paints nothing
+    cls = gs.raster(shapes, 0.0, 200.0, 1.0, 200, 200)       # row 0 at y = 200 (north)
+
+    def at(x, y):
+        return int(cls[int(200 - y), int(x)])
+    assert at(25, 35) == 1 and at(80, 20) == 1    # the asphalt car park
+    assert at(50.4, 35) == 2                      # the footway over it wins (painted after the areas)
+    assert at(150, 35) == 0                       # untagged car park: unknown
+    assert at(20, 150) == 2 and at(60, 150) == 0  # the square's setts, not in its hole
+    assert at(131, 150) == 1 and at(160, 150) == 0     # the closed road loop is a 4 m line, its inside unknown
+    px = gs.pack(cls)
+    assert px.shape == (200, 200, 3) and px.dtype == np.uint8
+    assert (px[..., 0] == np.where(cls == 1, 255, 0)).all() and (px[..., 1] == np.where(cls > 0, 255, 0)).all()
+
+
+def test_ground_surface_tiles_follow_the_photo_tiles(tmp_path):
+    """The surface texture of tile (x, y) covers the same 250 m as its photo (row 0 north), and build_into gives each
+    photo tile entry its "surface" slot (bake_level sets it on the lawn instance as "Ground Surface")."""
+    gs = _tool("ground_surface")
+    man = {"name": "Synth", "tile_m": 100.0, "bbox_wgs84": [0, 0, 0, 0],
+           "geo_reference": "+proj=tmerc +lat_0=0 +lon_0=0 +k=1 +x_0=0 +y_0=0 +datum=WGS84 +units=m +no_defs"}
+    from pyproj import Transformer
+    tr = Transformer.from_crs("+proj=tmerc +lat_0=0 +lon_0=0 +k=1 +x_0=0 +y_0=0 +datum=WGS84 +units=m +no_defs",
+                              "EPSG:4326", always_xy=True)
+    data = _surface_data()
+    for e in data["elements"]:
+        if e["type"] == "node":
+            e["lon"], e["lat"] = tr.transform(e["lon"], e["lat"])
+    textured = {(0, 0): {"base_color": "textures/a.jpg"}, (1, 1): {"base_color": "textures/b.jpg"}}
+    stats = gs.build_into(tmp_path, man, textured, px=100, data=data)
+    assert textured[(0, 0)]["surface"] == "textures/T_Synth_ground_0_0_s.png"
+    assert man["stats"]["ground_surface"]["tiles"] == 2 and 0 < stats["asphalt"] < 1
+    from PIL import Image
+    t00 = np.asarray(Image.open(tmp_path / "textures" / "T_Synth_ground_0_0_s.png"))
+    assert t00[100 - 35, 25, 0] == 255 and t00[100 - 35, 25, 1] == 255      # car park at (25, 35): asphalt
+    assert t00[100 - 95, 25, 1] == 0                                        # (25, 95): nothing known
+    t11 = np.asarray(Image.open(tmp_path / "textures" / "T_Synth_ground_1_1_s.png"))
+    assert t11[200 - 150, 131 - 100, 0] == 255                              # the loop road at (131, 150)
+
+
+def test_lawn_master_draws_asphalt_where_the_ground_surface_says():
+    sys.path.insert(0, str(UE))
+    import twin_materials as tm
+    assert set(tm.ASPHALT_SHARED) == {"asphalt_d", "asphalt_n"}
+    assert not set(tm.ASPHALT_SHARED) & (set(tm.PAVING_SHARED) | set(tm.LAWN_SHARED))
+    assert tm.TEXTURE_PARAMS["surface"] == tm.SURFACE_PARAM == "Ground Surface"
+    assert {"Asphalt Tile M", "Asphalt Luma"} <= set(tm.PAVING_SCALARS)
+    lawn_src = (UE / "twin_lawn.py").read_text()
+    assert "tm.SURFACE_PARAM" in lawn_src and "nosurface" in lawn_src and "ASPHALT_SHARED" in lawn_src
+    # optional: maps without the asphalt build round 72's graph; --off still zeroes the share of all three
+    assert 'asphalt = paving and all(k in texs for k in tm.ASPHALT_SHARED)' in lawn_src
+    src = (UE / "bake_level.py").read_text()
+    assert '"surface": (False, "TC_DEFAULT")' in src and '("base_color", "lawn", "surface")' in src
+    fix = (UE / "twin_ground_detail.py").read_text()
+    assert "--surface" in fix and "set_material_instance_texture_parameter_value" in fix and "ASPHALT_SHARED" in fix
+    gp = (Path(__file__).resolve().parents[1] / "tools" / "ground_photo.py").read_text()
+    assert "ground_surface.build_into" in gp and "--no-surface" in gp

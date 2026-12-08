@@ -389,6 +389,8 @@ def main(argv=None):
     ap.add_argument("--preview", action="store_true", help="also write ground_photo/preview.jpg (all tiles, small)")
     ap.add_argument("--verges", action="store_true",
                     help="also verges with --no-lawn (kind verge; with the lawn material they are always included)")
+    ap.add_argument("--no-surface", action="store_true",
+                    help="no OSM ground surface (tools/ground_surface.py): pavers or clinker everywhere (round 72)")
     ap.add_argument("--no-lawn", action="store_true",
                     help="no lawn material: the photo is the lawn (before 2026-11-28)")
     ap.add_argument("--no-balance", action="store_true",
@@ -520,6 +522,13 @@ def main(argv=None):
     if args.only:
         print("probe only: %s" % json.dumps(per_tile))
         return 0
+    if grass is not None and textured and not args.no_surface:     # asphalt where OSM says so (round 73)
+        import ground_surface
+        try:
+            surf = ground_surface.build_into(out, man, textured, cache)
+            print("ground surface: %s" % json.dumps(surf))
+        except Exception as exc:  # noqa: BLE001 - fails soft: the tiles keep round 72's pavers or clinker
+            print("ground surface unavailable (%s): pavers or clinker everywhere" % exc)
     n = apply(man, out, textured, tile_m, kinds)
     bal = None if args.no_balance else balance_tiles(out, man, textured, quality=args.quality)
     man["stats"]["ground_photo"] = {

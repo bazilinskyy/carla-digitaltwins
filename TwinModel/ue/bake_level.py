@@ -293,6 +293,7 @@ TEXTURE_SETTINGS = {  # manifest texture slot -> (sRGB, compression)
     "orm": (False, "TC_MASKS"),
     "windows": (False, "TC_BC7"),   # night mask: rank and tint per window need more than BC1's 5-6 bits
     "lawn": (False, "TC_DEFAULT"),  # lawn mask (A) + grass tint (RGB / 2): linear, BC3 (twin_lawn.py)
+    "surface": (False, "TC_DEFAULT"),   # ground surface (R asphalt, G known; tools/ground_surface.py): linear
 }
 
 
@@ -549,9 +550,9 @@ def make_textured_instances(name, manifest, keys, mat_dir, tex_dir, window_hour=
             mic, night if lights else (lawn_master if lawn else parent))
         tex_entries = []
         for slot, pname in sorted(twin_materials.TEXTURE_PARAMS.items()):
-            if (slot == "windows" and not lights) or (slot == "lawn" and not lawn):
+            if (slot == "windows" and not lights) or (slot in ("lawn", "surface") and not lawn):
                 continue
-            if lawn and slot not in ("base_color", "lawn"):
+            if lawn and slot not in ("base_color", "lawn", "surface"):
                 continue
             tex = texs.get(entry.get(slot))
             if tex is None:
