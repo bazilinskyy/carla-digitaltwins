@@ -246,13 +246,15 @@ def test_japanese_styles_by_use_and_height():
     flats = styles(uses={"residential": 1}, height_m=24)
     assert flats <= {"jp_mansion", "jp_tile", "jp_concrete"} and "jp_mansion" in flats
     towers = styles(uses={"office": 1}, height_m=60)
-    assert {"office_glass", "jp_office"} <= towers and "render_modern" not in towers
-    assert styles(uses={"residential": 1}, height_m=7) <= {"jp_tile", "render_modern", "jp_concrete"}
+    # Japan draws curtain walls and houses in its own look (facades.REGION_STYLES, round 73)
+    assert {"jp_curtain", "jp_office"} <= towers and not towers & {"render_modern", "office_glass"}
+    assert styles(uses={"residential": 1}, height_m=7) <= {"jp_tile", "jp_house", "jp_concrete"}
     # a shop floor in Japan is the signboard front; elsewhere the plain shopfront
     assert fc.shop_style("jp") == "shopfront_jp" and fc.shop_style("nl") == "shopfront"
     assert fc.classify(fc.BuildingInfo(id="s", uses={"retail": 1}, height_m=4.0, area_m2=80, region="jp"))[0] == \
         "shopfront_jp"
-    assert all(fc.BLANK_OF[s] == "blank_concrete" for s in ("jp_tile", "jp_mansion", "jp_office", "jp_concrete"))
+    assert all(fc.BLANK_OF[s] == "blank_concrete" for s in ("jp_tile", "jp_mansion", "jp_office", "jp_concrete",
+                                                             "jp_curtain", "jp_house"))
     assert fc.blank_of("office_glass", "jp") == "blank_concrete" and fc.blank_of("office_glass", "nl") == "blank_brick"
     assert fc.classify(fc.BuildingInfo(id="h", height_m=3.0, area_m2=20, region="jp"))[0] == "blank_concrete"
 
@@ -331,3 +333,36 @@ def test_an_export_without_its_builds_terrain_keeps_its_buildings_in_place(tmp_p
     assert rb.keep_bases([moved, new], man) == 1
     assert moved.ground == 410.3 and abs(moved.surfaces[0][0][0][0, 2] - 410.3) < 1e-9 and moved.roof_z == 419.3
     assert new.ground == 400.0                                           # a new building: the grid places it
+
+
+def test_japanese_neighbours_get_different_variants(tmp_path):
+    # Tokyo is rebuilt plot by plot: touching blocks of one style get different variants (colour, window layout,
+    # shop front); outside NEIGHBOUR_VARIETY_REGIONS (a Dutch terrace built in one go) the stable pick stays
+    def row(region):
+        blds = []
+        for k in range(8):
+            x0 = 12.0 * k
+            blds.append(rb.RealBuilding(id="R%d" % k, surfaces=_box(x0, 0, x0 + 12, 15, 0.0, 20.0),
+                                        poly=Polygon([(x0, 0), (x0 + 12, 0), (x0 + 12, 15), (x0, 15)]),
+                                        ground=0.0, height=20.0, uses={"residential": 1}, region=region))
+        build = tmp_path / region
+        (build / "ue" / "meshes").mkdir(parents=True)
+        man = _manifest()
+        stats = rb.apply(build, man, blds, rb.Source(name="plateau", label="test", asset_source="test"),
+                         texture_px=64)
+        return stats, [(b["style"], b["variant"]) for b in man["buildings"] if b.get("real")]
+    stats, sv = row("jp")
+    assert len(sv) == 8
+    for (s0, v0), (s1, v1) in zip(sv, sv[1:]):
+        assert s0 != s1 or v0 != v1, sv          # next-door neighbours never look the same
+    nl_stats, nl_sv = row("nl")
+    assert nl_stats["neighbour_varied"] == 0
+    assert all(v == fc.variant_of(s, "R%d" % k) for k, (s, v) in enumerate(nl_sv))
+
+
+def test_pick_variant_skips_the_neighbours_variants():
+    v = fc.variant_of("jp_tile", "B1")
+    assert fc.pick_variant("jp_tile", "B1") == v
+    assert fc.pick_variant("jp_tile", "B1", {v}) == (v + 1) % len(fc.STYLES["jp_tile"].colours)
+    every = set(range(len(fc.STYLES["jp_tile"].colours)))
+    assert fc.pick_variant("jp_tile", "B1", every) == v     # all taken: the stable pick

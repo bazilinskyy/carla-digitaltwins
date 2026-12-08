@@ -744,6 +744,8 @@ def apply(build: Path, man: dict, buildings: list, source: Source, *, looks: boo
     photo = defaultdict(lambda: {"images": {}, "parts": []})   # tile -> the source's photo-textured surfaces
     n_textured = 0
     used_keys = set()
+    chosen = {}          # building index -> {style: variant} (neighbour variety)
+    n_varied = 0
     n_buildings = n_parts = n_tris = n_party = n_plain_roof = n_shop_walls = 0
     boundaries = [p.exterior if p is not None and not p.is_empty else None for p in polys]
     top = winmod.roof_top(buildings, triangulate) if window_geometry else None
@@ -762,15 +764,31 @@ def apply(build: Path, man: dict, buildings: list, source: Source, *, looks: boo
             if colour is None and b.textures and photo_walls_above_m > 0:
                 colour = photo_colour([b.textures[si][0] for si, (_, kd) in enumerate(b.surfaces)
                                        if si in b.textures and kd == "WallSurface"])
-            var = facades.variant_of(st.name, b.id, colour)
-            low_h = facades.SHOP_FLOOR_M if i["shop"] else 0.0
-            n_st, storey_h = facades.storeys_for(b.height - low_h, st.storey_m)
             blank = facades.STYLES[facades.blank_of(st.name, b.region)]
-            blank_key = facades.material_key(blank.name, facades.variant_of(blank.name, b.id) if
-                                             blank.name != st.name else var)
             shop_name = facades.shop_style(b.region)
             shop_st = facades.STYLES[shop_name]
-            shop_key = facades.material_key(shop_name, facades.variant_of(shop_name, b.id))
+            if b.region in facades.NEIGHBOUR_VARIETY_REGIONS and b.poly is not None and not b.poly.is_empty:
+                # neighbours built plot by plot: a variant (colour, layout, shop front) no neighbour of the same
+                # style has yet, unless a mapped or photographed wall colour decides
+                nb = [j for j in tree.query(b.poly.buffer(facades.NEIGHBOUR_M)) if j != k and j in chosen]
+
+                def pick(sname, _nb=nb):
+                    return facades.pick_variant(sname, b.id, {chosen[j][sname] for j in _nb if sname in chosen[j]})
+                var = facades.variant_of(st.name, b.id, colour) if colour is not None else pick(st.name)
+                blank_var = pick(blank.name) if blank.name != st.name else var
+                shop_var = pick(shop_name)
+                n_varied += int((var, shop_var) != (facades.variant_of(st.name, b.id, colour),
+                                                    facades.variant_of(shop_name, b.id)))
+            else:
+                var = facades.variant_of(st.name, b.id, colour)
+                blank_var = facades.variant_of(blank.name, b.id) if blank.name != st.name else var
+                shop_var = facades.variant_of(shop_name, b.id)
+            chosen[k] = {st.name: var, blank.name: blank_var, shop_name: shop_var}
+            i["variant"] = var
+            low_h = facades.SHOP_FLOOR_M if i["shop"] else 0.0
+            n_st, storey_h = facades.storeys_for(b.height - low_h, st.storey_m)
+            blank_key = facades.material_key(blank.name, blank_var)
+            shop_key = facades.material_key(shop_name, shop_var)
             key = facades.material_key(st.name, var)
             eaves_z = ground + b.height
             # the source's wall photos start on a storey line of the style, near photo_walls_above_m
@@ -864,7 +882,6 @@ def apply(build: Path, man: dict, buildings: list, source: Source, *, looks: boo
             is_shop_wall = bool(i["shop"] and shop_wall(ring0, i["shop_xy"]))
             wkey, wshop_key = key, shop_key
             if window_geometry and not photo_cut:   # (a wall with the photo above keeps painted windows)
-                shop_var = facades.variant_of(shop_name, b.id)
                 # the storey grid of wall_uv: storeys from ground + low_h; a wall below that (the non-shop walls of
                 # a shop building) repeats the grid downwards, whole storeys
                 z_lo = ground + low_h
@@ -1159,6 +1176,7 @@ def apply(build: Path, man: dict, buildings: list, source: Source, *, looks: boo
                 "category": i["osm_category"] or facades.dominant_use(b.uses) or "yes",
                 "year": b.year, "uses": {k: round(v) for k, v in b.uses.items()},
                 "roof_type": b.roof_type, "style": i["style"], "shopfront": bool(i["shop"]),
+                "variant": i.get("variant"),
                 "roof_rgb": list(rgb) if rgb else None, "procedural": bool(i.get("procedural")),
                 "family": facades.procedural_family(i["style"], b.height)})
     man["stats"]["buildings"] = n_buildings
@@ -1168,6 +1186,7 @@ def apply(build: Path, man: dict, buildings: list, source: Source, *, looks: boo
         man["stats"]["facade_styles"] = dict(sorted(styles_n.items()))
         man["stats"]["historic_buildings"] = int(n_historic)   # in an old-town area or tagged old (facades.classify)
         man["stats"]["party_walls"] = n_party
+        man["stats"]["neighbour_varied"] = n_varied
         man["stats"]["roof_photo"] = bool(ortho)
         man["stats"]["window_light_masks"] = n_lights
         if source.roof_photo_max_m is not None and ortho is not None:

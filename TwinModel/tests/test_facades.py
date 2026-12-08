@@ -349,3 +349,123 @@ def test_global_region_renders_homes_instead_of_brick():
     assert styles == {"render_warm", "render_modern"}
     shed = F.classify(F.BuildingInfo(id="s", uses={}, height_m=3.0, area_m2=20.0, region="global"))[0]
     assert shed == "blank_render"
+
+
+# --------------------------------------------------------------------------- round 73: street-scale detail
+
+JP_DETAIL = ("jp_tile", "jp_mansion", "jp_office", "jp_concrete", "shopfront_jp", "blank_concrete", "jp_curtain",
+             "jp_house")
+
+
+def _edge_density(a, bay_px, st):
+    """The gap analysis's edge measure (luma gradient over 2 px > 40) of a texture tiled 3 x 3 and scaled so a bay
+    is bay_px pixels (box average)."""
+    big = np.tile(a.astype(np.float32), (3, 3, 1))
+    f = big.shape[1] // (3 * fc.TEX_BAYS * bay_px)
+    h, w = (big.shape[0] // f) * f, (big.shape[1] // f) * f
+    small = big[:h, :w].reshape(h // f, f, w // f, f, 3).mean(axis=(1, 3))
+    lum = 0.2126 * small[..., 0] + 0.7152 * small[..., 1] + 0.0722 * small[..., 2]
+    gx = np.zeros_like(lum)
+    gy = np.zeros_like(lum)
+    gx[:, 1:-1] = lum[:, 2:] - lum[:, :-2]
+    gy[1:-1] = lum[2:] - lum[:-2]
+    return float((np.hypot(gx, gy) > 40.0).mean())
+
+
+def test_japanese_styles_carry_street_scale_detail():
+    # Shibuya's facades had a quarter of the photos' edge detail (0.039 against 0.170, round 72): the Japanese
+    # styles have window layouts, air-conditioner units, pipes, railings, fins, shop interiors at street scale
+    for name in JP_DETAIL:
+        st = fc.STYLES[name]
+        dens = []
+        for v in range(len(st.colours)):
+            a, _, _ = fc.synth_facade(st, v, px=512)
+            dens.append(_edge_density(a, 32, st))
+        # a plain wall (ALC joints, pipes, outdoor units) had none at all before round 73
+        assert np.mean(dens) > (0.03 if st.blank else 0.09), (name, dens)
+
+
+def test_japanese_layouts_differ_between_cells_and_agree_with_the_night_mask():
+    st = fc.STYLES["jp_tile"]
+    lay = {fc._cell_windows(st, v, bx, sy) for v in range(len(st.colours)) for bx in range(2) for sy in range(2)}
+    assert len(lay) >= 3
+    # the mask repeats the facade tile: a cell and the same cell one tile on get the same windows
+    assert fc._cell_windows(st, 0, 1, 0) == fc._cell_windows(st, 0, 3, 4)
+    # a frosted or grilled window is matt
+    for v in range(len(st.colours)):
+        for bx in range(2):
+            for sy in range(2):
+                assert all(k in "wfg" for *_, k in fc._cell_windows(st, v, bx, sy))
+
+
+def test_region_styles_fit_the_generic_style_uvs():
+    # a baked level's office_glass / render_modern textures can be redrawn in Japan's look in place
+    # (ue/twin_facade_detail.py) only when bay and storey are the same
+    for region, pairs in fc.REGION_STYLES.items():
+        for src, dst in pairs.items():
+            a, b = fc.STYLES[src], fc.STYLES[dst]
+            assert (a.bay_m, a.storey_m) == (b.bay_m, b.storey_m)
+            assert fc.USE_OF_STYLE[src] == fc.USE_OF_STYLE[dst]
+            assert fc.regional(src, region) == dst and fc.regional(src, "nl") == src
+    assert fc.classify(fc.BuildingInfo(id="t", uses={"office": 1}, height_m=40.0, area_m2=900.0, year=2005,
+                                       region="nl"))[0] == "office_glass"
+
+
+def test_other_styles_draw_without_the_round_73_detail():
+    # the new detail is off by default: only Japanese styles (and the regional ones) use it
+    for name, st in fc.STYLES.items():
+        uses = bool(st.layouts or st.ac or st.pipe or st.railings or st.fins or st.alc or st.siding or
+                    st.shutter_box or st.shop_detail)
+        assert uses == (name in JP_DETAIL), name
+
+
+def test_mansion_railings_and_air_conditioners():
+    st = fc.STYLES["jp_mansion"]
+    solid, _, _ = fc.synth_facade(st, 0, px=256)
+    bars, _, orm = fc.synth_facade(st, 2, px=256)
+    # bar railings: many vertical light/dark steps across the parapet zone (solid: a flat panel)
+    floor = 256 // fc.TEX_STOREYS
+    row = floor - int(0.6 / st.storey_m * floor)
+    steps = lambda a: int((np.abs(np.diff(a[row, :, 1].astype(int))) > 30).sum())
+    assert steps(bars) > 3 * max(1, steps(solid))
+    assert (orm[..., 2] > 100).any()     # aluminium is metallic
+
+
+def _facade_detail_tool():
+    import importlib.util
+    from pathlib import Path
+    spec = importlib.util.spec_from_file_location("twin_facade_detail_tool",
+                                                  Path(__file__).resolve().parents[1] / "ue" / "twin_facade_detail.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_facade_detail_textures_for_a_baked_level(tmp_path):
+    # ue/twin_facade_detail.py step 1: the PNGs a bake would write, under the level's own asset names
+    import json
+    tool = _facade_detail_tool()
+    pairs = dict(tool.plan("jp"))
+    assert pairs["office_glass"] == "jp_curtain" and pairs["render_modern"] == "jp_house"
+    assert pairs["jp_tile"] == "jp_tile" and "brick_postwar" not in pairs
+    tool.make_textures(str(tmp_path), "Lvl", "jp", px=64, only={"jp_tile", "office_glass", "blank_concrete"})
+    meta = json.load(open(tmp_path / "facades.json"))
+    names = set(meta["assets"])
+    assert "T_Lvl_facade_jp_tile_4_w" in names and "T_Lvl_facade_office_glass_2_orm" in names
+    assert "T_Lvl_facade_office_glass_3_d" not in names            # a level has office_glass's 3 variants
+    assert "T_Lvl_facade_blank_concrete_0_d" in names and "T_Lvl_facade_blank_concrete_0_w" not in names
+    assert all((tmp_path / e["file"]).exists() for e in meta["assets"].values())
+    assert meta["assets"]["T_Lvl_facade_office_glass_0_d"]["style"] == "jp_curtain"
+    with pytest.raises(SystemExit):
+        tool.plan("nl")
+
+
+def test_facade_detail_texture_settings_match_the_bake():
+    import ast
+    from pathlib import Path
+    src = (Path(__file__).resolve().parents[1] / "ue" / "bake_level.py").read_text()
+    for node in ast.parse(src).body:
+        if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", None) == "TEXTURE_SETTINGS":
+            bake = ast.literal_eval(node.value)
+    tool = _facade_detail_tool()
+    assert all(bake[k] == v for k, v in tool.TEXTURE_SETTINGS.items())

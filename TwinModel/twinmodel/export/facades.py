@@ -70,6 +70,23 @@ class Style:
     ties: bool = False             # exposed concrete: form-tie holes on a 0.6 x 0.45 m grid, formwork panel joints
     sign_band: bool = False        # Japanese shop floor: a tall signboard band, one coloured panel per bay
     glass_tint: float = 0.08       # per-window spread of the glass brightness (reflections, tint)
+    # street-scale detail of dense Japanese blocks (realism round 73: Shibuya's facades had a quarter of the photos'
+    # edge detail); all off by default, so the other styles draw exactly as before
+    layouts: Optional[tuple] = None   # window layouts a bay x storey cell picks from (stable per cell, style and
+                                      # variant): tuples of (x0, x1, y0, y1, kind) like ``window``; kind "w" a window,
+                                      # "f" frosted glass (bath, stairs), "g" frosted behind an aluminium grille
+    ac: float = 0.0                # share of cells with an air-conditioner outdoor unit (on the wall below the window,
+                                   # or on the balcony floor behind a railing)
+    pipe: bool = False             # a drainpipe with brackets at the middle bay line (variants 0, 2, ...; every
+                                   # variant of a plain wall)
+    railings: bool = False         # balconies (parapet): the variants 2 and 3 get aluminium bar railings, all get a
+                                   # shaded recess, the slab soffit above and a partition board at the bay line
+    fins: bool = False             # vertical aluminium fins (mullion caps) over the whole storey, with their shadow
+    alc: bool = False              # ALC panel cladding: 0.6 m panels, a joint every 3 m, rain streaks
+    siding: bool = False           # ceramic siding boards (Japanese houses): 455 mm panels, embossed lap lines
+    shutter_box: bool = False      # a storm-shutter box over each wide window (Japanese houses)
+    shop_detail: bool = False      # shop floor: a lit interior with shelves and goods, roll shutters, awnings,
+                                   # plain posters (no lettering)
 
 
 STYLES = {s.name: s for s in (
@@ -150,35 +167,71 @@ STYLES = {s.name: s for s in (
     # Japan (PLATEAU wards; street photos of Shibuya and Tokyo apartment and office blocks as reference only):
     # ceramic tile cladding (95 x 45 mm "nikoguchi" tiles) in beige, brown, off-white and grey, aluminium sliding
     # windows without sills
+    # Round 73: a cell picks one of three layouts (one wide sliding window; two windows; a window and a small grilled
+    # kitchen or bath window), air-conditioner units under a third of the windows, drainpipes
     Style("jp_tile", 3.0, 3.1, "tile", ((212, 198, 172), (176, 140, 106), (224, 222, 214), (132, 126, 118),
                                         (192, 180, 162)),
           window=(0.12, 0.88, 0.30, 0.86), frame=(178, 180, 180), frame_m=0.05, mullions=1, sill=False,
-          mortar=(204, 200, 192), brick_m=(0.10, 0.05), joint_m=0.005),
+          mortar=(204, 200, 192), brick_m=(0.10, 0.05), joint_m=0.005,
+          layouts=(((0.12, 0.88, 0.30, 0.86, "w"),),
+                   ((0.08, 0.46, 0.30, 0.86, "w"), (0.56, 0.92, 0.30, 0.86, "w")),
+                   ((0.10, 0.60, 0.30, 0.86, "w"), (0.70, 0.90, 0.52, 0.86, "g"))),
+          ac=0.35, pipe=True),
     # Japanese apartment blocks ("mansions"): a balcony across every bay with a solid parapet panel (light concrete
-    # or frosted glass) in front of floor-length sliding doors, tiled walls behind
+    # or frosted glass) in front of floor-length sliding doors, tiled walls behind; since round 73 the variants 2 and
+    # 3 have aluminium bar railings with air-conditioner units on the balcony floor behind them, every balcony a
+    # shaded recess under the slab above and a partition board at the bay line
     Style("jp_mansion", 3.4, 2.95, "tile", ((226, 222, 212), (206, 196, 180), (186, 170, 150), (156, 146, 134)),
           window=(0.08, 0.92, 0.02, 0.86), frame=(176, 178, 178), frame_m=0.05, mullions=1, sill=False,
-          mortar=(210, 206, 198), brick_m=(0.10, 0.05), joint_m=0.005, parapet=(232, 230, 222)),
-    # Japanese offices and mixed blocks: ribbon windows between aluminium spandrel panels
+          mortar=(210, 206, 198), brick_m=(0.10, 0.05), joint_m=0.005, parapet=(232, 230, 222),
+          railings=True, ac=0.6),
+    # Japanese offices and mixed blocks: ribbon windows between aluminium spandrel panels, aluminium fins over every
+    # mullion (round 73)
     Style("jp_office", 3.2, 3.6, "metal_panel", ((178, 180, 180), (150, 152, 154), (206, 204, 198), (118, 120, 122)),
           window=(0.02, 0.98, 0.30, 0.88), frame=(104, 106, 108), frame_m=0.05, mullions=2, sill=False,
-          glass=(60, 66, 66), glass_tint=0.12),
-    # exposed concrete (uchippanashi): formwork panel joints and form-tie holes, steel windows
+          glass=(60, 66, 66), glass_tint=0.12, fins=True),
+    # exposed concrete (uchippanashi): formwork panel joints and form-tie holes, steel windows; round 73: punched
+    # windows of three sizes, frosted ones, air-conditioner units
     Style("jp_concrete", 2.7, 3.2, "concrete", ((170, 168, 162), (150, 148, 144)),
-          window=(0.16, 0.84, 0.26, 0.88), frame=(62, 64, 66), frame_m=0.05, mullions=1, sill=False, ties=True),
+          window=(0.16, 0.84, 0.26, 0.88), frame=(62, 64, 66), frame_m=0.05, mullions=1, sill=False, ties=True,
+          layouts=(((0.16, 0.84, 0.26, 0.88, "w"),),
+                   ((0.14, 0.58, 0.34, 0.86, "w"), (0.68, 0.86, 0.56, 0.86, "g")),
+                   ((0.14, 0.42, 0.30, 0.88, "w"), (0.58, 0.86, 0.30, 0.88, "w"))),
+          ac=0.3),
     # Japanese shop floor: glazed fronts under a tall signboard band, one coloured panel per bay (no lettering:
-    # the shop signs themselves are props, coupled-carla streetprops)
-    Style("shopfront_jp", 3.6, SHOP_FLOOR_M, "render", ((52, 52, 54), (92, 88, 84)),
+    # the shop signs themselves are props, coupled-carla streetprops); round 73: lit interiors with shelves and goods,
+    # roll shutters, awnings, plain posters, six wall colours
+    Style("shopfront_jp", 3.6, SHOP_FLOOR_M, "render", ((52, 52, 54), (92, 88, 84), (196, 194, 188), (128, 92, 70),
+                                                        (40, 46, 52), (150, 150, 146)),
           window=(0.05, 0.95, 0.03, 0.70), frame=(44, 44, 46), frame_m=0.07, mullions=1, sill=False,
-          glass=(50, 56, 56), shop=True, sign_band=True),
+          glass=(50, 56, 56), shop=True, sign_band=True, shop_detail=True),
+    # Japanese towers' curtain walls (round 73; region "jp" instead of office_glass, same 1.8 m module and 3.6 m
+    # storey, so a baked level's office_glass textures can be redrawn in place): a mullion in every module, fins over
+    # the mullions, spandrel glass over each slab, a wide spread of pane brightness (reflections, blinds)
+    Style("jp_curtain", 1.8, 3.6, "glass", ((96, 100, 100), (132, 134, 130), (70, 74, 76), (158, 160, 156)),
+          window=(0.03, 0.97, 0.08, 0.97), frame=(168, 172, 174), frame_m=0.05, mullions=1, sill=False,
+          glass=(64, 72, 72), transom=True, spandrel=(46, 50, 52), glass_tint=0.22, fins=True),
+    # Japanese houses (round 73; region "jp" instead of render_modern, same 3 m bay and storey): ceramic siding
+    # boards, small aluminium windows with frosted and grilled ones, floor-length sliding doors, storm-shutter boxes,
+    # air-conditioner units, drainpipes
+    Style("jp_house", 3.0, 3.0, "render", ((228, 226, 218), (206, 194, 172), (170, 168, 162), (132, 112, 94),
+                                           (92, 96, 100)),
+          window=(0.14, 0.62, 0.32, 0.82), frame=(150, 152, 150), frame_m=0.05, mullions=1, sill=False,
+          siding=True, shutter_box=True, ac=0.45, pipe=True,
+          layouts=(((0.14, 0.62, 0.32, 0.82, "w"), (0.74, 0.90, 0.56, 0.82, "g")),
+                   ((0.20, 0.80, 0.04, 0.82, "w"),),
+                   ((0.10, 0.42, 0.40, 0.82, "w"), (0.58, 0.90, 0.40, 0.82, "f")))),
     # party walls, narrow walls, sheds: plain wall at true brick scale
     Style("blank_brick", 2.5, 3.0, "brick", ((132, 60, 44), (110, 80, 62)), blank=True, sill=False),
     # the plain wall of the light and buff brick styles
     Style("blank_brick_light", 2.5, 3.0, "brick", ((178, 148, 110), (160, 150, 140)), blank=True, sill=False),
     # the plain wall of the stucco and plaster styles
     Style("blank_render", 2.5, 3.0, "render", ((214, 206, 190), (196, 190, 178)), blank=True, sill=False),
-    # the plain wall of the Japanese styles: concrete
-    Style("blank_concrete", 2.5, 3.0, "concrete", ((176, 174, 168), (158, 156, 150)), blank=True, sill=False),
+    # the plain wall of the Japanese styles: concrete; since round 73 ALC panel cladding (0.625 m panels, rain
+    # streaks), drainpipes and a few air-conditioner units, as on the side walls a Tokyo block shows above its
+    # lower neighbours
+    Style("blank_concrete", 2.5, 3.0, "concrete", ((176, 174, 168), (158, 156, 150)), blank=True, sill=False,
+          alc=True, pipe=True, ac=0.25),
 )}
 
 # styles drawn at twice the texture size: the street-level storeys, seen from a few metres (TEX_PX already gives
@@ -198,7 +251,8 @@ BLANK_OF = {"stone_prewar": "blank_brick", "stone_old": "blank_brick", "render_w
             "brick_contemporary": "blank_brick_light", "concrete_panel": "blank_brick", "office_brick": "blank_brick",
             "stone_balcony": "blank_render", "stucco_old": "blank_render", "render_central": "blank_render",
             "jp_tile": "blank_concrete", "jp_mansion": "blank_concrete", "jp_office": "blank_concrete",
-            "jp_concrete": "blank_concrete", "shopfront_jp": "blank_concrete"}
+            "jp_concrete": "blank_concrete", "shopfront_jp": "blank_concrete", "jp_curtain": "blank_concrete",
+            "jp_house": "blank_concrete"}
 
 
 def blank_of(style: str, region: str = "nl") -> str:
@@ -233,6 +287,23 @@ def variant_of(style: str, building_id: str, colour: Optional[tuple] = None) -> 
     if colour is not None and len(cols) > 1:
         return int(min(range(len(cols)), key=lambda k: sum((a - b) ** 2 for a, b in zip(cols[k], colour))))
     return _crc(style, building_id) % len(cols)
+
+
+# regions whose blocks are built plot by plot, so neighbours seldom share a facade (Tokyo); elsewhere a row of
+# identical neighbours is often real (Dutch terraces built together) and the stable pick stays
+NEIGHBOUR_VARIETY_REGIONS = {"jp"}
+NEIGHBOUR_M = 2.0     # buildings whose footprints come this close are neighbours
+
+
+def pick_variant(style: str, building_id: str, taken=()) -> int:
+    """variant_of's stable pick, moved on to the next variant not in ``taken`` (the variants of the same style
+    the neighbours already have) while there is one."""
+    n = len(STYLES[style].colours)
+    v = _crc(style, building_id) % n
+    for k in range(n):
+        if (v + k) % n not in taken:
+            return (v + k) % n
+    return v
 
 
 # OSM colour values (building:colour, building:facade:colour): CSS names people use, and #rrggbb
@@ -393,11 +464,21 @@ def _jp(b: BuildingInfo, use, cat) -> str:
     return "jp_tile" if pick < 4 else "render_modern" if pick < 9 else "jp_concrete"
 
 
+# a region's own look of a generic style: the same bay and storey (so wall UVs fit both, and a baked level's
+# textures of the generic style can be redrawn in place: ue/twin_facade_detail.py)
+REGION_STYLES = {"jp": {"office_glass": "jp_curtain", "render_modern": "jp_house"}}
+
+
+def regional(style: str, region: str) -> str:
+    """The style a region draws for ``style`` (REGION_STYLES), else ``style``."""
+    return REGION_STYLES.get(region, {}).get(style, style)
+
+
 def classify(b: BuildingInfo) -> tuple[str, bool]:
     """(facade style, shopfront ground floor) for a building."""
     style, shop = _classify(b)
     home = USE_OF_STYLE.get(style) == "home"
-    return _by_material(b, style, home), shop
+    return regional(_by_material(b, style, home), b.region), shop
 
 
 def _classify(b: BuildingInfo) -> tuple[str, bool]:
@@ -640,6 +721,10 @@ def _brick_layer(h, w, mw, mh, style: Style, colour, rng, tone_sd: float = 0.09)
 
 SIGN_COLOURS = ((236, 236, 230), (196, 44, 38), (234, 192, 44), (36, 78, 150), (38, 122, 74), (28, 28, 30),
                 (232, 120, 30), (210, 210, 214))   # Japanese signboards: white, red, yellow, blue, green, black, ...
+FROSTED = (178, 184, 182)   # frosted glass, a little darker than the wall tiles
+GOODS_COLOURS = ((196, 60, 52), (232, 200, 80), (70, 120, 170), (236, 234, 226), (60, 140, 92), (200, 120, 60),
+                 (120, 80, 150), (40, 40, 44), (220, 150, 160), (150, 150, 150))   # goods on shop shelves (no labels)
+AWNING_COLOURS = ((150, 40, 36), (40, 70, 60), (60, 60, 64), (200, 190, 170), (30, 60, 110))
 CURTAIN_COLOURS = ((226, 220, 204), (204, 196, 180), (150, 140, 125), (180, 170, 150), (120, 128, 132))
 
 
@@ -713,7 +798,8 @@ def synth_facade(style: Style, variant: int = 0, px: int = TEX_PX, seed: int = 0
     spandrel glass over the floor slabs, Japanese apartment blocks balcony parapets, Japanese shop floors a
     signboard band."""
     rng = np.random.default_rng(_crc(style.name, variant, seed))
-    h = w = px
+    xr = np.random.default_rng(_crc("detail", style.name, variant, seed))   # the round-73 detail's own draws, so
+    h = w = px                                                              # the other styles draw as before
     mw, mh = TEX_BAYS * style.bay_m, TEX_STOREYS * style.storey_m
     colour = style.colours[variant % len(style.colours)]
     if style.wall == "brick":
@@ -725,6 +811,10 @@ def synth_facade(style: Style, variant: int = 0, px: int = TEX_PX, seed: int = 0
         height = np.zeros((h, w))
         if style.wall == "concrete" and style.ties:
             col, height = _concrete_ties(col, height, mw, mh, style, rng)
+        elif style.wall == "concrete" and style.alc:
+            col, height = _alc_panels(col, height, mw, mh, xr)
+        elif style.siding:
+            col, height = _siding(col, height, mw, mh, xr)
         elif style.wall == "concrete":   # panel joints at every bay and storey
             ys, xs = np.mgrid[0:h, 0:w]
             jx = (xs * TEX_BAYS / w) % 1.0
@@ -762,151 +852,160 @@ def synth_facade(style: Style, variant: int = 0, px: int = TEX_PX, seed: int = 0
         for sy in range(TEX_STOREYS):
             for bx in range(TEX_BAYS):
                 floor = (sy + 1) * sh
-                wx0, wx1, wy0, wy1, door = _window_rect(style, variant, bx, sy, bw, sh)
-                if style.surround is not None:    # moulded architrave around the window, a little proud of the wall
-                    spx = max(2, int(round(style.surround_m / style.bay_m * bw)))
-                    sy0, sy1 = max(0, wy0 - spx), min(h, wy1 + (0 if style.balcony else spx))
-                    col[sy0:sy1, max(0, wx0 - spx):min(w, wx1 + spx)] = np.asarray(style.surround, float) * \
-                        rng.uniform(0.97, 1.03)
-                    height[sy0:sy1, max(0, wx0 - spx):min(w, wx1 + spx)] = 0.35
-                    rough[sy0:sy1, max(0, wx0 - spx):min(w, wx1 + spx)] = 0.8
-                # frame (outer rectangle) with a shadow line where it meets the wall, then the glass inset
-                col[wy0:wy1, wx0:wx1] = style.frame
-                height[wy0:wy1, wx0:wx1] = -0.3
-                rough[wy0:wy1, wx0:wx1] = 0.5
-                metal[wy0:wy1, wx0:wx1] = 0.0
-                line = max(1, fpx // 3)
-                col[wy0:wy0 + line, wx0:wx1] *= 0.72
-                col[wy0:wy1, wx0:wx0 + line] *= 0.8
-                gy0, gy1, gx0, gx1 = wy0 + fpx, wy1 - fpx, wx0 + fpx, wx1 - fpx
-                if gy1 <= gy0 or gx1 <= gx0:
-                    continue
-                col[gy1:gy1 + line, gx0:gx1] = np.minimum(col[gy1:gy1 + line, gx0:gx1] * 1.15, 255)  # bevel light
-                gh = gy1 - gy0
-                grad = np.linspace(1.22, 0.82, gh)[:, None, None]   # sky reflection: brighter at the top
-                tint = float(np.clip(1.0 + style.glass_tint * rng.standard_normal(), 0.7, 1.4))
-                hue = 1.0 + rng.uniform(-0.03, 0.03, 3)                  # a little colour per pane, no blue bias
-                g = np.asarray(style.glass, float)[None, None, :] * grad * tint * hue[None, None, :]
-                col[gy0:gy1, gx0:gx1] = g
-                height[gy0:gy1, gx0:gx1] = -1.0
-                rough[gy0:gy1, gx0:gx1] = rng.uniform(0.03, 0.12)
-                ao[gy0:gy1, gx0:gx1] = 0.85
-                # what is behind the glass
-                u = rng.random()
-                gw = gx1 - gx0
-                if u < 0.22:      # blinds, from the top down
-                    yb = gy0 + int(gh * rng.uniform(0.2, 0.9))
-                    slat = np.asarray((198, 196, 190), float) * rng.uniform(0.85, 1.05)
-                    col[gy0:yb, gx0:gx1] = slat
-                    pitch = max(2, int(round(0.035 / style.storey_m * sh)))
-                    col[gy0:yb:pitch, gx0:gx1] *= 0.72
-                    rough[gy0:yb, gx0:gx1] = 0.7
-                elif u < 0.42 and not style.shop:   # curtains drawn to both sides
-                    cw = int(gw * rng.uniform(0.15, 0.35))
-                    curtain = np.asarray(CURTAIN_COLOURS[int(rng.integers(len(CURTAIN_COLOURS)))], float)
-                    folds = 1.0 - 0.12 * (np.sin(np.arange(cw) * 2 * np.pi / max(3, cw / 3)) > 0)
-                    for c0 in (gx0, gx1 - cw):
-                        col[gy0:gy1, c0:c0 + cw] = curtain[None, None, :] * folds[None, :, None]
-                        rough[gy0:gy1, c0:c0 + cw] = 0.9
-                elif u < 0.52:    # a lit room: the ceiling's lights (fading downwards) and a paler back wall
-                    band = max(2, gh // 8)
-                    fade = np.linspace(1.6, 1.15, band)[:, None, None]
-                    col[gy0 + band:gy0 + 2 * band, gx0:gx1] = np.minimum(
-                        col[gy0 + band:gy0 + 2 * band, gx0:gx1] * fade + 18, 255)
-                    col[gy0 + 2 * band:gy0 + gh // 2, gx0:gx1] *= 1.12
-                # the frame's shadow on the recessed glass, along its top and left edges
-                rec = max(1, int(round(0.05 / style.storey_m * sh)))
-                col[gy0:gy0 + rec, gx0:gx1] *= 0.62
-                col[gy0:gy1, gx0:gx0 + max(1, rec // 2)] *= 0.75
-                ao[gy0:gy0 + rec, gx0:gx1] = 0.62
-                bar = max(1, fpx // 2)
-                for m in range(1, style.mullions + 1):
-                    xm = gx0 + (gx1 - gx0) * m // (style.mullions + 1)
-                    col[gy0:gy1, xm - bar:xm + bar] = style.frame
-                    col[gy0:gy1, xm + bar - 1:xm + bar] *= 0.75
-                    height[gy0:gy1, xm - bar:xm + bar] = -0.3
-                if style.transom:
-                    yt = gy0 + gh // 3
-                    col[yt - bar:yt + bar, gx0:gx1] = style.frame
-                    col[yt + bar - 1:yt + bar, gx0:gx1] *= 0.75
-                    height[yt - bar:yt + bar, gx0:gx1] = -0.3
-                for a, b in _occluded_rows(style, gy0, gy1, floor, sh):
-                    if style.spandrel is not None and style.parapet is None:   # opaque glass over the slab
-                        col[a:b, gx0:gx1] = np.asarray(style.spandrel, float) * rng.uniform(0.95, 1.05)
-                        rough[a:b, gx0:gx1] = 0.2
-                        ao[a:b, gx0:gx1] = 1.0
-                        col[a:a + bar, gx0:gx1] = style.frame
-                if style.sill and not door:
-                    s0 = wy1
-                    s1 = min(int(floor), wy1 + max(2, int(0.07 / style.storey_m * sh)))
-                    col[s0:s1, wx0 - fpx:wx1 + fpx] = (200, 198, 190)
-                    height[s0:s1, wx0 - fpx:wx1 + fpx] = 0.3
-                    d1 = min(int(floor), s1 + max(1, (s1 - s0) // 2))
-                    col[s1:d1, wx0 - fpx:wx1 + fpx] *= 0.82   # its drip shadow
-                if style.lintel:
-                    l1 = wy0
-                    l0 = max(0, wy0 - int(0.22 / style.storey_m * sh))
-                    col[l0:l1, wx0:wx1] *= 0.8
-                if style.parapet is not None and not door:   # a balcony across the bay: parapet panel on a slab
-                    floor_px = int(round(floor))
-                    xa, xb = int(round(bx * bw)), int(round((bx + 1) * bw))
-                    p0 = max(0, int(round(floor - 1.1 / style.storey_m * sh)))
-                    slab = max(2, int(round(0.16 / style.storey_m * sh)))
-                    frosted = variant % 2 == 1
-                    pc = np.asarray((202, 206, 202) if frosted else style.parapet, float) * rng.uniform(0.96, 1.03)
-                    col[p0:floor_px, xa:xb] = pc
-                    rough[p0:floor_px, xa:xb] = 0.3 if frosted else 0.85
-                    ao[p0:floor_px, xa:xb] = 1.0
-                    metal[p0:floor_px, xa:xb] = 0.0
-                    height[p0:floor_px, xa:xb] = 0.6
-                    rail = max(1, int(round(0.03 / style.storey_m * sh)))
-                    col[p0:p0 + rail, xa:xb] = (170, 172, 172)                       # aluminium handrail
-                    metal[p0:p0 + rail, xa:xb] = 0.6
-                    col[p0 + rail:p0 + 2 * rail, xa:xb] *= 0.8
-                    col[floor_px - slab:floor_px, xa:xb] = np.asarray((214, 212, 206), float)   # slab edge
-                    col[floor_px - slab:floor_px - slab + 1, xa:xb] *= 0.8
-                    col[p0:floor_px, xa:xa + max(1, rail // 2)] *= 0.78              # panel joint at the bay edge
-                if style.balcony and not door:   # wrought-iron railing on a stone slab across the floor-length window
-                    floor_px = int(round(floor))
-                    slab = max(2, int(0.12 / style.storey_m * sh))
-                    rail_h = int(0.95 / style.storey_m * sh)
-                    over = int(0.16 / style.bay_m * bw)
-                    xa, xb = max(0, wx0 - over), min(w, wx1 + over)
-                    s0 = max(0, floor_px - slab)
-                    col[s0:floor_px, xa:xb] = np.asarray(style.surround or style.band or (200, 190, 170), float)
-                    height[s0:floor_px, xa:xb] = 0.6
-                    r0 = max(0, s0 - rail_h)
-                    iron = np.asarray((38, 36, 34), float)
-                    bar = max(1, int(0.018 / style.bay_m * bw))
-                    col[r0:r0 + 2 * bar, xa:xb] = iron                       # top rail
-                    col[s0 - 2 * bar:s0, xa:xb] = iron                       # bottom rail
-                    step = max(3 * bar, int(0.11 / style.bay_m * bw))
-                    for xx in range(xa, xb, step):                           # balusters
-                        col[r0:s0, xx:xx + bar] = iron
-                    for yy in (r0 + rail_h // 3, r0 + 2 * rail_h // 3):     # a little scrollwork: two thin bars
-                        col[yy:yy + bar, xa:xb] = iron
-                    rough[r0:s0, xa:xb] = np.where((col[r0:s0, xa:xb] == iron).all(-1), 0.55, rough[r0:s0, xa:xb])
-                    metal[r0:s0, xa:xb] = np.where((col[r0:s0, xa:xb] == iron).all(-1), 0.6, metal[r0:s0, xa:xb])
-                    height[r0:s0, xa:xb] = np.where((col[r0:s0, xa:xb] == iron).all(-1), 0.5, height[r0:s0, xa:xb])
-                if style.shop:   # sign band above the shop window
-                    xa, xb = int(bx * bw), int((bx + 1) * bw)
-                    if style.sign_band:   # Japanese signboard: a coloured panel per bay, a light frame, its shadow
-                        b0 = max(0, int(floor - 0.97 * sh))
-                        b1 = max(b0 + 1, int(floor - 0.74 * sh))
-                        pc = SIGN_COLOURS[int(rng.integers(len(SIGN_COLOURS)))]
-                        col[b0:b1, xa:xb] = pc
-                        edge = max(1, int(round(0.03 / style.storey_m * sh)))
-                        col[b0:b0 + edge, xa:xb] = (226, 226, 222)
-                        col[b1 - edge:b1, xa:xb] = (226, 226, 222)
-                        col[b0:b1, xa:xa + edge] = (226, 226, 222)
-                        col[b1:b1 + edge, xa:xb] *= 0.7
-                        height[b0:b1, xa:xb] = 0.5
-                        rough[b0:b1, xa:xb] = 0.3
-                    else:
-                        b0 = max(0, int(floor - 0.97 * sh))
-                        b1 = max(b0 + 1, int(floor - 0.80 * sh))
-                        col[b0:b1, xa:xb] = (30, 32, 36) if variant == 0 else (120, 30, 28)
-                        rough[b0:b1, xa:xb] = 0.4
+                for wx0, wx1, wy0, wy1, door, kind in _window_rects(style, variant, bx, sy, bw, sh):
+                    if style.surround is not None:    # moulded architrave around the window, a little proud of the wall
+                        spx = max(2, int(round(style.surround_m / style.bay_m * bw)))
+                        sy0, sy1 = max(0, wy0 - spx), min(h, wy1 + (0 if style.balcony else spx))
+                        col[sy0:sy1, max(0, wx0 - spx):min(w, wx1 + spx)] = np.asarray(style.surround, float) * \
+                            rng.uniform(0.97, 1.03)
+                        height[sy0:sy1, max(0, wx0 - spx):min(w, wx1 + spx)] = 0.35
+                        rough[sy0:sy1, max(0, wx0 - spx):min(w, wx1 + spx)] = 0.8
+                    # frame (outer rectangle) with a shadow line where it meets the wall, then the glass inset
+                    col[wy0:wy1, wx0:wx1] = style.frame
+                    height[wy0:wy1, wx0:wx1] = -0.3
+                    rough[wy0:wy1, wx0:wx1] = 0.5
+                    metal[wy0:wy1, wx0:wx1] = 0.0
+                    line = max(1, fpx // 3)
+                    col[wy0:wy0 + line, wx0:wx1] *= 0.72
+                    col[wy0:wy1, wx0:wx0 + line] *= 0.8
+                    gy0, gy1, gx0, gx1 = wy0 + fpx, wy1 - fpx, wx0 + fpx, wx1 - fpx
+                    if gy1 <= gy0 or gx1 <= gx0:
+                        continue
+                    col[gy1:gy1 + line, gx0:gx1] = np.minimum(col[gy1:gy1 + line, gx0:gx1] * 1.15, 255)  # bevel light
+                    gh = gy1 - gy0
+                    grad = np.linspace(1.22, 0.82, gh)[:, None, None]   # sky reflection: brighter at the top
+                    tint = float(np.clip(1.0 + style.glass_tint * rng.standard_normal(), 0.7, 1.4))
+                    hue = 1.0 + rng.uniform(-0.03, 0.03, 3)                  # a little colour per pane, no blue bias
+                    g = np.asarray(style.glass, float)[None, None, :] * grad * tint * hue[None, None, :]
+                    col[gy0:gy1, gx0:gx1] = g
+                    height[gy0:gy1, gx0:gx1] = -1.0
+                    rough[gy0:gy1, gx0:gx1] = rng.uniform(0.03, 0.12)
+                    ao[gy0:gy1, gx0:gx1] = 0.85
+                    # what is behind the glass
+                    u = rng.random()
+                    gw = gx1 - gx0
+                    if kind != "w":   # frosted glass (bath, kitchen, stairs): pale, matt, nothing seen behind it
+                        col[gy0:gy1, gx0:gx1] = np.asarray(FROSTED, float) * grad * hue[None, None, :] * \
+                            float(np.clip(1.0 + 0.04 * rng.standard_normal(), 0.9, 1.1))
+                        rough[gy0:gy1, gx0:gx1] = 0.45
+                    elif style.shop_detail and not door:   # a lit shop or a closed roll shutter
+                        _shop_window(col, height, rough, xr, gx0, gx1, gy0, gy1, w / mw, h / mh)
+                    elif u < 0.22:      # blinds, from the top down
+                        yb = gy0 + int(gh * rng.uniform(0.2, 0.9))
+                        slat = np.asarray((198, 196, 190), float) * rng.uniform(0.85, 1.05)
+                        col[gy0:yb, gx0:gx1] = slat
+                        pitch = max(2, int(round(0.035 / style.storey_m * sh)))
+                        col[gy0:yb:pitch, gx0:gx1] *= 0.72
+                        rough[gy0:yb, gx0:gx1] = 0.7
+                    elif u < 0.42 and not style.shop:   # curtains drawn to both sides
+                        cw = int(gw * rng.uniform(0.15, 0.35))
+                        curtain = np.asarray(CURTAIN_COLOURS[int(rng.integers(len(CURTAIN_COLOURS)))], float)
+                        folds = 1.0 - 0.12 * (np.sin(np.arange(cw) * 2 * np.pi / max(3, cw / 3)) > 0)
+                        for c0 in (gx0, gx1 - cw):
+                            col[gy0:gy1, c0:c0 + cw] = curtain[None, None, :] * folds[None, :, None]
+                            rough[gy0:gy1, c0:c0 + cw] = 0.9
+                    elif u < 0.52:    # a lit room: the ceiling's lights (fading downwards) and a paler back wall
+                        band = max(2, gh // 8)
+                        fade = np.linspace(1.6, 1.15, band)[:, None, None]
+                        col[gy0 + band:gy0 + 2 * band, gx0:gx1] = np.minimum(
+                            col[gy0 + band:gy0 + 2 * band, gx0:gx1] * fade + 18, 255)
+                        col[gy0 + 2 * band:gy0 + gh // 2, gx0:gx1] *= 1.12
+                    # the frame's shadow on the recessed glass, along its top and left edges
+                    rec = max(1, int(round(0.05 / style.storey_m * sh)))
+                    col[gy0:gy0 + rec, gx0:gx1] *= 0.62
+                    col[gy0:gy1, gx0:gx0 + max(1, rec // 2)] *= 0.75
+                    ao[gy0:gy0 + rec, gx0:gx1] = 0.62
+                    bar = max(1, fpx // 2)
+                    for m in range(1, style.mullions + 1):
+                        xm = gx0 + (gx1 - gx0) * m // (style.mullions + 1)
+                        col[gy0:gy1, xm - bar:xm + bar] = style.frame
+                        col[gy0:gy1, xm + bar - 1:xm + bar] *= 0.75
+                        height[gy0:gy1, xm - bar:xm + bar] = -0.3
+                    if style.transom:
+                        yt = gy0 + gh // 3
+                        col[yt - bar:yt + bar, gx0:gx1] = style.frame
+                        col[yt + bar - 1:yt + bar, gx0:gx1] *= 0.75
+                        height[yt - bar:yt + bar, gx0:gx1] = -0.3
+                    for a, b in _occluded_rows(style, gy0, gy1, floor, sh):
+                        if style.spandrel is not None and style.parapet is None:   # opaque glass over the slab
+                            col[a:b, gx0:gx1] = np.asarray(style.spandrel, float) * rng.uniform(0.95, 1.05)
+                            rough[a:b, gx0:gx1] = 0.2
+                            ao[a:b, gx0:gx1] = 1.0
+                            col[a:a + bar, gx0:gx1] = style.frame
+                    if style.sill and not door:
+                        s0 = wy1
+                        s1 = min(int(floor), wy1 + max(2, int(0.07 / style.storey_m * sh)))
+                        col[s0:s1, wx0 - fpx:wx1 + fpx] = (200, 198, 190)
+                        height[s0:s1, wx0 - fpx:wx1 + fpx] = 0.3
+                        d1 = min(int(floor), s1 + max(1, (s1 - s0) // 2))
+                        col[s1:d1, wx0 - fpx:wx1 + fpx] *= 0.82   # its drip shadow
+                    if style.lintel:
+                        l1 = wy0
+                        l0 = max(0, wy0 - int(0.22 / style.storey_m * sh))
+                        col[l0:l1, wx0:wx1] *= 0.8
+                    if style.parapet is not None and not door:   # a balcony across the bay: parapet panel on a slab
+                        floor_px = int(round(floor))
+                        xa, xb = int(round(bx * bw)), int(round((bx + 1) * bw))
+                        p0 = max(0, int(round(floor - 1.1 / style.storey_m * sh)))
+                        slab = max(2, int(round(0.16 / style.storey_m * sh)))
+                        frosted = variant % 2 == 1
+                        pc = np.asarray((202, 206, 202) if frosted else style.parapet, float) * rng.uniform(0.96, 1.03)
+                        col[p0:floor_px, xa:xb] = pc
+                        rough[p0:floor_px, xa:xb] = 0.3 if frosted else 0.85
+                        ao[p0:floor_px, xa:xb] = 1.0
+                        metal[p0:floor_px, xa:xb] = 0.0
+                        height[p0:floor_px, xa:xb] = 0.6
+                        rail = max(1, int(round(0.03 / style.storey_m * sh)))
+                        col[p0:p0 + rail, xa:xb] = (170, 172, 172)                       # aluminium handrail
+                        metal[p0:p0 + rail, xa:xb] = 0.6
+                        col[p0 + rail:p0 + 2 * rail, xa:xb] *= 0.8
+                        col[floor_px - slab:floor_px, xa:xb] = np.asarray((214, 212, 206), float)   # slab edge
+                        col[floor_px - slab:floor_px - slab + 1, xa:xb] *= 0.8
+                        col[p0:floor_px, xa:xa + max(1, rail // 2)] *= 0.78              # panel joint at the bay edge
+                    if style.balcony and not door:   # wrought-iron railing on a stone slab across the floor-length window
+                        floor_px = int(round(floor))
+                        slab = max(2, int(0.12 / style.storey_m * sh))
+                        rail_h = int(0.95 / style.storey_m * sh)
+                        over = int(0.16 / style.bay_m * bw)
+                        xa, xb = max(0, wx0 - over), min(w, wx1 + over)
+                        s0 = max(0, floor_px - slab)
+                        col[s0:floor_px, xa:xb] = np.asarray(style.surround or style.band or (200, 190, 170), float)
+                        height[s0:floor_px, xa:xb] = 0.6
+                        r0 = max(0, s0 - rail_h)
+                        iron = np.asarray((38, 36, 34), float)
+                        bar = max(1, int(0.018 / style.bay_m * bw))
+                        col[r0:r0 + 2 * bar, xa:xb] = iron                       # top rail
+                        col[s0 - 2 * bar:s0, xa:xb] = iron                       # bottom rail
+                        step = max(3 * bar, int(0.11 / style.bay_m * bw))
+                        for xx in range(xa, xb, step):                           # balusters
+                            col[r0:s0, xx:xx + bar] = iron
+                        for yy in (r0 + rail_h // 3, r0 + 2 * rail_h // 3):     # a little scrollwork: two thin bars
+                            col[yy:yy + bar, xa:xb] = iron
+                        rough[r0:s0, xa:xb] = np.where((col[r0:s0, xa:xb] == iron).all(-1), 0.55, rough[r0:s0, xa:xb])
+                        metal[r0:s0, xa:xb] = np.where((col[r0:s0, xa:xb] == iron).all(-1), 0.6, metal[r0:s0, xa:xb])
+                        height[r0:s0, xa:xb] = np.where((col[r0:s0, xa:xb] == iron).all(-1), 0.5, height[r0:s0, xa:xb])
+                    if style.shop:   # sign band above the shop window
+                        xa, xb = int(bx * bw), int((bx + 1) * bw)
+                        if style.sign_band:   # Japanese signboard: a coloured panel per bay, a light frame, its shadow
+                            b0 = max(0, int(floor - 0.97 * sh))
+                            b1 = max(b0 + 1, int(floor - 0.74 * sh))
+                            pc = SIGN_COLOURS[int(rng.integers(len(SIGN_COLOURS)))]
+                            col[b0:b1, xa:xb] = pc
+                            edge = max(1, int(round(0.03 / style.storey_m * sh)))
+                            col[b0:b0 + edge, xa:xb] = (226, 226, 222)
+                            col[b1 - edge:b1, xa:xb] = (226, 226, 222)
+                            col[b0:b1, xa:xa + edge] = (226, 226, 222)
+                            col[b1:b1 + edge, xa:xb] *= 0.7
+                            height[b0:b1, xa:xb] = 0.5
+                            rough[b0:b1, xa:xb] = 0.3
+                        else:
+                            b0 = max(0, int(floor - 0.97 * sh))
+                            b1 = max(b0 + 1, int(floor - 0.80 * sh))
+                            col[b0:b1, xa:xb] = (30, 32, 36) if variant == 0 else (120, 30, 28)
+                            rough[b0:b1, xa:xb] = 0.4
+    if windows and (style.ac or style.pipe or style.railings or style.fins or style.shutter_box or
+                    style.shop_detail or style.layouts):
+        _street_detail(col, height, rough, metal, style, variant, xr, h, w)
     albedo = np.clip(col, 0, 255).astype(np.uint8)
     normal = height_to_normal(height, strength=3.0)
     orm = np.stack([ao, np.clip(rough, 0.0, 1.0), metal, np.zeros_like(ao)], axis=-1)
@@ -932,6 +1031,279 @@ def _window_rect(style: Style, variant: int, bx: int, sy: int, bw: float, sh: fl
     return wx0, wx1, wy0, wy1, door
 
 
+def _cell_windows(style: Style, variant: int, bx: int, sy: int) -> tuple:
+    """The windows of cell (bay ``bx``, storey row ``sy``) as (x0, x1, y0, y1, kind) fractions: the style's
+    ``window``, or one of its ``layouts``, picked by the cell's place in the facade tile (so the night mask, which
+    repeats the tile, agrees with it) and the variant."""
+    if not style.layouts:
+        return ((*style.window, "w"),)
+    k = _crc("layout", style.name, variant, bx % TEX_BAYS, sy % TEX_STOREYS) % len(style.layouts)
+    return style.layouts[k]
+
+
+def _window_rects(style: Style, variant: int, bx: int, sy: int, bw: float, sh: float) -> list:
+    """[(x0, x1, y0, y1, door, kind)] in pixels of the windows of a cell (``_window_rect`` for a style without
+    layouts)."""
+    if not style.layouts:
+        return [(*_window_rect(style, variant, bx, sy, bw, sh), "w")]
+    floor = (sy + 1) * sh
+    return [(int(bx * bw + x0 * bw), int(bx * bw + x1 * bw), int(floor - y1 * sh), int(floor - y0 * sh), False, kind)
+            for x0, x1, y0, y1, kind in _cell_windows(style, variant, bx, sy)]
+
+
+def _share(*parts) -> float:
+    """A stable number in [0, 1) for a cell or a building."""
+    return (_crc(*parts) % 10007) / 10007.0
+
+
+def _periodic_noise_aniso(shape, sx_px: float, sy_px: float, rng) -> np.ndarray:
+    """Tileable noise in [-1, 1], smooth over about sx_px across and sy_px down (rain streaks: narrow and long)."""
+    h, w = shape
+    n = rng.standard_normal((h, w))
+    fy = np.fft.fftfreq(h)[:, None]
+    fx = np.fft.fftfreq(w)[None, :]
+    out = np.real(np.fft.ifft2(np.fft.fft2(n) * np.exp(-((fx * sx_px) ** 2 + (fy * sy_px) ** 2) * 4.0)))
+    out -= out.mean()
+    m = np.abs(out).max()
+    return out / m if m > 0 else out
+
+
+def _alc_panels(col, height, mw, mh, rng):
+    """ALC (autoclaved concrete) cladding, the usual side wall of a Tokyo block: vertical panels about 0.6 m wide
+    (fitted to the tile), a horizontal joint every 3 m, a tone per panel and rain streaks."""
+    h, w = height.shape
+    nx, ny = max(1, int(round(mw / 0.625))), max(1, int(round(mh / 3.0)))
+    ys, xs = np.mgrid[0:h, 0:w]
+    px_, py_ = xs * nx / w, ys * ny / h
+    pi, pj = np.floor(px_).astype(int), np.floor(py_).astype(int)
+    tone = rng.normal(0.0, 0.035, size=(ny, nx))
+    col *= (1.0 + tone[pj % ny, pi % nx])[..., None]
+    jx, jy = 0.025 * nx / mw, 0.025 * ny / mh      # the sealed V joint and its shadow, about 2.5 cm
+    joint = ((px_ - pi) < jx) | ((py_ - pj) < jy)
+    col[joint] *= 0.58
+    col[((px_ - pi) >= jx) & ((px_ - pi) < 2 * jx)] *= 1.06   # the lit chamfer beside it
+    height[joint] = -0.5
+    streak = _periodic_noise_aniso((h, w), 0.12 * w / mw, 2.5 * h / mh, rng)
+    col *= (1.0 - 0.2 * np.clip(streak, 0.0, 1.0))[..., None]
+    col[(py_ - pj) < 4 * jy] *= 0.9          # dirt washed down from each horizontal joint
+    return col, height
+
+
+def _siding(col, height, mw, mh, rng):
+    """Ceramic siding boards (Japanese houses): 455 mm panels with a joint and a tone each, embossed horizontal lap
+    lines every 15 cm (a shadow line over a light edge)."""
+    h, w = height.shape
+    nx, ny = max(1, int(round(mw / 0.455))), max(1, int(round(mh / 0.152)))
+    ys, xs = np.mgrid[0:h, 0:w]
+    px_, py_ = xs * nx / w, ys * ny / h
+    pi = np.floor(px_).astype(int)
+    tone = rng.normal(0.0, 0.03, size=nx)
+    col *= (1.0 + tone[pi % nx])[..., None]
+    fy = py_ - np.floor(py_)
+    lap = fy < 0.10
+    col[lap] *= 0.78
+    col[(fy >= 0.10) & (fy < 0.16)] *= 1.05
+    height[lap] = -0.25
+    joint = (px_ - pi) < 0.006 * nx / mw
+    col[joint] *= 0.72
+    height[joint] = -0.35
+    return col, height
+
+
+def _ac_unit(col, height, rough, metal, x0, x1, y0, y1, rng, shade=1.0):
+    """An air-conditioner outdoor unit (pixels [y0, y1) x [x0, x1), on its feet at y1): a pale box, a round fan
+    grille on its left part, louvres on the right, its shadow below."""
+    h, w = height.shape
+    x0, x1, y0, y1 = max(0, x0), min(w, x1), max(0, y0), min(h, y1)
+    if x1 - x0 < 6 or y1 - y0 < 4:
+        return
+    uw, uh = x1 - x0, y1 - y0
+    body = np.asarray((228, 228, 222), float) * rng.uniform(0.9, 1.02) * shade
+    col[y0:y1, x0:x1] = body
+    col[y0:y0 + max(1, uh // 16), x0:x1] = np.minimum(body * 1.08, 255)     # the lit top edge
+    col[y0:y1, x1 - max(1, uw // 40):x1] *= 0.8
+    ys, xs = np.mgrid[y0:y1, x0:x1]
+    cx, cy, r = x0 + 0.36 * uw, (y0 + y1) / 2.0, 0.38 * uh
+    d = np.hypot(xs - cx, ys - cy)
+    fan = d < r
+    ring_px = max(2.0, r / 6.0)
+    grille = fan & ((d % ring_px) < 0.45 * ring_px)
+    sub = col[y0:y1, x0:x1]
+    sub[fan] = body * 0.38
+    sub[grille] = body * 0.72
+    sub[d < 0.18 * r] = body * 0.85
+    lou = (xs > x0 + 0.72 * uw) & (xs < x1 - 0.05 * uw) & (((ys - y0) % max(2, uh // 10)) < max(1, uh // 30))
+    sub[lou] *= 0.75
+    height[y0:y1, x0:x1] = np.where(fan, 0.2, 0.7)
+    rough[y0:y1, x0:x1] = 0.55
+    metal[y0:y1, x0:x1] = 0.15
+    s1 = min(h, y1 + max(1, uh // 8))
+    col[y1:s1, x0:x1] *= 0.62                                                # its shadow on the wall or the floor
+
+
+def _pipe(col, height, rough, metal, xc, wpx, sh, shade=1.0):
+    """A drainpipe the whole height of the tile at column xc, a bracket at every storey, its shadow on the right."""
+    h, w = height.shape
+    a, b = max(0, xc - wpx // 2), min(w, xc + wpx - wpx // 2)
+    if b <= a:
+        return
+    prof = 0.82 + 0.3 * np.sin(np.linspace(0.15, np.pi - 0.15, b - a))       # round: lit in the middle
+    col[:, a:b] = np.asarray((176, 176, 170), float)[None, None, :] * prof[None, :, None] * shade
+    height[:, a:b] = 0.7
+    rough[:, a:b] = 0.5
+    metal[:, a:b] = 0.1
+    col[:, b:min(w, b + max(1, wpx // 2))] *= 0.72
+    bh = max(1, wpx // 3)
+    for k in range(TEX_STOREYS):
+        yb = int(k * sh + 0.5 * sh)
+        col[yb:yb + bh, max(0, a - wpx // 3):min(w, b + wpx // 3)] = (120, 120, 116)
+
+
+def _shop_window(col, height, rough, rng, gx0, gx1, gy0, gy1, ppm_x, ppm_y):
+    """Behind a shop window: a closed roll shutter (a fifth), else a lit shop: a bright back wall and ceiling,
+    shelves of goods in plain colours (no labels), sometimes a plain poster on the glass; the glass's reflection
+    mixed over it."""
+    gh, gw = gy1 - gy0, gx1 - gx0
+    if gh < 8 or gw < 8:
+        return
+    glass = col[gy0:gy1, gx0:gx1].copy()
+    if rng.random() < 0.2:
+        sub = np.ones((gh, gw, 3)) * np.asarray((198, 200, 196), float) * rng.uniform(0.85, 1.05)
+        pitch = max(2, int(round(0.075 * ppm_y)))
+        sub[::pitch] *= 0.74
+        sub[1::pitch] *= 0.88
+        col[gy0:gy1, gx0:gx1] = sub
+        rough[gy0:gy1, gx0:gx1] = 0.6
+        height[gy0:gy1, gx0:gx1] = -0.5
+        return
+    sub = np.ones((gh, gw, 3)) * np.asarray((224, 220, 208), float) * rng.uniform(0.78, 1.0)
+    ceil = max(2, gh // 9)
+    sub[:ceil] = (244, 242, 234)
+    shelf_px = max(3, int(round(0.38 * ppm_y)))
+    lip = max(1, int(round(0.03 * ppm_y)))
+    y = gh - max(2, int(round(0.12 * ppm_y)))
+    while y > ceil + shelf_px // 2:
+        sub[y:y + lip] = (96, 94, 90)
+        x = int(rng.integers(0, max(1, int(0.05 * ppm_x)) + 1))
+        while x < gw:
+            bw_ = max(2, int(round(rng.uniform(0.06, 0.2) * ppm_x)))
+            bh_ = max(2, int(round(rng.uniform(0.10, 0.30) * ppm_y)))
+            c = np.asarray(GOODS_COLOURS[int(rng.integers(len(GOODS_COLOURS)))], float) * rng.uniform(0.75, 1.05)
+            sub[max(0, y - bh_):y, x:min(gw, x + bw_)] = c
+            sub[max(0, y - bh_):y, min(gw, x + bw_) - 1:min(gw, x + bw_)] *= 0.7
+            x += bw_ + int(round(rng.uniform(0.0, 0.05) * ppm_x))
+        y -= shelf_px
+    if rng.random() < 0.3:     # a plain poster or price board on the glass (no lettering)
+        pw, ph = int(0.5 * ppm_x), int(0.7 * ppm_y)
+        if pw < gw and ph < gh:
+            px0 = int(rng.integers(0, gw - pw + 1))
+            py0 = max(0, gh - int(1.75 * ppm_y))
+            sub[py0:py0 + ph, px0:px0 + pw] = SIGN_COLOURS[int(rng.integers(len(SIGN_COLOURS)))]
+            sub[py0 + ph // 3:py0 + ph // 3 + max(1, ph // 20), px0 + pw // 6:px0 + 5 * pw // 6] *= 0.6
+    col[gy0:gy1, gx0:gx1] = 0.72 * sub * 0.92 + 0.28 * glass * 1.6
+    rough[gy0:gy1, gx0:gx1] = 0.08
+
+
+def _street_detail(col, height, rough, metal, style: Style, variant: int, rng, h: int, w: int) -> None:
+    """The round-73 street-scale detail of a facade tile, over the walls and windows synth_facade drew: grilles
+    on grilled windows, storm-shutter boxes, fins over the mullions, air-conditioner units, balcony recesses,
+    partition boards and bar railings, drainpipes, shop awnings. Stable per cell (``_share``)."""
+    bw, sh = w / TEX_BAYS, h / TEX_STOREYS
+    ppm_x, ppm_y = bw / style.bay_m, sh / style.storey_m
+    fpx = _frame_px(style, bw)
+    alu = np.asarray((186, 188, 188), float)
+    for sy in range(TEX_STOREYS):
+        top, floor = int(round(sy * sh)), int(round((sy + 1) * sh))
+        for bx in range(TEX_BAYS):
+            xa, xb = int(round(bx * bw)), int(round((bx + 1) * bw))
+            rects = [] if style.blank else _window_rects(style, variant, bx, sy, bw, sh)
+            for wx0, wx1, wy0, wy1, door, kind in rects:
+                if kind == "g":     # an aluminium grille in front of a small window
+                    step = max(3, int(round(0.09 * ppm_x)))
+                    bar = max(1, int(round(0.02 * ppm_x)))
+                    for x in range(wx0 + step // 2, wx1 - bar, step):
+                        col[wy0:wy1, x:x + bar] = alu
+                        col[wy0:wy1, x + bar:x + 2 * bar] *= 0.7
+                        height[wy0:wy1, x:x + bar] = 0.5
+                    col[wy0:wy0 + 2 * bar, wx0:wx1] = alu
+                    col[wy1 - 2 * bar:wy1, wx0:wx1] = alu
+                if style.shutter_box and kind == "w" and wx1 - wx0 > 0.4 * bw:   # storm-shutter box over the window
+                    b0 = max(top, wy0 - int(round(0.2 * ppm_y)))
+                    xa_, xb_ = max(0, wx0 - int(0.03 * ppm_x)), min(w, wx1 + int(0.03 * ppm_x))
+                    col[b0:wy0, xa_:xb_] = np.asarray(style.frame, float) * 1.04
+                    col[wy0 - max(1, (wy0 - b0) // 6):wy0, xa_:xb_] *= 0.7
+                    height[b0:wy0, xa_:xb_] = 0.7
+                    metal[b0:wy0, xa_:xb_] = 0.3
+                if style.fins:      # fins over the window's sides and mullions, the whole storey high
+                    gx0, gx1 = wx0 + fpx, wx1 - fpx
+                    xs = [wx0, wx1] + [gx0 + (gx1 - gx0) * m // (style.mullions + 1)
+                                       for m in range(1, style.mullions + 1)]
+                    fw, sw = max(2, int(round(0.07 * ppm_x))), max(1, int(round(0.05 * ppm_x)))
+                    for x in xs:
+                        a, b = max(0, x - fw // 2), min(w, x - fw // 2 + fw)
+                        col[top:floor, a:b] = np.asarray(style.frame, float) * 1.18 * rng.uniform(0.97, 1.03)
+                        height[top:floor, a:b] = 0.8
+                        metal[top:floor, a:b] = 0.5
+                        rough[top:floor, a:b] = 0.35
+                        col[top:floor, b:min(w, b + sw)] *= 0.72
+            if style.ac and not style.railings and _share("ac", style.name, variant, bx, sy) < style.ac:
+                uw, uh = int(round(0.80 * ppm_x)), int(round(0.58 * ppm_y))
+                if style.blank:     # anywhere on a side wall, on brackets
+                    x0 = xa + int(_share("acx", style.name, variant, bx, sy) * max(1, xb - xa - uw))
+                    y1 = top + uh + int(_share("acy", style.name, variant, bx, sy) * max(1, floor - top - uh))
+                else:               # on the wall below the windows, left or right
+                    low = max(r[3] for r in rects)
+                    y1 = floor - int(round(0.06 * ppm_y))
+                    x0 = xa + int(0.08 * bw) if _share("acs", style.name, variant, bx, sy) < 0.5 \
+                        else xb - int(0.08 * bw) - uw
+                    if y1 - uh <= low + 2:
+                        continue
+                _ac_unit(col, height, rough, metal, x0, x0 + uw, y1 - uh, y1, rng)
+            if style.railings and style.parapet is not None:
+                p0 = max(top, int(round(floor - 1.1 * ppm_y)))
+                slab = max(2, int(round(0.16 * ppm_y)))
+                soff = top + max(2, int(round(0.20 * ppm_y)))
+                col[top:soff, xa:xb] *= 0.5            # the slab above, seen from below in its shade
+                col[soff:p0, xa:xb] *= 0.8             # the balcony's recess
+                pw, psw = max(2, int(round(0.07 * ppm_x))), max(1, int(round(0.04 * ppm_x)))
+                col[soff:p0, xa:xa + pw] = (222, 222, 216)          # the partition board between two balconies
+                col[soff:p0, xa + pw:xa + pw + psw] *= 0.7
+                height[soff:p0, xa:xa + pw] = 0.6
+                if variant % 4 >= 2:   # aluminium bars: the balcony floor and an outdoor unit seen through them
+                    f1 = floor - slab
+                    col[p0:f1, xa:xb] = np.asarray((84, 86, 84), float) * \
+                        np.linspace(0.8, 1.15, f1 - p0)[:, None, None]
+                    rough[p0:f1, xa:xb] = 0.8
+                    if _share("ac", style.name, variant, bx, sy) < style.ac:
+                        uw, uh = int(round(0.80 * ppm_x)), int(round(0.58 * ppm_y))
+                        x0 = xb - int(0.12 * bw) - uw if _share("acs", style.name, variant, bx, sy) < 0.6 \
+                            else xa + int(0.12 * bw)
+                        _ac_unit(col, height, rough, metal, x0, x0 + uw, f1 - uh, f1, rng, shade=0.78)
+                    step = max(3, int(round(0.11 * ppm_x)))
+                    bar = max(1, int(round(0.025 * ppm_x)))
+                    for x in range(xa + step // 2, xb - bar, step):
+                        col[p0:f1, x:x + bar] = alu
+                        col[p0:f1, x + bar:x + 2 * bar] *= 0.75
+                        height[p0:f1, x:x + bar] = 0.6
+                        metal[p0:f1, x:x + bar] = 0.6
+                    rail = max(2, int(round(0.05 * ppm_y)))
+                    col[p0:p0 + rail, xa:xb] = alu * 1.05
+                    col[p0 + rail:p0 + rail + max(1, rail // 2), xa:xb] *= 0.7
+                    col[f1 - 2 * rail:f1, xa:xb] = alu * 0.95
+                    metal[p0:p0 + rail, xa:xb] = 0.6
+            if style.shop_detail and _share("awning", style.name, variant, bx, sy) < 0.5:
+                b1 = max(0, int(floor - 0.74 * sh))
+                a1 = min(h, b1 + max(2, int(round(0.32 * ppm_y))))
+                c = np.asarray(AWNING_COLOURS[_crc("awc", style.name, variant, bx, sy) % len(AWNING_COLOURS)], float)
+                col[b1:a1, xa:xb] = c * np.linspace(1.08, 0.86, a1 - b1)[:, None, None]
+                col[a1 - max(1, (a1 - b1) // 6):a1, xa:xb] = c * 1.15            # the valance's lit edge
+                height[b1:a1, xa:xb] = 0.7
+                rough[b1:a1, xa:xb] = 0.7
+                col[a1:min(h, a1 + int(round(0.25 * ppm_y))), xa:xb] *= 0.7    # its shadow on the glass
+    if style.pipe and (variant % 2 == 0 or style.blank):
+        _pipe(col, height, rough, metal, int(round(bw)), max(2, int(round(0.09 * ppm_x))), sh)
+
+
 # --------------------------------------------------------------------------- lit windows at night
 
 MASK_BAYS = 8        # one night mask covers 8 bays ...
@@ -949,7 +1321,8 @@ USE_OF_STYLE = {"stone_prewar": "home", "stone_old": "home", "render_warm": "hom
                 "brick_contemporary": "home", "office_concrete": "office", "office_glass": "office",
                 "office_brick": "office", "shopfront": "shop", "industrial": "industry", "stone_balcony": "home",
                 "stucco_old": "home", "render_central": "home", "jp_tile": "home", "jp_mansion": "home",
-                "jp_office": "office", "jp_concrete": "office", "shopfront_jp": "shop"}
+                "jp_office": "office", "jp_concrete": "office", "shopfront_jp": "shop",
+                "jp_curtain": "office", "jp_house": "home"}
 
 
 def light_offset(building_id: str, wall: int) -> tuple[int, int]:
@@ -991,19 +1364,19 @@ def synth_window_lights(style: Style, variant: int = 0, px_bay: int = MASK_PX_PE
         cool = rng.random() < LIGHT_COOL_SHARE
         b[cy0:cy0 + sh, cx0:cx0 + bw] = rng.uniform(0.6, 1.0) if cool else rng.uniform(0.0, 0.25)
         bright = rng.uniform(0.6, 1.0)
-        wx0, wx1, wy0, wy1, door = _window_rect(style, variant, bx, sy, bw, sh)
-        gy0, gy1, gx0, gx1 = wy0 + fpx, wy1 - fpx, wx0 + fpx, wx1 - fpx
-        if gy1 <= gy0 or gx1 <= gx0:
-            continue
-        r[gy0:gy1, gx0:gx1] = bright * np.linspace(1.0, 0.8, gy1 - gy0)[:, None]
-        for m in range(1, style.mullions + 1):
-            xm = gx0 + (gx1 - gx0) * m // (style.mullions + 1)
-            r[gy0:gy1, xm - bar:xm + bar] = 0.0
-        if style.transom:
-            yt = gy0 + (gy1 - gy0) // 3
-            r[yt - bar:yt + bar, gx0:gx1] = 0.0
-        for a, b_ in _occluded_rows(style, gy0, gy1, (sy + 1) * sh, sh):   # spandrel, balcony parapet
-            r[a:b_, gx0:gx1] = 0.0
+        for wx0, wx1, wy0, wy1, door, kind in _window_rects(style, variant, bx, sy, bw, sh):   # one room: one rank
+            gy0, gy1, gx0, gx1 = wy0 + fpx, wy1 - fpx, wx0 + fpx, wx1 - fpx
+            if gy1 <= gy0 or gx1 <= gx0:
+                continue
+            r[gy0:gy1, gx0:gx1] = bright * np.linspace(1.0, 0.8, gy1 - gy0)[:, None]
+            for m in range(1, style.mullions + 1):
+                xm = gx0 + (gx1 - gx0) * m // (style.mullions + 1)
+                r[gy0:gy1, xm - bar:xm + bar] = 0.0
+            if style.transom:
+                yt = gy0 + (gy1 - gy0) // 3
+                r[yt - bar:yt + bar, gx0:gx1] = 0.0
+            for a, b_ in _occluded_rows(style, gy0, gy1, (sy + 1) * sh, sh):   # spandrel, balcony parapet
+                r[a:b_, gx0:gx1] = 0.0
     out = np.stack([r, g, b], axis=-1)
     return np.clip(np.round(out * 255.0), 0, 255).astype(np.uint8)
 

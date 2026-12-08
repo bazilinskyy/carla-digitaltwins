@@ -387,16 +387,42 @@ has its own styles instead of the render it had:
 
 | Style | Wall | Japanese buildings that get it |
 |---|---|---|
-| `jp_tile` | ceramic tile cladding (95 x 45 mm tiles, 5 mm joints) in beige, brown, off-white, grey | 20-40 % of each kind (offices, apartment blocks, low homes) |
-| `render_modern` | light render | half the homes under 11 m |
-| `jp_mansion` | tiles behind a balcony on every bay: solid or frosted parapet, aluminium rail, slab edge, floor-length sliding doors | 60 % of homes and mixed blocks of 11 m and more |
-| `jp_office` | aluminium spandrel panels between ribbon windows | 30-40 % of offices, hotels and shops |
-| `jp_concrete` | exposed concrete: formwork joints, form-tie holes | 10-20 % of each |
-| `office_glass` | curtain wall | half the offices over 31 m (Japan's old height limit) |
-| `shopfront_jp` | glazed shop fronts under a tall signboard band, one coloured panel per bay | the shop floor of a building with shops |
+| `jp_tile` | ceramic tile cladding (95 x 45 mm tiles, 5 mm joints) in beige, brown, off-white, grey; per cell one wide sliding window, two windows, or a window and a small grilled one; outdoor air-conditioner units under a third of the windows, drainpipes | 20-40 % of each kind (offices, apartment blocks, low homes) |
+| `jp_house` | ceramic siding boards (455 mm panels, lap lines) in white, beige, grey, brown, slate; small aluminium windows, frosted and grilled ones, floor-length sliding doors, storm-shutter boxes, outdoor units, drainpipes | half the homes under 11 m (`render_modern` before round 73) |
+| `jp_mansion` | tiles behind a balcony on every bay: solid or frosted parapet, or aluminium bar railings with outdoor units on the balcony floor behind them; aluminium rail, slab edge, the recess in the shade of the slab above, a partition board between balconies, floor-length sliding doors | 60 % of homes and mixed blocks of 11 m and more |
+| `jp_office` | aluminium spandrel panels between ribbon windows, aluminium fins over every mullion | 30-40 % of offices, hotels and shops |
+| `jp_concrete` | exposed concrete: formwork joints, form-tie holes; punched windows of three layouts, grilled ones, outdoor units | 10-20 % of each |
+| `jp_curtain` | curtain wall on a 1.8 m module: a mullion per module, fins over the mullions, spandrel glass over each slab, a wide spread of pane brightness | half the offices over 31 m (Japan's old height limit; `office_glass` before round 73) |
+| `shopfront_jp` | glazed shop fronts under a tall signboard band, one coloured panel per bay; lit shops with shelves of goods in plain colours, closed roll shutters, awnings, plain posters (no lettering); six wall colours | the shop floor of a building with shops |
+| `blank_concrete` | party walls and sheds: ALC panel cladding (0.625 m panels, sealed joints, rain streaks below them), drainpipes, outdoor units on brackets | the side walls of every Japanese style |
 
 The signboard panels carry no lettering, logos or brands: the shop signs and screens with text are props placed
 by coupled-carla (`streetprops`), invented, never copied from photos.
+
+**Street-scale detail for dense Japanese blocks (realism round 73, 2026-12-08).** In the round-72 renders
+Shibuya's buildings had a quarter of the photos' edge detail (edge density on building pixels 0.039 against 0.170;
+the Dutch twins about half). The Japanese styles above now carry what a Tokyo street shows at a few metres to a few
+tens of metres: window layouts that change from cell to cell (stable per cell, so the night mask's lit windows
+agree), frosted and grilled small windows, outdoor air-conditioner units, drainpipes, bar railings and balcony
+recesses, fins, shop interiors, shutters and awnings, and ALC side walls. The detail is drawn by
+`twinmodel/export/facades.py` with numpy like the rest (Style fields `layouts`, `ac`, `pipe`, `railings`, `fins`,
+`alc`, `siding`, `shutter_box`, `shop_detail`; all off by default, so every other style's textures are byte for byte
+as before: checked on all 80 style variants). The rules are by region and use, not by place: any building of
+region "jp" gets them. `facades.REGION_STYLES` gives a region its own look of a generic style with the same bay and
+storey: in Japan `office_glass` is drawn as `jp_curtain` and `render_modern` as `jp_house`. Neighbours vary: in the
+regions of `NEIGHBOUR_VARIETY_REGIONS` (Japan, where blocks are rebuilt plot by plot) a building takes a colour
+variant, and with it a window layout and shop front, that no neighbour within 2 m of the same style has
+(`pick_variant`), unless a mapped or photographed wall colour decides; Dutch terraces built in one go keep their
+shared look. Measured on the textures (the gap analysis's edge measure on a facade tiled and scaled to 64 px a bay,
+before -> after): `jp_mansion` 0.12 -> 0.19, `jp_tile` 0.11 -> 0.14, `jp_office` 0.10 -> 0.14, `shopfront_jp`
+0.10 -> 0.19, `jp_concrete` 0.11 -> 0.12, curtain walls 0.14 -> 0.27, side walls 0 -> 0.03. Window geometry (`--window-geometry`) still
+cuts each style's main window only.
+
+Baked levels get the detail without a rebake: `ue/twin_facade_detail.py` redraws a region's facade textures under
+the level's own asset names (`T_<Name>_facade_<style>_<v>_{d,n,orm,w}`, office_glass and render_modern in the
+region's look) and imports them over the level's textures in an editor commandlet; the material instances keep
+pointing at them. Undo: the same step with the PNGs of the export the level was baked from (`--from-export`), or
+the backup of the level's Textures folder. Only which building has which colour variant differs from a fresh bake.
 
 **What is real and what is generated on a building.** Real (from the open data): the footprint, height, roof
 shape and storeys (3DBAG, PLATEAU, NYC 3D, Catastro, BD TOPO, Overture, OSM), the use and construction year
