@@ -139,6 +139,16 @@ sheen), and the photo where the mask is 0. `--no-lawn` keeps the photo as the la
 looks dry. Ground textures are 4096 px per tile (6 cm) where the photo has 10 cm or finer (PDOK, Helsinki),
 else 2048 (`--px auto`; a 25 cm ortho gains nothing from more texels).
 
+**Paving detail (2026-12-07, realism round 72).** Outside the lawns the ground is the photo alone, and at eye
+level a 6-25 cm texel is a smear: a pavement looked like grey felt. The lawn master now multiplies street-scale
+paving into the photo's part: generated CC0 maps (`tools/paving_textures.py paving_detail`: Dutch clinker in
+stretcher bond and grey concrete pavers, 2 m tiles in world space, colour + normal, written beside the grass maps in the export's
+`textures/lawn/`), each divided by its own mean luma so that only the pattern is added and the photo's colour from
+above stays; clinker where the photo is reddish ((r - b) / (r + g + b) above 0.12), pavers elsewhere; share 0.85
+(`Paving Detail`), with the pavers' normal map. A baked level gets it without a rebake: `ue/twin_ground_detail.py`
+(maps with `--maps DIR` outside the editor, then the same script in a commandlet rebuilds each level's
+`M_TwinLawn` in place; `--off` sets the share to 0).
+
 **Photo colour (2026-11-29).** An aerial photo is taken through a kilometre of air and lit by its own sun, and as
 albedo that showed: GSI's hazy Shibuya photo (black level 54/72/84, blue the highest) rendered the plaza pale
 blue, and the shadow lift, with a gain per channel up to 2.6, turned EhvCentre's rail yard and dark asphalt (never
