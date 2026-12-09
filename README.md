@@ -47,6 +47,14 @@ Useful options:
 | `--fixture <file>` | use a cached Overpass JSON instead of fetching |
 | `--profile <name>` | region profile: `nl_urban`, `eu_dense`, `us_urban`, `us_suburban`, `jp_urban`, `auto` (by country, with the country's open data: see [A twin of any place](#a-twin-of-any-place)) |
 
+Kerb parking where OSM says nothing: in regions where parked cars line residential and minor streets
+(`eu_dense`: Spain, France, Germany, Switzerland, Finland, ...), an untagged `residential`, `unclassified` or `tertiary` street
+between building faces gets a parking lane from its leftover width, taking width from its sidewalks down to 1.5 m
+when needed (one side of a two-way street, the kerb side of its traffic, or both with room); an explicit
+`parking:*=no` (or `no_stopping`, `no_parking`) keeps the street without one. Also in `nl_urban`; not in `jp_urban`
+(no kerb parking unless signed) or the US profiles, whose class defaults have parking lanes (TwinModel/DESIGN.md,
+"Region profiles").
+
 The stage ends by parsing the result with `carla.Map` and writing `report.json`; a non-zero exit means the OpenDRIVE did not validate.
 
 ### 2. Export the bake input

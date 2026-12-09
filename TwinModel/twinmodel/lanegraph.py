@@ -3980,7 +3980,15 @@ def _building_cross_section(road: Road, way_tags: dict[str, str], faces: tuple[f
     keep_right = [l for l in road.lanes_right() if l.type in ("biking", "parking")]
     fixed = sum(l.width for l in keep_left + keep_right)
     n = len(drive)
-    lane_w = min(P.lane.canyon_max_width, (carriage - fixed) / n)
+    # a class whose untagged kerbs have parking in this region (P.lane.kerb_parking): the driving lanes stay at
+    # the class width and the leftover becomes parking, before the sidewalks widen (below)
+    kerb_norm = (road.highway in P.lane.kerb_parking
+                 and not any(k.startswith("parking") for k in way_tags)
+                 and not any(l.type == "parking" for l in keep_left + keep_right))
+    cap = P.lane.canyon_max_width
+    if kerb_norm:
+        cap = min(cap, max(P.lane.min_width, float(cls.lane_width)))
+    lane_w = min(cap, (carriage - fixed) / n)
     # driving lanes get at least their class width before the sidewalks: a footway drawn
     # close to the face must not squeeze the carriageway
     floor = max(P.lane.min_width, float(cls.lane_width))
@@ -4000,6 +4008,23 @@ def _building_cross_section(road: Road, way_tags: dict[str, str], faces: tuple[f
             carriage += give
         lane_w = max(P.lane.min_width, min(floor, (carriage - fixed) / n))
     rem = max(0.0, carriage - fixed - lane_w * n)
+    kerb_side = "right" if P.drives_on == "right" else "left"
+    if kerb_norm and road.highway not in ("living_street", "pedestrian") and not no_sidewalk:
+        # the sidewalks give width down to P.sidewalk.min_width for one parking lane (a two-way street: on the kerb
+        # side of its traffic) or, with room for both, two: Salamanca's 10-12 m canyons had 3.3-3.8 m lanes,
+        # 2.2-2.6 m sidewalks and no parking lane, where the real street has cars along one or both kerbs. Only an
+        # estimated sidewalk gives width: one measured from its separate footway keeps it
+        excess = {k: (max(0.0, v - P.sidewalk.min_width) if sw_src.get(k) == "fraction" else 0.0)
+                  for k, v in sw.items()}
+        avail = sum(excess.values())
+        for k in ((1,) if oneway else (2, 1)):
+            if rem + avail >= k * P.lane.parking_min - 1e-9:
+                need = max(0.0, k * P.lane.parking_min - rem)
+                if need > 0:
+                    for side in sw:
+                        sw[side] -= need * excess[side] / avail
+                    rem = k * P.lane.parking_min       # exactly (the test below must not miss it by a rounding)
+                break
     # parking lanes from the leftover width
     # tagged, or already carrying parking lanes (the class default when the tags are silent)
     tagged_parking = (any(k.startswith("parking") for k in way_tags)
@@ -4011,6 +4036,8 @@ def _building_cross_section(road: Road, way_tags: dict[str, str], faces: tuple[f
             new_park = ["left", "right"]
         elif oneway:
             new_park = ["right"]
+        elif kerb_norm:
+            new_park = [kerb_side]
     park_w = 0.0
     if new_park:
         park_w = min(P.lane.parking_max, rem / len(new_park))
@@ -4044,7 +4071,8 @@ def _building_cross_section(road: Road, way_tags: dict[str, str], faces: tuple[f
         if side in new_park:
             out.append(Lane(id=0, type="parking", width=park_w,
                             direction="forward" if (oneway or side == "right") else "backward",
-                            tags={"width_source": "buildings"}))
+                            tags={"width_source": "buildings",
+                                  **({"parking_source": "kerb_norm"} if kerb_norm else {})}))
         if sw[side] > 0:
             if verge_w[side] > 0:
                 out.append(Lane(id=0, type="verge", width=round(verge_w[side], 2),
@@ -4080,6 +4108,8 @@ def _building_cross_section(road: Road, way_tags: dict[str, str], faces: tuple[f
         "carriageway_m": round(road.width_left() + road.width_right(), 2),
         "width_source": "buildings",
     })
+    if kerb_norm and new_park:
+        road.tags["kerb_parking_norm"] = "both" if len(new_park) == 2 else new_park[0]
     return True
 
 

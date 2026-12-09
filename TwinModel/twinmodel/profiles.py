@@ -72,6 +72,13 @@ class LaneRules:
     grade_separated_classes: frozenset[str] = frozenset({"motorway", "motorway_link"})
     # ramp classes: an end of one of these on a grade-separated mainline is a gore
     link_classes: frozenset[str] = frozenset({"motorway_link", "trunk_link"})
+    # classes whose kerbs have parallel parking where OSM says nothing about parking (no ``parking:*`` tag at all),
+    # in regions where that is the norm: a street canyon of such a class keeps its driving lanes at the class
+    # width (not widened to canyon_max_width) and makes parking lanes of the leftover, taking width from the
+    # sidewalks down to ``sidewalk.min_width`` for one (two-way: on the kerb side of the traffic direction) or
+    # both sides (lanegraph._building_cross_section, README "Kerb parking"). Empty: no such default (Japan:
+    # the Garage Act forbids overnight kerb parking; the US profiles have parking lanes in their class defaults).
+    kerb_parking: frozenset[str] = frozenset()
 
     def for_class(self, highway: str) -> ClassDefaults:
         return self.classes.get(highway, self.fallback)
@@ -459,7 +466,10 @@ EU_DENSE = StreetProfile(
         # leftover becomes parking
         min_width=3.3, max_width=4.0, canyon_max_width=3.8, bike_width=1.5,
         parking_width={"parallel": 2.0, "diagonal": 4.5, "perpendicular": 5.0},
-        parking_min=2.0, parking_max=2.5, drivable_classes=_DRIVABLE, service_min_length=30.0),
+        parking_min=2.0, parking_max=2.5, drivable_classes=_DRIVABLE, service_min_length=30.0,
+        # parked cars line Europe's residential and minor streets where nothing is signed (2026-12-09, realism
+        # round 74: Salamanca's untagged canyon streets had no parking lane, so no parked cars)
+        kerb_parking=frozenset({"residential", "unclassified", "tertiary"})),
     sidewalk=SidewalkRules(min_width=1.5, max_width=6.0, canyon_fraction=0.22, z=0.15,
                            curb_height=0.15, verge_z=0.15, search_m=12.0, parallel_deg=15.0, sample_m=5.0),
     marking=MarkingRules(width=0.12, center_color="white", lane_color="white", edge_color="white",
@@ -682,7 +692,7 @@ JP_URBAN = EU_DENSE.with_(
     countries=frozenset({"JP"}),
     drives_on="left",
     lane=replace(EU_DENSE.lane, classes=_JP_CLASSES, fallback=ClassDefaults(3.25, 2, 1.5), min_width=3.1,
-                 max_width=3.75, canyon_max_width=3.5),
+                 max_width=3.75, canyon_max_width=3.5, kerb_parking=frozenset()),
     sidewalk=replace(EU_DENSE.sidewalk, min_width=1.0, max_width=6.0),
     marking=MarkingRules(width=0.15, center_color="white", lane_color="white", edge_color="white",
                          broken_dash=5.0, broken_gap=5.0, z=0.002),

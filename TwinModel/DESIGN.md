@@ -624,6 +624,22 @@ epsilons) stay in the modules.
   in `metadata["profile"]` and printed at the top of the build log.
 - Lane order outward from the reference line: driving… | biking | parking | verge | sidewalk.
   `verge` → OpenDRIVE `border` lane; mesh group `verge` (grass, curb-top level).
+- `LaneRules.kerb_parking` (kerb parking where OSM is silent, 2026-12-09): the road classes whose kerbs carry
+  parked cars where nothing is signed, in regions where that is the norm. `EU_DENSE`: `residential`,
+  `unclassified`, `tertiary`, and so `NL_URBAN`; `JP_URBAN` and the US profiles: none (Japan's Garage Act forbids
+  overnight kerb parking; the US class defaults already carry parking lanes). Dutch bays the BGT maps as
+  "parkeervlak" are not read here: coupled-carla parks in such a bay only where the whole car is off every lane, so
+  a bay the new parking lane covers gets no second row.
+  It acts in the street-canyon cross section (`lanegraph._building_cross_section`) on a way with no `parking*` tag
+  at all (an explicit `parking:*=no` / `no_stopping` / `no_parking` keeps today's section) and no parking lane yet:
+  its driving lanes stay at the class width instead of widening to `canyon_max_width`, the leftover becomes a
+  parking lane, and when that is short of `parking_min` an estimated sidewalk (never one measured from a
+  `sidewalk=separate` footway) gives width down to `sidewalk.min_width`: two lanes where there is room for both,
+  else one on the kerb side of the traffic (right in right-hand traffic) or, on a oneway, its right side. Such a
+  lane is tagged `parking_source=kerb_norm`, the road `kerb_parking_norm=right|left|both`. Streets that are not
+  canyons are not widened. The Eixample checksum is unchanged (its untagged tertiary streets have measured
+  sidewalks); `tests/test_kerb_parking.py` covers the cases. A level built before this keeps its network: the
+  rule reaches it only through a fresh build and bake (coupled-carla's map folder for it is then made anew).
 - `ParkingAisleRules` (see "Parking lots and their aisles"): `include`, two-way / one-way aisle
   width, minimum length, aisle speed limit, `include_driveways` + `driveway_width`,
   `lot_enclosure_fraction` + `inferred_lot_max_area` (lots OSM did not draw). US: 24 ft
