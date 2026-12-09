@@ -93,6 +93,13 @@ EhvCentre's lay under the water; after it none. A level baked before: `python ue
 --uproject ... --name <Level>` turns the flag off on its bed meshes and runs `WorldPartitionNavigationDataBuilder`
 again (the navigation data chunk actors are written under new names, the old ones deleted).
 
+The ground slab (`groundplane`) and the quay walls follow the roads on the ground only (layer 0, no bridge:
+`TwinModel.sample_z(..., ground=True)`); before 2026-12-09 they followed the nearest road of any level, so under an
+elevated road (Shibuya's Route 3) the slab rose to the deck, 2-26 m over the street, and buried the street in its
+shadow. A level baked before keeps the rest of its content when only those meshes are re-imported from a new export:
+`ue/reimport_meshes.py --manifest <new>/ue/manifest.json --name <Level> --assets <names>` (editor Python; the assets
+whose `.glb` differs from the old export's), then `ue/water_navmesh.py` for the walker navigation mesh.
+
 #### The Netherlands: national open data
 
 `--profile nl_urban` (also chosen by `auto` when the country lookup returns NL) uses the Dutch national datasets
