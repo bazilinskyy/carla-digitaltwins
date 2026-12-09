@@ -1009,7 +1009,8 @@ def export_ue(model: TwinModel, out_dir: Path | str, name: Optional[str] = None,
             from .water_mesh import add_water
             water_stats = add_water(
                 lambda kind, tile: mb(0, kind, tile), model, water, burn, slab, tile_m,
-                lambda x, y: np.asarray(model.sample_z(x, y), dtype=np.float64) - GROUND_PLANE_DROP,
+                # the slab's own height (ground roads): the quay walls meet the slab, not a deck over the water
+                lambda x, y: np.asarray(model.sample_z(x, y, ground=True), dtype=np.float64) - GROUND_PLANE_DROP,
                 lambda x, y: np.asarray(model.sample_z(x, y, layer=0), dtype=np.float64) - GROUND_PLANE_DROP,
                 _tiles_of, _add_wall_ring)
             log.info("water: %d bodies, bed %.0f m2, surfaces %.0f m2, quay walls %.0f m", len(water.bodies),
