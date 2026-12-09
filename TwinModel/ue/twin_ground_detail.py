@@ -72,7 +72,12 @@ def set_surfaces(name, sdir, master):
             missing.append(tag)
             continue
         tex = twin_lawn._import(os.path.join(sdir, name, fn), tex_dir, os.path.splitext(fn)[0], False, "TC_DEFAULT")
-        if not unreal.MaterialEditingLibrary.set_material_instance_texture_parameter_value(mic, tm.SURFACE_PARAM, tex):
+        # UE 5.8 returns False here even when the value is set (seen 2026-12-09 on every texture parameter of these
+        # instances): check by reading the value back instead
+        mel = unreal.MaterialEditingLibrary
+        mel.set_material_instance_texture_parameter_value(mic, tm.SURFACE_PARAM, tex)
+        got = mel.get_material_instance_texture_parameter_value(mic, tm.SURFACE_PARAM)
+        if got is None or got.get_path_name() != tex.get_path_name():
             raise RuntimeError("%s: cannot set %s" % (mi_path, tm.SURFACE_PARAM))
         unreal.MaterialEditingLibrary.update_material_instance(mic)
         eal.save_asset(mi_path, only_if_is_dirty=False)
