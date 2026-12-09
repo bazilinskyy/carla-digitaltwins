@@ -331,6 +331,7 @@ def test_a_twin_without_a_tunnel_writes_no_tunnel_materials(tmp_path):
 # ------------------------------------------------------------------ validation
 
 def test_validate_reports_the_under_crossing(short_tunnel, tmp_path):
+    pytest.importorskip("carla")      # validate parses the OpenDRIVE with carla.Map
     with profiles.use("us_urban"):
         xodr = export_xodr(short_tunnel)
         report = validate(short_tunnel, xodr, out_dir=tmp_path)
@@ -350,6 +351,7 @@ def test_validate_reports_the_under_crossing(short_tunnel, tmp_path):
 
 @pytest.fixture(scope="module")
 def stockton() -> tuple[TwinModel, dict]:
+    pytest.importorskip("carla")      # the fixture validates the build with carla.Map
     bbox = (37.7888, -122.4100, 37.7942, -122.4050)
     osm = load_fixture(FIX / "sf_stockton_overpass.json")
     with profiles.use("us_urban"):
