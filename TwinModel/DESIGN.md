@@ -638,7 +638,9 @@ epsilons) stay in the modules.
   else one on the kerb side of the traffic (right in right-hand traffic) or, on a oneway, its right side. Such a
   lane is tagged `parking_source=kerb_norm`, the road `kerb_parking_norm=right|left|both`. Streets that are not
   canyons are not widened. The Eixample checksum is unchanged (its untagged tertiary streets have measured
-  sidewalks); `tests/test_kerb_parking.py` covers the cases. A level built before this keeps its network: the
+  sidewalks); `tests/test_kerb_parking.py` covers the cases. Fresh builds of the twins' boxes (2026-12-09, same
+  code with and without the rule): EhvCentre parking lanes 10.83 -> 14.66 km (120 -> 171 roads), HelsinkiSenate
+  7.39 -> 7.98 km, SalamancaPlaza 5.34 km unchanged (its untagged streets are narrow canyons or not canyons). A level built before this keeps its network: the
   rule reaches it only through a fresh build and bake (coupled-carla's map folder for it is then made anew).
 - `ParkingAisleRules` (see "Parking lots and their aisles"): `include`, two-way / one-way aisle
   width, minimum length, aisle speed limit, `include_driveways` + `driveway_width`,
