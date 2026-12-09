@@ -38,7 +38,7 @@ from shapely.geometry import LineString
 from shapely.strtree import STRtree
 
 from . import profiles
-from .model import Elevation, Road, TwinModel, road_osm_layer
+from .model import Elevation, Road, TwinModel, road_is_bridge, road_osm_layer
 
 log = logging.getLogger("twinmodel.datum")
 
@@ -112,6 +112,7 @@ class RoadDatum:
         self._lane_lines: dict[int, Any] = {}
         pts, zs, rid = [], [], []
         road_layers: list[int] = []
+        bridges: list[bool] = []
         in_junction: list[bool] = []
         for r in roads:
             c = np.asarray(r.reference_line.coords, dtype=np.float64)
@@ -134,6 +135,7 @@ class RoadDatum:
             wl.append(l + self.reach_pad)
             wr.append(rr + self.reach_pad)
             road_layers.append(road_osm_layer(r))
+            bridges.append(road_is_bridge(r))
             in_junction.append(r.junction_id is not None)
             offs, bands, span = [], [], [0.0, 0.0]
             for k, (sign, side) in enumerate(((1.0, r.lanes_left()), (-1.0, r.lanes_right()))):
@@ -156,6 +158,9 @@ class RoadDatum:
             rid.append(np.full(len(dense), i, dtype=np.int64))
         self.n_roads = len(lines)
         self.layers = np.asarray(road_layers, dtype=np.int64)
+        # the roads on the ground: layer 0 and no bridge (``nearest(ground=True)``: the ground slab under a deck)
+        self.on_ground = (self.layers == 0) & ~np.asarray(bridges, dtype=bool) if bridges else np.zeros(0, bool)
+        self._ground_tree: Optional[tuple[Optional[cKDTree], np.ndarray]] = None
         self.in_junction = np.asarray(in_junction, dtype=bool)
         # a tunnel is under the ground: no query for the surface (layer >= 0, or no layer)
         # may ever land on it, see ``nearest``
@@ -219,7 +224,14 @@ class RoadDatum:
             self._surface_tree = (cKDTree(self.xy[idx]) if len(idx) else None, idx)
         return self._surface_tree
 
-    def nearest(self, x, y, layer: Optional[int] = None, roads: bool = False):
+    def _ground_samples(self) -> tuple[Optional[cKDTree], np.ndarray]:
+        """(KD-tree over the 1 m samples of the roads on the ground (``on_ground``), their global indices)."""
+        if self._ground_tree is None:
+            idx = np.flatnonzero(self.on_ground[self.rid])
+            self._ground_tree = (cKDTree(self.xy[idx]) if len(idx) else None, idx)
+        return self._ground_tree
+
+    def nearest(self, x, y, layer: Optional[int] = None, roads: bool = False, ground: bool = False):
         """(road z at the covering reference-line point, distance to it) for each xy.
 
         Candidates are the roads whose coverage polygon contains the point; they are ranked
@@ -241,7 +253,13 @@ class RoadDatum:
         surfaces stay inside its coverage.
 
         ``roads``: also return the index of the road each z comes from (-1 where it comes from the
-        nearest-sample fallback), as a third array."""
+        nearest-sample fallback), as a third array.
+
+        ``ground``: only the roads on the ground (layer 0, no bridge) answer, and a point none of them covers takes
+        the nearest sample of one of them however far (never a deck's): the twin's ground slab. With any road it
+        rose to the deck of an elevated road over the street and buried the street under a smooth hill (Shibuya's
+        Route 3: the slab 1-4 m over the road under the viaduct, realism cameras under it, renders half black,
+        realism round 75). Without ground roads it is the query for ``layer`` 0."""
         x = np.atleast_1d(np.asarray(x, dtype=np.float64))
         y = np.atleast_1d(np.asarray(y, dtype=np.float64))
         n = len(x)
@@ -253,7 +271,12 @@ class RoadDatum:
         d_out = np.full(n, np.inf)
         w_out = np.full(n, -1, dtype=np.int64)
         pi, ri = self.cover_tree.query(pts, predicate="within")
-        if layer is not None and len(pi):
+        if ground and not self.on_ground.any():
+            ground, layer = False, 0
+        if ground and len(pi):
+            keep = self.on_ground[ri]
+            pi, ri = pi[keep], ri[keep]
+        elif layer is not None and len(pi):
             keep = self.layers[ri] == int(layer)
             pi, ri = pi[keep], ri[keep]
         elif self.has_tunnels and len(pi):
@@ -332,6 +355,12 @@ class RoadDatum:
             d_out[pi[win]] = dist[win]
             w_out[pi[win]] = ri[win]
         miss = np.isnan(z_out)
+        if miss.any() and ground:
+            tree_g, idx_g = self._ground_samples()
+            _, i1 = tree_g.query(q[miss], k=1)
+            z1, d1p = self._project(q[miss], idx_g[np.atleast_1d(i1)])
+            z_out[miss], d_out[miss] = z1, d1p
+            miss = np.isnan(z_out)
         if miss.any() and layer is not None:
             # just past the end of a deck (its surface polygon reaches a little further than the
             # coverage buffer) the any-road fallback below drops the vertex onto the street 6 m
@@ -502,9 +531,10 @@ class RoadDatum:
                 clipped.append((piece, np.interp(s_p, s_v, lo), np.interp(s_p, s_v, hi)))
         return clipped
 
-    def z(self, x, y, layer: Optional[int] = None):
+    def z(self, x, y, layer: Optional[int] = None, ground: bool = False):
         """Datum z at xy (scalar in -> float, array in -> array). ``layer``: see
-        :meth:`nearest` — only roads on that OSM layer are considered."""
+        :meth:`nearest` — only roads on that OSM layer are considered; ``ground``: only the roads on the ground
+        (the twin's ground slab under elevated roads)."""
         scalar = np.ndim(x) == 0
         xa = np.atleast_1d(np.asarray(x, dtype=np.float64))
         ya = np.atleast_1d(np.asarray(y, dtype=np.float64))
@@ -512,7 +542,7 @@ class RoadDatum:
             z = (np.asarray(self.elevation.sample(xa, ya), dtype=np.float64)
                  if self.elevation is not None else np.zeros(xa.shape))
             return float(z[0]) if scalar else z
-        z, dist = self.nearest(xa, ya, layer=layer)
+        z, dist = self.nearest(xa, ya, layer=layer, ground=ground)
         if self.cross_slope:
             z = z - self.cross_slope * np.minimum(dist, self.cross_slope_cap)
         if self.elevation is not None:

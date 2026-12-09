@@ -180,3 +180,38 @@ def test_the_abutment_step_is_welded(frame):
             steps.append(abs(float(zd - za)))
     assert steps, "the fixture must have at least one deck/approach joint"
     assert max(steps) <= 0.05, f"abutment step of {max(steps):.2f} m left in the surface"
+
+
+# ------------------------------------------------- the ground slab stays under the deck (realism round 75)
+
+def test_the_ground_slab_stays_under_the_deck(frame):
+    """The ground slab (``export/ue.py`` groundplane: ``sample_z(ground=True)``) takes the roads on the ground
+    only. With every road it rose towards the lifted deck and buried the street under a smooth hill (Shibuya's
+    Route 3: the slab 1-4 m over the road under the viaduct, realism cameras under it)."""
+    m = _build(frame, _osm(frame, {**DECK, "bridge": "yes", "layer": "1"}, (-240.0, 240.0),
+                           approaches=False), _flat_dem())
+    deck_z = min(float(np.asarray(r.reference_line.coords)[:, 2].min())
+                 for r in m.roads if r.junction_id is None and road_is_bridge(r))
+    assert deck_z > 4.0
+    # points beside the deck, over its reach but off the street: x = 3..8 m, y = 30..200 m along it
+    xs = np.repeat([3.0, 5.0, 8.0], 6)
+    ys = np.tile([30.0, 60.0, 100.0, 140.0, 170.0, 200.0], 3)
+    any_road = np.asarray(m.sample_z(xs, ys))
+    slab = np.asarray(m.sample_z(xs, ys, ground=True))
+    assert any_road.max() > 4.0, "the fixture must show the old fault: the any-road datum on the deck"
+    assert np.abs(slab).max() < 0.5, f"the slab rose to {slab.max():.2f} m beside the deck"
+    # the street itself and points far from the deck are unchanged
+    on_street = np.asarray([[-150.0, 1.0], [150.0, -1.0], [-60.0, 0.5]])
+    assert np.allclose(m.sample_z(on_street[:, 0], on_street[:, 1], ground=True),
+                       m.sample_z(on_street[:, 0], on_street[:, 1]), atol=1e-6)
+
+
+def test_ground_query_without_ground_roads_is_layer_0():
+    """A model whose roads are all decks (or none on layer 0): ``ground`` falls back to the layer-0 query."""
+    from shapely.geometry import LineString
+    from twinmodel.datum import RoadDatum
+    from twinmodel.model import Lane, Road
+    r = Road(id="1", reference_line=LineString([(0, 0, 6.0), (100, 0, 6.0)]), lanes=[
+        Lane(id=-1, type="driving", width=3.5)], tags={"bridge": "yes", "layer": "1"})
+    d = RoadDatum([r], None, max_dist=50.0)
+    assert d.z(50.0, -1.0, ground=True) == pytest.approx(d.z(50.0, -1.0, layer=0))
