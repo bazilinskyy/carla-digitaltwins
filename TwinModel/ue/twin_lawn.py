@@ -20,6 +20,14 @@ With paving maps in the export (twin_materials.PAVING_SHARED, round 72) the phot
     photo'   = photo x lerp(1, pattern, Paving Detail)       (the photo's colour kept, its brightness patterned)
     normal   = lerp(lerp(flat, paving normal(uvp), Paving Detail), grass normal, mask)
 
+With the asphalt maps too (twin_materials.ASPHALT_SHARED, round 73) a third surface where the tile's "Ground
+Surface" texture (tools/ground_surface.py: OSM surface tags; R = asphalt) says asphalt:
+
+    uva      = world XY / Asphalt Tile M,  uvb = (uva.y, uva.x) x 0.43          (two samples against the tiling)
+    asphalt  = (luma(asphalt(uva)) + luma(asphalt(uvb))) / 2 / Asphalt Luma
+    pattern  = lerp(pattern, asphalt, surface.R)              (normal likewise); the default surface (black) is
+                                                              "unknown": round 72's pavers or clinker
+
 The grass maps come from the export (manifest ``lawn_material``, textures/lawn/) and are imported next to the
 master; they are its texture-object defaults, so a tile's instance sets only BaseColor and Lawn Mask Tint. Not
 weather-aware (CARLA's wetness lives in M_GeneralMaster's graph): a wet lawn looks as a dry one.
@@ -76,11 +84,11 @@ def configure_texture(tex):
             _log("texture %s.%s: %s" % (tex.get_name(), prop, exc))
 
 
-def _plain_png(path):
-    """A 4 x 4 RGBA PNG of (128, 128, 128, 255) without PIL (the editor's Python has none)."""
+def _plain_png(path, rgba=(128, 128, 128, 255)):
+    """A 4 x 4 RGBA PNG of one colour (default (128, 128, 128, 255)) without PIL (the editor's Python has none)."""
     import struct
     import zlib
-    raw = b"".join(b"\x00" + bytes((128, 128, 128, 255)) * 4 for _ in range(4))
+    raw = b"".join(b"\x00" + bytes(rgba) * 4 for _ in range(4))
 
     def chunk(tag, data):
         c = tag + data
@@ -102,13 +110,22 @@ def shared_textures(manifest, name, scratch):
         if not rel or not os.path.exists(os.path.join(base, rel)):
             raise RuntimeError("lawn_material.%s missing in the export" % slot)
         out[slot] = _import(os.path.join(base, rel), d, "T_Lawn_%s" % slot, srgb, comp)
-    if all(lm.get(s) and os.path.exists(os.path.join(base, lm[s])) for s in tm.PAVING_SHARED):   # optional
-        for slot, (_, srgb, comp, _) in sorted(tm.PAVING_SHARED.items()):
-            out[slot] = _import(os.path.join(base, lm[slot]), d, "T_Lawn_%s" % slot, srgb, comp)
+    for opt in (tm.PAVING_SHARED, tm.ASPHALT_SHARED):        # optional (rounds 72, 73)
+        if all(lm.get(s) and os.path.exists(os.path.join(base, lm[s])) for s in opt):
+            for slot, (_, srgb, comp, _) in sorted(opt.items()):
+                out[slot] = _import(os.path.join(base, lm[slot]), d, "T_Lawn_%s" % slot, srgb, comp)
     plain = os.path.join(scratch, "T_Lawn_plain.png")
     _plain_png(plain)
     out["plain"] = _import(plain, d, "T_Lawn_plain", False, "TC_DEFAULT")
+    out["nosurface"] = nosurface_texture(d, scratch)
     return out
+
+
+def nosurface_texture(d, scratch):
+    """T_Lawn_nosurface in folder d: the "Ground Surface" default (black: the surface unknown everywhere)."""
+    p = os.path.join(scratch, "T_Lawn_nosurface.png")
+    _plain_png(p, (0, 0, 0, 255))
+    return _import(p, d, "T_Lawn_nosurface", False, "TC_DEFAULT")
 
 
 def build_master(name, texs, scalars=None):
@@ -122,6 +139,7 @@ def build_master(name, texs, scalars=None):
         mat = unreal.AssetToolsHelpers.get_asset_tools().create_asset(tm.LAWN_MASTER, d, unreal.Material,
                                                                       unreal.MaterialFactoryNew())
     paving = all(k in texs for k in tm.PAVING_SHARED)
+    asphalt = paving and all(k in texs for k in tm.ASPHALT_SHARED) and "nosurface" in texs
     scalars = dict(scalars or tm.LAWN_SCALARS)
     if paving:
         scalars = {**tm.PAVING_SCALARS, **scalars}
@@ -148,7 +166,7 @@ def build_master(name, texs, scalars=None):
     def sampler(st):
         return getattr(unreal.MaterialSamplerType, st)
 
-    shared = {**tm.LAWN_SHARED, **tm.PAVING_SHARED}
+    shared = {**tm.LAWN_SHARED, **tm.PAVING_SHARED, **tm.ASPHALT_SHARED}
 
     def tex_object(slot, dy):
         pname, _, _, _ = shared[slot]
@@ -252,6 +270,26 @@ def build_master(name, texs, scalars=None):
         wcl = node(unreal.MaterialExpressionSaturate, 2800, -1250)
         link(red8, "", wcl, "")
         pattern = lerp(pats[0], pats[1], wcl, 2950, -1500)
+        if asphalt:     # asphalt where the tile's Ground Surface says so (module docstring)
+            atile = binop(unreal.MaterialExpressionMultiply, scalar("Asphalt Tile M", -2700), const(100.0, 0, -2600),
+                          150, -2700)
+            uva = binop(unreal.MaterialExpressionDivide, xy, atile, 300, -2650)
+            au = node(unreal.MaterialExpressionComponentMask, 450, -2700, r=True, g=False, b=False, a=False)
+            av = node(unreal.MaterialExpressionComponentMask, 450, -2620, r=False, g=True, b=False, a=False)
+            link(uva, "", au, "")
+            link(uva, "", av, "")
+            uvb = binop(unreal.MaterialExpressionMultiply, binop(unreal.MaterialExpressionAppendVector, av, au,
+                                                                 600, -2660), const(0.43, 600, -2560), 750, -2660)
+            aobj = tex_object("asphalt_d", -2900)
+            lums = [binop(unreal.MaterialExpressionDotProduct, sample(aobj, "asphalt_d", uv, 900, -3000 + 150 * k),
+                          luma_w, 1200, -3000 + 150 * k, a_out="RGB") for k, uv in enumerate((uva, uvb))]
+            amean = node(unreal.MaterialExpressionMultiply, 1400, -2950, const_b=0.5)
+            link(binop(unreal.MaterialExpressionAdd, lums[0], lums[1], 1300, -2950), "", amean, "A")
+            apat = binop(unreal.MaterialExpressionDivide, amean, scalar("Asphalt Luma", -2850, 1300), 1550, -2950)
+            surf = node(unreal.MaterialExpressionTextureSampleParameter2D, 1700, -3100,
+                        parameter_name=tm.SURFACE_PARAM, texture=texs["nosurface"],
+                        sampler_type=unreal.MaterialSamplerType.SAMPLERTYPE_LINEAR_COLOR)
+            pattern = lerp(pattern, apat, surf, 3050, -1700, alpha_out="R")
         amount = scalar("Paving Detail", -900, 2800)
         det = node(unreal.MaterialExpressionLinearInterpolate, 3100, -1400, const_a=1.0)
         link(pattern, "", det, "B")
@@ -261,6 +299,9 @@ def build_master(name, texs, scalars=None):
         nobjs = [tex_object(kind + "_n", -2300 + 200 * k) for k, kind in enumerate(("pavers", "clinker"))]
         pn = lerp(sample(nobjs[0], "pavers_n", uvp, 900, -2300), sample(nobjs[1], "clinker_n", uvp, 900, -2100),
                   wcl, 1700, -2200, a_out="RGB", b_out="RGB")
+        if asphalt:
+            an = sample(tex_object("asphalt_n", -3300), "asphalt_n", uva, 900, -3300)
+            pn = lerp(pn, an, surf, 1850, -2250, b_out="RGB", alpha_out="R")
         ground_n = lerp(flat, pn, amount, 1900, 1000)
     base = lerp(photo_rgb, grass, lt, 2150 + (1300 if paving else 0), -400, a_out=photo_out, alpha_out="A")
     # normal, roughness, specular

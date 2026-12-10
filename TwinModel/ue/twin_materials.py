@@ -150,8 +150,9 @@ TEXTURED_SCALARS = {"Scale X": 1.0, "Scale Y": 1.0}
 # content (Carla/Static/*/Twins/<Name>, e.g. bake42's backup and the package jobs' level copies) takes it along.
 LAWN_DIR_FMT = "/Game/Carla/Static/Lawn/Twins/%s"
 LAWN_MASTER = "M_TwinLawn"
-LAWN_VERSION = "2"            # bump when the graph changes: the bake rebuilds a master with another version
+LAWN_VERSION = "3"            # bump when the graph changes: the bake rebuilds a master with another version
                               # (2: paving detail in the photo part, PAVING_SHARED; 2026-12-07)
+                              # (3: asphalt where the tile's Ground Surface says so, ASPHALT_SHARED; 2026-12-08)
 LAWN_TEXTURE_PARAM = "Lawn Mask Tint"
 LAWN_SHARED = {  # manifest lawn_material slot -> (texture object parameter, sRGB, compression, sampler type)
     "albedo": ("Grass Albedo", True, "TC_DEFAULT", "SAMPLERTYPE_COLOR"),
@@ -177,7 +178,19 @@ PAVING_SHARED = {   # manifest lawn_material slot -> (texture object parameter, 
 # normal (0 = the photo as before); Clinker Redness: (R - B) / (R + G + B) of the photo above which it is clinker
 # (red clinker 0.37, grey pavers 0.03); Clinker/Pavers Luma: the textures' mean linear luma (set from the export).
 PAVING_SCALARS = {"Paving Tile M": 2.0, "Paving Detail": 0.85, "Clinker Redness": 0.12, "Clinker Luma": 0.07,
-                  "Pavers Luma": 0.2}
+                  "Pavers Luma": 0.2, "Asphalt Tile M": 4.0, "Asphalt Luma": 0.08}
+# A third surface (realism round 73, 2026-12-08): jointless asphalt grain (paving_textures "asphalt", 4 m tile, luma
+# pattern of mean 1 and its normal like the pavers) where the ground is asphalt. The aerial photo cannot tell grey
+# asphalt from grey pavers (round 73: the best photo rule held out reached a balanced accuracy of 0.62), so the
+# choice comes from OSM surface tags (tools/ground_surface.py): a per-tile texture "Ground Surface" sampled with the
+# photo's UVs, R = asphalt, G = surface known. Its default (T_Lawn_nosurface, black) is "unknown": the round-72 rule
+# (clinker where red, pavers elsewhere). Optional like the paving maps: a master without them keeps round 72's graph.
+ASPHALT_SHARED = {  # manifest lawn_material slot -> (texture object parameter, sRGB, compression, sampler type)
+    "asphalt_d": ("Asphalt Albedo", True, "TC_DEFAULT", "SAMPLERTYPE_COLOR"),
+    "asphalt_n": ("Asphalt Normal", False, "TC_NORMALMAP", "SAMPLERTYPE_NORMAL"),
+}
+SURFACE_PARAM = "Ground Surface"
+TEXTURE_PARAMS["surface"] = SURFACE_PARAM
 
 
 def is_lawn(entry):
