@@ -397,16 +397,19 @@ class TwinModel:
             self.rebuild_datum()
         return self._datum
 
-    def sample_z(self, x, y, layer: Optional[int] = None):
+    def sample_z(self, x, y, layer: Optional[int] = None, ground: bool = False):
         """Surface z at xy: the road datum (reference-line z, see ``twinmodel.datum``) when the
         roads carry elevation, else the raw DEM, else 0.
 
         ``layer``: the OSM stacking level the queried surface belongs to (see
         ``road_osm_layer``). Only roads on that layer are considered, so a point under an
-        overpass takes the z of the road below, not of the deck above."""
+        overpass takes the z of the road below, not of the deck above.
+
+        ``ground``: only the roads on the ground (layer 0, no bridges; see ``RoadDatum.nearest``): the ground slab,
+        which must stay under every elevated road and never rise to its deck."""
         datum = self.road_datum()
         if datum is not None:
-            return datum.z(x, y, layer=layer)
+            return datum.z(x, y, layer=layer, ground=ground)
         if self.elevation is None:
             return np.zeros_like(np.asarray(x, dtype=np.float64)) if np.ndim(x) else 0.0
         return self.elevation.sample(x, y)

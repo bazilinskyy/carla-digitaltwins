@@ -995,19 +995,22 @@ def export_ue(model: TwinModel, out_dir: Path | str, name: Optional[str] = None,
                 verts, faces = triangulate_polygon(poly)
                 if len(faces) == 0:
                     continue
-                zz = np.asarray(model.sample_z(verts[:, 0], verts[:, 1]), dtype=np.float64)
+                # the roads on the ground only: with every road the slab rose to elevated decks and buried the
+                # street under them (Shibuya's Route 3 viaduct: 1-4 m over the road, realism round 75)
+                zz = np.asarray(model.sample_z(verts[:, 0], verts[:, 1], ground=True), dtype=np.float64)
                 base0 = b.add_vertices(np.column_stack([verts, zz - GROUND_PLANE_DROP]))
                 b.add_faces("groundplane", faces, base0)
         # boundary wall: CW ring so the right-hand normal points inward (faces the map)
         rim = LineString(shapely.geometry.polygon.orient(slab, -1.0).exterior.coords).segmentize(GROUND_PLANE_GRID)
         xy = np.asarray(rim.coords)[:, :2]
-        zg = np.asarray(model.sample_z(xy[:, 0], xy[:, 1]), dtype=np.float64) - GROUND_PLANE_DROP
+        zg = np.asarray(model.sample_z(xy[:, 0], xy[:, 1], ground=True), dtype=np.float64) - GROUND_PLANE_DROP
         n_boundary = _add_wall_ring(mb(0, "boundary", (0, 0)), rim, zg + BOUNDARY_WALL_HEIGHT, zg)
         if burn is not None:
             from .water_mesh import add_water
             water_stats = add_water(
                 lambda kind, tile: mb(0, kind, tile), model, water, burn, slab, tile_m,
-                lambda x, y: np.asarray(model.sample_z(x, y), dtype=np.float64) - GROUND_PLANE_DROP,
+                # the slab's own height (ground roads): the quay walls meet the slab, not a deck over the water
+                lambda x, y: np.asarray(model.sample_z(x, y, ground=True), dtype=np.float64) - GROUND_PLANE_DROP,
                 lambda x, y: np.asarray(model.sample_z(x, y, layer=0), dtype=np.float64) - GROUND_PLANE_DROP,
                 _tiles_of, _add_wall_ring)
             log.info("water: %d bodies, bed %.0f m2, surfaces %.0f m2, quay walls %.0f m", len(water.bodies),
