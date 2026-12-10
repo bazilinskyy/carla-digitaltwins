@@ -33,6 +33,11 @@ linear light, near-neutral paving made neutral) is applied to every tile, so til
 does only that on an export made before (the tiles are rewritten; copy the export first, exports are never edited
 in place), ``--no-balance`` skips it.
 
+Covers (2026-12-09, realism round 74): roofs, canopies, bridges, covered platforms and car parks that are not the
+twin's buildings are found by tools/ground_covers.py (OSM everywhere; in the Netherlands also AHN's terrain gaps,
+fetched as DSM and DTM per tile into ground_photo/ahn_<tag>.npz) and filled with plain ground instead of the photo
+of their roof (groundphoto.fill_plain). --no-covers: as before.
+
 The PDOK sources are the same ones coupled-sim's Tools/aerial_photo.py uses for its city maps
 (github.com/bazilinskyy/coupled-sim, "Real aerial photos on city maps").
 """
@@ -391,6 +396,9 @@ def main(argv=None):
                     help="also verges with --no-lawn (kind verge; with the lawn material they are always included)")
     ap.add_argument("--no-surface", action="store_true",
                     help="no OSM ground surface (tools/ground_surface.py): pavers or clinker everywhere (round 72)")
+    ap.add_argument("--no-covers", action="store_true",
+                    help="leave roofs, canopies and bridges that are not the twin's buildings in the photo (before "
+                    "round 74; tools/ground_covers.py)")
     ap.add_argument("--no-lawn", action="store_true",
                     help="no lawn material: the photo is the lawn (before 2026-11-28)")
     ap.add_argument("--no-balance", action="store_true",
@@ -465,6 +473,15 @@ def main(argv=None):
     facades.save_png(out / f"textures/T_{name}_ground_orm.png", facades.constant_orm(0.9))
     textured, per_tile, sources = {}, {}, defaultdict(int)
     ndsm_ok = nl and not args.no_objects
+    cover_shapes = None
+    if not args.no_covers:          # roofs, canopies, bridges over the ground (round 74)
+        import ground_covers
+        try:
+            cover_shapes = ground_covers.osm_covers(man, cache)
+            print("ground covers: %d OSM features over the ground" % len(cover_shapes))
+        except Exception as exc:  # noqa: BLE001 - fails soft: AHN gaps only (NL), else the photo as before
+            print("ground covers: OSM unavailable (%s)" % exc)
+            cover_shapes = []
     t0 = time.time()
     todo = sorted(tiles)
     if args.only:
@@ -488,18 +505,25 @@ def main(argv=None):
             print("tile %s: no photo; CARLA's ground stays" % tag)
             continue
         sources[src] += 1
-        ndsm = None
+        ndsm, ahn = None, None
         if ndsm_ok:
             try:
-                ndsm = _cached_array(cache / f"ndsm_{tag}.npz",
-                                     lambda: fetch_ndsm_tile(session, crs, tile, tile_m, (px // 4, px // 4)))
+                if cover_shapes is not None:      # DSM and DTM apart: the terrain's gaps are roofs (round 74)
+                    ahn = ground_covers.ahn_tile(cache, session, crs, tile, tile_m, (px // 4, px // 4))
+                    ndsm = ahn[0] - ahn[1]
+                else:
+                    ndsm = _cached_array(cache / f"ndsm_{tag}.npz",
+                                         lambda: fetch_ndsm_tile(session, crs, tile, tile_m, (px // 4, px // 4)))
                 ndsm = groundphoto.resample(ndsm, (px, px))
             except Exception as exc:  # noqa: BLE001
                 print("tile %s: AHN failed (%s); standing objects stay in the photo" % (tag, exc))
         bld = building_raster(man, tile, tile_m, px)
         cov = cover_raster(man, out, tile, tile_m, px)
+        over = None
+        if cover_shapes is not None:
+            over = ground_covers.tile_masks(man, out, cover_shapes, tile, tile_m, px, ahn, photo=photo[::4, ::4])["fill"]
         img, st = groundphoto.process_tile(photo, px_m, ndsm, bld, cov, seed=zlib.crc32(tag.encode()),
-                                           shadows=not args.no_shadows)
+                                           shadows=not args.no_shadows, overhead=over)
         rel = f"textures/T_{name}_ground_{tag}_d.jpg"
         _save_jpg(out / rel, img, quality=args.quality)
         textured[tile] = {"base_color": rel, "normal": f"textures/T_{name}_flat_n.png",
@@ -509,16 +533,17 @@ def main(argv=None):
         if grass is not None:
             verge = cover_raster(man, out, tile, tile_m, px, kinds=("verge",))
             hard = cover_raster(man, out, tile, tile_m, px, kinds=tuple(k for k in COVER_KINDS if k != "verge"))
-            m = lawn.lawn_mask(img, px_m, building=bld, covered=hard, verge=verge)
+            m = lawn.lawn_mask(img, px_m, building=bld if over is None else bld | over, covered=hard, verge=verge)
             lrel = f"textures/T_{name}_ground_{tag}_l.png"
             facades.save_png(out / lrel, lawn.pack(m, lawn.lawn_tint(img, m, px_m)))
             textured[tile].update(lawn=lrel, material="lawn")
             lawn_share = float((m > 0.5).mean())
-        per_tile[tag] = {"source": src, "objects_filled": st.masked_frac, "shadow": st.shadow_frac,
+        per_tile[tag] = {"source": src, "objects_filled": st.masked_frac, "covers": st.cover_frac,
+                         "shadow": st.shadow_frac,
                          "shadow_gain": list(st.shadow_gain), "lawn": round(lawn_share, 4)}
-        print("tile %s (%d/%d): %s, objects %.1f %%, shadow %.1f %% x%s, lawn %.1f %%" % (
-            tag, k + 1, len(tiles), src, 100 * st.masked_frac, 100 * st.shadow_frac, st.shadow_gain,
-            100 * lawn_share), flush=True)
+        print("tile %s (%d/%d): %s, objects %.1f %%, covers %.1f %%, shadow %.1f %% x%s, lawn %.1f %%" % (
+            tag, k + 1, len(tiles), src, 100 * st.masked_frac, 100 * st.cover_frac, 100 * st.shadow_frac,
+            st.shadow_gain, 100 * lawn_share), flush=True)
     if args.only:
         print("probe only: %s" % json.dumps(per_tile))
         return 0
@@ -534,6 +559,8 @@ def main(argv=None):
     man["stats"]["ground_photo"] = {
         "tiles": len(textured), "px": px, "m_per_px": round(px_m, 4), "sources": dict(sources),
         "objects_filled_mean": round(float(np.mean([v["objects_filled"] for v in per_tile.values()] or [0])), 4),
+        "covers_m2": round(float(sum(v["covers"] for v in per_tile.values())) * tile_m * tile_m),
+        "covers": None if cover_shapes is None else {"osm_features": len(cover_shapes), "ahn_gaps": ndsm_ok},
         "lawn_mean": round(float(np.mean([v["lawn"] for v in per_tile.values()] or [0])), 4),
         "shadow_mean": round(float(np.mean([v["shadow"] for v in per_tile.values()] or [0])), 4),
         "balance": bal,

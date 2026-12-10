@@ -168,6 +168,49 @@ exports (`--no-surface`: without); baked levels get them in place:
 the tiles' surface textures, and sets them on `MI_<Name>_ground_<x>_<y>`). A level without the asphalt maps keeps
 round 72's graph; `--off` still sets every surface's share to 0.
 
+**Roofs, canopies and bridges out of the photo ground (2026-12-09, realism round 74).** An aerial photo sees the top
+of whatever is highest, and two kinds of overhead structure were drawn flat on the ground as photos of their roofs:
+structures that are not buildings of the twin (EhvCentre: the station's solar-panel platform roof and the bus
+station's canopies lay on the platforms and bus bays under them) and, in the Netherlands, anything over a gap in
+AHN's terrain (under a roof AHN has no ground points, so DSM minus DTM was unknown and the standing-object fill never
+saw it). `tools/ground_covers.py` finds both, generically: OSM `building=*` (any value but no/proposed/demolished/
+construction; plain buildings and parts only where wider than 3 m beside the twin's own footprints, so another
+outline of the same building adds nothing), `man_made=canopy`, `amenity=shelter`, `covered=yes` areas (platforms,
+car and bike parks), car parks with `parking=multi-storey|carports|rooftop`, bike sheds, and decks: `bridge=*` areas,
+`man_made=bridge`, highway and railway lines on a bridge or `covered=yes` (buffered to their width); never anything
+underground (`tunnel`, `layer` < 0, `location=underground`). A deck's top may be the twin's ground itself (Eindhoven's
+tracks run over the Vestdijktunnel at the twin's ground level), so a deck counts only where it stands more than 2 m
+above the twin's own ground mesh: by AHN's DSM in the Netherlands, elsewhere where the twin draws a deck (a road
+mesh) over at least 20 % of it, or for railway bridges no road tunnel runs under. In the Netherlands AHN also adds
+every surface over a terrain gap that stands 2 m above the twin's ground (AHN's DSM and DTM per tile, cached as
+`ground_photo/ahn_<tag>.npz`). Only seen ground is changed (not the twin's buildings, roads, sidewalks, kerbs or
+water). These areas are filled with plain ground (`groundphoto.fill_plain`): the colour of the ground within 4 m
+around each area (without its darkest and brightest pixels, the larger of its red and grey groups, so a canopy
+between a red cycle path and grey pavers takes one of them, not pink), blended into the photo over 2 m, with the
+photo's own grain; the lawn master then draws the area's pavers, clinker or asphalt as everywhere else.
+`ground_photo.py` does this in every export (`--no-covers`: as before). Baked levels without a rebake: extract the
+level's own tiles from its `.uasset` files (a JPEG-imported texture keeps the JPEG), fix them offline, re-import the
+changed ones in a commandlet:
+`python tools/ground_covers.py EXPORT --extract CONTENT/Carla/Maps/Twins/<Name>/Textures --out BAKED/<Name>`,
+`python tools/ground_covers.py EXPORT --baked BAKED/<Name> --out DIR/<Name>` (writes only the changed tiles and
+`changes.json`; `--preview F.jpg --box x0,y0,x1,y1` a top-down image), then
+`UnrealEditor-Cmd <uproject> -run=pythonscript -script="<abs>/ue/twin_ground_retile.py --tiles DIR Name ..."`
+(same assets, same material instances; undo = the `.uasset` files from a backup). `--stats` counts the covered
+ground per kind. Seen ground filled in the four pilot twins (their baked tiles, 2026-12-09):
+
+| twin | tiles changed | m2 filled | from OSM | AHN gaps only | largest OSM kinds (m2) |
+|---|---|---|---|---|---|
+| EhvCentre | 61 / 64 | 83,500 | 23,500 | 59,900 | roof 10,500 (the station's solar roof), building:part 7,500, multi-storey parking 6,000, man_made=bridge 3,600, covered 2,300 |
+| TUeCampus | 43 / 48 | 46,700 | 15,800 | 30,900 | building 3,800, building=parking 3,700, covered 2,800, building=bridge 1,600 |
+| SalamancaPlaza | 18 / 36 | 8,500 | 8,500 | (no DSM) | buildings missing from the twin 7,300, shelters 230 |
+| ShibuyaCrossing | 16 / 16 | 24,700 | 24,500 | (no DSM) | buildings 14,300, train_station 3,000, rail bridges 2,400, building:part 1,300, subway bridges 1,200 |
+
+AHN gaps that are mostly green in the photo (a wood's crowns: AHN has no ground points under dense trees) are no
+covers (`groundphoto.drop_vegetation`); along the twin's footprints only gaps wider than 3 m count (AHN's gap reaches
+past the walls).
+Not handled: a canopy built after AHN's survey and missing from OSM; outside the Netherlands a pedestrian deck the
+twin does not draw (no surface model to tell).
+
 **Photo colour (2026-11-29).** An aerial photo is taken through a kilometre of air and lit by its own sun, and as
 albedo that showed: GSI's hazy Shibuya photo (black level 54/72/84, blue the highest) rendered the plaza pale
 blue, and the shadow lift, with a gain per channel up to 2.6, turned EhvCentre's rail yard and dark asphalt (never

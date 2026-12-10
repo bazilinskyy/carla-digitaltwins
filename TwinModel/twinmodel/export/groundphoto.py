@@ -18,6 +18,11 @@ An aerial photo has things baked in that a 3D scene draws itself. Two are handle
     own gain (up to 2.6x): a shadow's skylit blue came out warm beige and its greens teal, and dark
     surfaces that were never shadows (rail ballast, dark asphalt) were lifted with them, so on
     EhvCentre the station's tracks rendered as bleached sand with turquoise patches (twin_drones).
+  * roofs, canopies and bridges over the ground (realism round 74; tools/ground_covers.py finds them: OSM, and in
+    the Netherlands AHN's terrain gaps, gap_cover_mask): the photo shows their top, so a station's solar-panel
+    platform roof lay flat on the car and bike parks under it. Those areas are filled with plain ground
+    (fill_plain: the median colour of the visible ground around each area, the photo's own grain, blended into the
+    photo around over PLAIN_EDGE_M), on which the lawn material draws the area's paving.
 Pure numpy/scipy; no network (the tool fetches).
 """
 from __future__ import annotations
@@ -40,6 +45,14 @@ SHADOW_MAX_GAIN = 1.9  # brightening of shadows is capped at this (2.6 per chann
 SHADOW_CHROMA = 0.35   # share of the sunlit/shadow colour difference that is corrected (1: per channel, as before)
 SHADOW_STRENGTH = 0.8  # share of the way from shadow to sunlit (a little shade stays: ambient)
 SHADOW_SMOOTH_M = 0.4  # brightness smoothing before the shadow test (texture of the paving)
+COVER_MIN_H = 2.0      # m: a surface over a gap in AHN's terrain this high above it is a roof, canopy or bridge
+COVER_OPEN_M = 1.0     # thinner than this: lidar edges along walls and catenary, not a roof
+COVER_MIN_AREA_M2 = 4.0
+COVER_GROW_M = 0.75    # roof edges, the photo's lean
+PLAIN_EDGE_M = 2.0     # a covered area's fill goes from the ground around it to its plain colour over this distance
+PLAIN_RING_M = 4.0     # the plain colour: median of the visible ground within this distance of the area
+PLAIN_MIN_RING = 30    # fewer visible ground samples in the ring: the tile's median ground instead
+COVER_HOLE_M2 = 60.0   # openings in a cover smaller than this (skylights, gaps between outlines) are covered too
 
 
 @dataclass
@@ -47,6 +60,7 @@ class TileStats:
     masked_frac: float = 0.0       # share of the tile replaced (standing objects)
     shadow_frac: float = 0.0       # share of the tile in shadow (brightened)
     shadow_gain: tuple = (1.0, 1.0, 1.0)
+    cover_frac: float = 0.0        # share of the tile under roofs, canopies and bridges (filled with plain ground)
     notes: list = field(default_factory=list)
 
 
@@ -173,11 +187,155 @@ def grain(shape: tuple[int, int], strength: float, seed: int) -> np.ndarray:
     return (n / sd * strength)[..., None]
 
 
+def _fill_nan(a: np.ndarray) -> np.ndarray:
+    """A 2-D raster with its NaN cells filled from the valid ones around them (pull-push)."""
+    a = np.asarray(a, dtype=np.float32)
+    ok = np.isfinite(a)
+    if ok.all() or not ok.any():
+        return np.where(ok, a, 0.0).astype(np.float32)
+    return pull_push_fill(np.where(ok, a, 0.0)[..., None].repeat(3, axis=-1), ok)[..., 0]
+
+
+def gap_cover_mask(dsm: np.ndarray, dtm: np.ndarray, px_m: float, min_h: float = COVER_MIN_H,
+                   min_area_m2: float = COVER_MIN_AREA_M2, grow_m: float = COVER_GROW_M,
+                   base: np.ndarray | None = None) -> np.ndarray:
+    """Roofs, canopies and bridges AHN sees but object_mask cannot: where the surface model (``dsm``, metres) has a
+    surface and the terrain model (``dtm``) a gap (no ground points under a roof), and that surface stands ``min_h``
+    above ``base``: the twin's own ground in AHN's heights when given (a deck the twin's ground lies on, as the
+    tracks over an underpass, is no cover), else the terrain interpolated across the gap. Water (no surface either)
+    is never a cover. Thin rims dropped, small blobs dropped, grown by ``grow_m``."""
+    dsm = np.asarray(dsm, dtype=np.float32)
+    dtm = np.asarray(dtm, dtype=np.float32)
+    gap = np.isfinite(dsm) & ~np.isfinite(dtm)
+    if not gap.any():
+        return np.zeros(dsm.shape, bool)
+    terrain = _fill_nan(dtm) if base is None else np.asarray(base, dtype=np.float32)
+    high = gap & (np.nan_to_num(dsm, nan=-1e9) - terrain > min_h)
+    k = int(round(COVER_OPEN_M / px_m / 2))
+    if k > 0 and high.any():
+        high = ndimage.binary_opening(high, iterations=k)
+    lab, n = ndimage.label(high)
+    if n:
+        sizes = ndimage.sum(high, lab, index=np.arange(1, n + 1))
+        keep = np.zeros(n + 1, dtype=bool)
+        keep[1:] = sizes * px_m * px_m >= min_area_m2
+        high = keep[lab]
+    grow = int(round(grow_m / px_m))
+    if grow > 0 and high.any():
+        high = ndimage.binary_dilation(high, iterations=grow)
+    return high
+
+
+COVER_GREEN_SHARE = 0.4    # a terrain-gap area this green in the photo is a wood's crowns (AHN has no ground
+                           # points under dense trees), not a roof: left to the trees' own handling
+
+
+def drop_vegetation(mask: np.ndarray, photo: np.ndarray, share: float = COVER_GREEN_SHARE) -> np.ndarray:
+    """``mask`` without its connected areas of which more than ``share`` is vegetation in ``photo`` (excess green
+    above lawn.EXG_MIN; photo on any grid, resampled). A plain fill over a wood's crowns came out as a flat olive
+    blot (EhvCentre's Dommel woods, 2026-12-09)."""
+    from . import lawn
+    mask = np.asarray(mask, bool)
+    if not mask.any():
+        return mask
+    green = lawn.exg(np.asarray(photo, np.float32)) > lawn.EXG_MIN
+    if green.shape != mask.shape:
+        green = resample(green.astype(np.float32), mask.shape) > 0.5
+    lab, n = ndimage.label(mask)
+    frac = ndimage.mean(green, lab, index=np.arange(1, n + 1))
+    keep = np.zeros(n + 1, dtype=bool)
+    keep[1:] = np.asarray(frac) <= share
+    return keep[lab]
+
+
+def close_covers(mask: np.ndarray, px_m: float, hole_m2: float = COVER_HOLE_M2) -> np.ndarray:
+    """A cover mask with its enclosed openings smaller than ``hole_m2`` filled (an OSM roof's inner rings, the
+    seams between a station roof's parts): the photo there shows the same roof."""
+    mask = np.asarray(mask, bool)
+    if not mask.any():
+        return mask
+    holes = ndimage.binary_fill_holes(mask) & ~mask
+    lab, n = ndimage.label(holes)
+    if n:
+        sizes = ndimage.sum(holes, lab, index=np.arange(1, n + 1))
+        keep = np.zeros(n + 1, dtype=bool)
+        keep[1:] = sizes * px_m * px_m < hole_m2
+        mask = mask | keep[lab]
+    return mask
+
+
+PLAIN_RED = 0.06       # (r - b) / (r + g + b) above this: red paving (clinker, a red cycle path), else grey
+
+
+def plain_colour(px: np.ndarray) -> np.ndarray:
+    """One ground colour for the pixels around a covered area (N x 3): without the darkest (the cover's own shadow,
+    cars) and brightest (markings) of them, the median of the larger of their red and grey groups, so a canopy
+    between a red cycle path and grey pavers gets one of the two, not a pink between them."""
+    px = np.asarray(px, dtype=np.float32).reshape(-1, 3)
+    lum = px.mean(axis=1)
+    lo, hi = np.percentile(lum, [30, 90])
+    mid = px[(lum >= lo) & (lum <= hi)]
+    if len(mid) < 10:
+        mid = px
+    red = (mid[:, 0] - mid[:, 2]) / np.maximum(mid.sum(axis=1), 1.0) > PLAIN_RED
+    grp = mid[red] if red.mean() > 0.5 else mid[~red]
+    return np.median(grp if len(grp) else mid, axis=0)
+
+
+def fill_plain(img: np.ndarray, hole: np.ndarray, source: np.ndarray, px_m: float, seed: int = 0,
+               edge_m: float = PLAIN_EDGE_M, ring_m: float = PLAIN_RING_M) -> np.ndarray:
+    """``img`` (HxWx3 float) with each connected area of ``hole`` filled with plain ground: at the edge the ground
+    around it (pull-push from ``source``), over ``edge_m`` into the area one colour (the median of the ``source``
+    pixels within ``ring_m`` of it; the tile's median source when the ring has too few), plus grain as strong as the
+    photo's own fine detail. Pixels outside ``hole`` are kept. A large roof filled by pull-push alone came out as a
+    blurred smear of the cars, trees and markings around it; plain ground takes the paving detail cleanly."""
+    img = np.asarray(img, dtype=np.float32)
+    hole = np.asarray(hole, bool)
+    source = np.asarray(source, bool) & ~hole
+    if not hole.any():
+        return img.copy()
+    if source.sum() < 0.02 * source.size:
+        source = ~hole
+    h, w = hole.shape
+    f = max(1, int(round(max(h, w) / 1024)))      # the area statistics at about 1024 px
+    lab, n = ndimage.label(hole)
+    hs, ss, imgs, labs = hole[::f, ::f], source[::f, ::f], img[::f, ::f], lab[::f, ::f]
+    pm = px_m * f
+    dist, (iy, ix) = ndimage.distance_transform_edt(~hs, return_indices=True)
+    near = labs[iy, ix]                                  # the nearest covered area of each pixel outside them
+    ring = ss & ~hs & (dist * pm <= ring_m) & (near > 0)
+    glob = plain_colour(imgs[ss]) if ss.any() else np.median(img.reshape(-1, 3), axis=0)
+    colour = np.tile(glob.astype(np.float32), (n + 1, 1))
+    if ring.any():
+        lv, cv = near[ring], imgs[ring]
+        order = np.argsort(lv, kind="stable")
+        lv, cv = lv[order], cv[order]
+        cuts = np.flatnonzero(np.diff(lv)) + 1
+        for grp_l, grp_c in zip(np.split(lv, cuts), np.split(cv, cuts)):
+            if len(grp_c) >= PLAIN_MIN_RING:
+                colour[grp_l[0]] = plain_colour(grp_c)
+    plain = colour[lab]
+    inside = ndimage.distance_transform_edt(hs) * pm
+    t = np.clip(inside / max(edge_m, 1e-3), 0.0, 1.0)
+    t = t * t * (3.0 - 2.0 * t)
+    t = ndimage.zoom(t.astype(np.float32), (h / t.shape[0], w / t.shape[1]), order=1)[:h, :w]
+    if t.shape != (h, w):
+        t = np.pad(t, ((0, h - t.shape[0]), (0, w - t.shape[1])), mode="edge")
+    pp = pull_push_fill(img, source)
+    fill = pp * (1.0 - t[..., None]) + plain * t[..., None]
+    fill = fill + grain((h, w), GRAIN * detail_strength(img, source), seed)
+    out = img.copy()
+    out[hole] = fill[hole]
+    return out
+
+
 def process_tile(photo: np.ndarray, px_m: float, ndsm: np.ndarray | None = None,
                  building: np.ndarray | None = None, covered: np.ndarray | None = None,
-                 seed: int = 0, shadows: bool = True):
+                 seed: int = 0, shadows: bool = True, overhead: np.ndarray | None = None):
     """The ground texture of one tile from its photo (HxWx3 uint8, row 0 north): standing objects
-    filled from the ground around them, shadows lifted, building footprints filled with ground.
+    filled from the ground around them, shadows lifted, building footprints filled with ground, and
+    ``overhead`` (roofs, canopies, bridges that are not the twin's buildings: tools/ground_covers.py)
+    filled with plain ground (fill_plain).
     ``ndsm`` (metres above the terrain, NaN unknown: water, and buildings in AHN), ``building``
     (footprints) and ``covered`` (where the twin's roads, sidewalks, kerbs and verges lie over the
     ground) are on the photo's grid. Only the visible ground (none of those) is used as the source
@@ -188,6 +346,9 @@ def process_tile(photo: np.ndarray, px_m: float, ndsm: np.ndarray | None = None,
     st = TileStats()
     building = np.zeros((h, w), bool) if building is None else building.astype(bool)
     covered = np.zeros((h, w), bool) if covered is None else covered.astype(bool) & ~building
+    # only the ground that is seen: under the roads, sidewalks and kerbs the photo is never drawn
+    overhead = np.zeros((h, w), bool) if overhead is None else overhead.astype(bool) & ~building & ~covered
+    st.cover_frac = round(float(overhead.mean()), 4)
     mask = np.zeros((h, w), bool)
     unknown = np.zeros((h, w), bool)
     if ndsm is not None:
@@ -196,7 +357,7 @@ def process_tile(photo: np.ndarray, px_m: float, ndsm: np.ndarray | None = None,
         st.masked_frac = round(float((mask & ~covered).mean()), 4)
     else:
         st.notes.append("no surface model: standing objects left in the photo")
-    visible = ~mask & ~building & ~covered
+    visible = ~mask & ~building & ~covered & ~overhead
     if shadows:
         img, sh, gain = lift_shadows(img, visible & ~unknown, px_m)
         st.shadow_frac = round(float(sh.mean()), 4)
@@ -208,7 +369,7 @@ def process_tile(photo: np.ndarray, px_m: float, ndsm: np.ndarray | None = None,
         band = max(1, int(round(FEATHER_M / px_m)))
         big = ndimage.binary_dilation(mask, iterations=band) & ~building if mask.any() else mask
         hole = big | building
-        source = ~hole & ~covered
+        source = ~hole & ~covered & ~overhead
         if source.sum() < 0.02 * source.size:   # hardly any visible ground: use everything
             source = ~hole
         strength = GRAIN * detail_strength(img, source)
@@ -216,6 +377,8 @@ def process_tile(photo: np.ndarray, px_m: float, ndsm: np.ndarray | None = None,
         filled = filled + grain((h, w), strength, seed) * hole[..., None]
         a = np.maximum(soft(big, px_m), (mask | building).astype(np.float32))[..., None]
         img = img * (1.0 - a) + filled * a
+    if overhead.any():
+        img = fill_plain(img, overhead, ~overhead & ~building & ~covered & ~mask, px_m, seed=seed + 1)
     return np.clip(img + 0.5, 0, 255).astype(np.uint8), st
 
 
