@@ -1288,6 +1288,7 @@ def build_lanegraph(osm: OsmData, frame: LocalFrame, bbox: tuple[float, float, f
     model.buildings = _buildings(osm, frame)
     bld = streetspace.building_union(model)
     footways = _footway_index(osm, frame)
+    cycleways = _cycleway_index(osm, frame)
 
     # 1. drivable ways -> pieces inside the bbox
     pieces: list[_Piece] = []
@@ -1763,10 +1764,12 @@ def build_lanegraph(osm: OsmData, frame: LocalFrame, bbox: tuple[float, float, f
         # street canyon: cross section from the building faces (widths guarded per street)
         for rid, (fl, fr, guarded) in _street_width_guard(canyon_faces, canyon_key).items():
             r = next(r for r in roads if r.id == rid)
-            n_canyon += _building_cross_section(r, canyon_tags[rid], (fl, fr), footways)
+            n_canyon += _building_cross_section(r, canyon_tags[rid], (fl, fr), footways, cycleways)
             if guarded:
                 r.tags["street_width_guarded"] = True
         stats["canyon_roads"] = n_canyon
+        stats["canyon_cycle_tracks"] = sum(2 if r.tags.get("cycle_track_separate") == "both" else 1
+                                           for r in roads if r.tags.get("cycle_track_separate"))
         stats["dual_carriageways"] = n_dual_roads[0]
         return roads, road_end_cluster, road_end_node, road_nodes, n_internal, n_jogs, n_fillets
 
@@ -3796,6 +3799,48 @@ def _footway_index(osm: OsmData, frame: LocalFrame) -> _FootwayIndex:
     return _FootwayIndex(lines, STRtree(lines) if lines else None)
 
 
+def _cycleway_index(osm: OsmData, frame: LocalFrame) -> _FootwayIndex:
+    """Spatial index of the cycle tracks OSM maps as ways of their own (model space): ``highway=cycleway`` and
+    paths/footways with ``bicycle=designated``, not their crossings. Dutch fietspaden beside a street are mostly
+    mapped so, with nothing on the street's own way (Eindhoven's Vestdijk, Kruisstraat, Willemstraat)."""
+    lines: list[LineString] = []
+    for w in osm.ways:
+        t = w.tags
+        hw = t.get("highway")
+        if not (hw == "cycleway" or hw in ("path", "footway") and t.get("bicycle") == "designated"):
+            continue
+        if "crossing" in (t.get("cycleway"), t.get("footway"), t.get("path")) or t.get("area") == "yes":
+            continue
+        coords = osm.way_coords(w)
+        if len(coords) < 2:
+            continue
+        lons, lats = zip(*coords)
+        x, y = frame.to_local(np.array(lons), np.array(lats))
+        lines.append(LineString(list(zip(np.atleast_1d(x), np.atleast_1d(y)))))
+    return _FootwayIndex(lines, STRtree(lines) if lines else None)
+
+
+def _cycle_track_sides(road: Road, line2d: LineString, faces: tuple[float, float],
+                       cw: Optional[_FootwayIndex]) -> dict[str, float]:
+    """{side: median offset from the reference line} of the sides along which a separate cycle track (``cw``) runs
+    inside the street space: a roughly parallel cycleway between the reference line and that side's building face at
+    no less than LaneRules.track_share of the samples (a cycleway that only crosses the street or ends at it is
+    not one). Sides that already carry a biking lane (``cycleway=lane|track`` on the street's way) are left out."""
+    P = profiles.get()
+    if cw is None or cw.tree is None:
+        return {}
+    L = line2d.length
+    ss = [float(v) for v in np.arange(2.0, L - 2.0, P.sidewalk.sample_m)] or [L / 2.0]
+    out: dict[str, float] = {}
+    for side, face, lanes in (("left", faces[0], road.lanes_left()), ("right", faces[1], road.lanes_right())):
+        if any(l.type == "biking" for l in lanes):
+            continue
+        ds = _footway_offsets(line2d, side, 0.0, cw, search=face, ss=ss)
+        if len(ds) >= max(3, P.lane.track_share * len(ss)):
+            out[side] = float(np.median(ds))
+    return out
+
+
 def _footway_offsets(line2d: LineString, side: str, t_from: float, fw: _FootwayIndex,
                      search: Optional[float] = None, ss: Optional[list[float]] = None) -> list[float]:
     """Outward distance from ``t_from`` (an offset of ``line2d``, +left) to the nearest roughly
@@ -3932,7 +3977,7 @@ def _street_width_guard(faces: dict[str, tuple[float, float]], key_of: dict[str,
 
 
 def _building_cross_section(road: Road, way_tags: dict[str, str], faces: tuple[float, float],
-                            fw: _FootwayIndex) -> bool:
+                            fw: _FootwayIndex, cw: Optional[_FootwayIndex] = None) -> bool:
     """Street-canyon cross section: when building faces flank the road on both sides
     (``canyon_fraction`` >= P.streetspace.canyon_min_fraction, nothing in between), the street width W is
     the sum of the two face distances. Sidewalk per side = 2 x (face - footway centreline) when
@@ -3943,7 +3988,11 @@ def _building_cross_section(road: Road, way_tags: dict[str, str], faces: tuple[f
     sides OSM allows (``parking:*`` tags; else both sides when >= 2 x P.lane.parking_min, else the
     right side of a oneway), any remainder widens the sidewalks. Where the class has a verge
     (US planting strip) it takes its width out of the pedestrian band, between the curb and
-    the sidewalk, leaving the sidewalk at least ``sidewalk.min_width``. Tags the road; True
+    the sidewalk, leaving the sidewalk at least ``sidewalk.min_width``. On a side along which OSM
+    maps a cycle track as a way of its own (``cw``, _cycle_track_sides) that leftover is the track:
+    it becomes a biking lane of the same width instead of a parking lane (EhvCentre 2026-12-10: 132
+    cars of the twin's canyon parking lanes stood on the BGT's fietspaden, coupled-carla r74k).
+    Nothing else changes: the widths, and sides without a leftover lane, stay as they were. Tags the road; True
     when the canyon regime applied. Roads with ``sidewalk=no`` keep no sidewalk lane (living
     streets)."""
     P = profiles.get()
@@ -3978,6 +4027,8 @@ def _building_cross_section(road: Road, way_tags: dict[str, str], faces: tuple[f
     # carriageway: keep biking + tagged parking lanes, drop shoulders, widen the driving lanes
     keep_left = [l for l in road.lanes_left() if l.type in ("biking", "parking")]
     keep_right = [l for l in road.lanes_right() if l.type in ("biking", "parking")]
+    # sides along which OSM maps a cycle track as a way of its own: their leftover is that track, not parking
+    track = _cycle_track_sides(road, line2d, faces, cw)
     fixed = sum(l.width for l in keep_left + keep_right)
     n = len(drive)
     # a class whose untagged kerbs have parking in this region (P.lane.kerb_parking): the driving lanes stay at
@@ -4068,7 +4119,14 @@ def _building_cross_section(road: Road, way_tags: dict[str, str], faces: tuple[f
             if l.type == "driving":
                 out.append(_clone_lane(l, width=lane_w))
         out.extend(_clone_lane(l) for l in (keep_left if side == "left" else keep_right))
-        if side in new_park:
+        if side in new_park and side in track:
+            # the leftover between the carriageway and the pavement is the separately mapped cycle track
+            out.append(Lane(id=0, type="biking", width=park_w,
+                            direction="forward" if (oneway or side == "right") else "backward",
+                            marking=Marking("solid", P.marking.lane_color),
+                            tags={"width_source": "buildings", "cycleway": "track", "cycle_source": "separate_way",
+                                  "track_offset_m": round(track[side], 2)}))
+        elif side in new_park:
             out.append(Lane(id=0, type="parking", width=park_w,
                             direction="forward" if (oneway or side == "right") else "backward",
                             tags={"width_source": "buildings",
@@ -4110,6 +4168,9 @@ def _building_cross_section(road: Road, way_tags: dict[str, str], faces: tuple[f
     })
     if kerb_norm and new_park:
         road.tags["kerb_parking_norm"] = "both" if len(new_park) == 2 else new_park[0]
+    tracks = [k for k in new_park if k in track]
+    if tracks:
+        road.tags["cycle_track_separate"] = "both" if len(tracks) == 2 else tracks[0]
     return True
 
 

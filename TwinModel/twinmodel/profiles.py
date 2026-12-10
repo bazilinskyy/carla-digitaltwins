@@ -79,6 +79,9 @@ class LaneRules:
     # both sides (lanegraph._building_cross_section, README "Kerb parking"). Empty: no such default (Japan:
     # the Garage Act forbids overnight kerb parking; the US profiles have parking lanes in their class defaults).
     kerb_parking: frozenset[str] = frozenset()
+    # a street canyon's leftover beside its carriageway is a separate cycle track, not parking, on a side along which
+    # an OSM highway=cycleway way runs for at least this share of the street (lanegraph._cycle_track_sides)
+    track_share: float = 0.5
 
     def for_class(self, highway: str) -> ClassDefaults:
         return self.classes.get(highway, self.fallback)
