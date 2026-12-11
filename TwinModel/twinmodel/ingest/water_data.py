@@ -202,7 +202,9 @@ def osm_parts(data: dict, frame) -> dict:
 
 # --------------------------------------------------------------------------- BGT (NL)
 
-def _ogc_items(coll: str, bbox_swne, cql: str, cache: Path) -> list[dict]:
+def _ogc_items(coll: str, bbox_swne, cql: str, cache: Path, keep: Optional[tuple[str, ...]] = None) -> list[dict]:
+    """The features of a BGT collection over the bbox (cached). ``keep``: only these properties are kept (a city's
+    full wegdeel is 0.9 GB with all of them)."""
     if cache.exists():
         return json.loads(cache.read_text())
     import requests
@@ -221,7 +223,11 @@ def _ogc_items(coll: str, bbox_swne, cql: str, cache: Path) -> list[dict]:
                 if attempt == 3:
                     raise
                 time.sleep(5 * (attempt + 1))
-        feats += page.get("features", [])
+        page_feats = page.get("features", [])
+        if keep is not None:
+            page_feats = [{"type": "Feature", "geometry": f.get("geometry"),
+                           "properties": {k: (f.get("properties") or {}).get(k) for k in keep}} for f in page_feats]
+        feats += page_feats
         url = next((lk["href"] for lk in page.get("links", []) if lk.get("rel") == "next"), None)
         params = None
     cache.parent.mkdir(parents=True, exist_ok=True)

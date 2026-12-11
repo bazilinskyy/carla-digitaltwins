@@ -55,6 +55,14 @@ when needed (one side of a two-way street, the kerb side of its traffic, or both
 (no kerb parking unless signed) or the US profiles, whose class defaults have parking lanes (TwinModel/DESIGN.md,
 "Region profiles").
 
+That leftover is not parking where a cycle path runs there: a cycle track OSM maps as a way of its own
+(`highway=cycleway`), or, in the Netherlands, a BGT `wegdeel` with function `fietspad` as the strip next to the
+pavement (fetched from PDOK and cached in the build's cache folder; `--no-street-areas` leaves it out). Such a side
+gets a biking lane of the same width instead (a biking lane from the street's own tags is widened instead), and a
+side whose own tags say `cycleway=track` gets its parking lane between the traffic and the track. The BGT and the
+OSM street are often 2-3 m apart, so the match goes by the order of the strips across the street, not by their place
+(`lanegraph._kerb_cycle_sides`, `twinmodel/ingest/street_areas.py`).
+
 The stage ends by parsing the result with `carla.Map` and writing `report.json`; a non-zero exit means the OpenDRIVE did not validate.
 
 ### 2. Export the bake input

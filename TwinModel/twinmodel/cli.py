@@ -960,20 +960,30 @@ def _build_pipeline(args: argparse.Namespace, osm, bbox, frame: LocalFrame, out:
     ops = corr.active() if corr is not None else []
     corr_reports = corr_reports if corr_reports is not None else {}
     quick = bool(getattr(args, "quick", False))
+    street_areas = None
+    with timer.stage("street_areas"):
+        # an official street-surface map (twinmodel.ingest.street_areas; NL: the BGT wegdeel) for the canyon
+        # leftovers: not for a fixture build (tests stay offline) or with --no-street-areas
+        if not getattr(args, "fixture", None) and not getattr(args, "no_street_areas", False):
+            from .ingest import street_areas as street_areas_mod
+            street_areas, build_meta["street_areas"] = street_areas_mod.fetch(
+                profile_meta.get("iso2"), bbox, frame, cache, profile_name=P.name)
     with timer.stage("lanegraph"):
         if P.drives_on == "left":
             # left-hand traffic (twinmodel.lefthand): the right-hand lane graph of the mirror image, mirrored back
             from . import lefthand
             import copy
             mirrored = lefthand.mirror_osm(copy.deepcopy(osm), frame.origin_lon)
+            mirrored_areas = None if street_areas is None else [(lefthand.mirror_geom(g), k) for g, k in street_areas]
             with profiles.use(P.with_(drives_on="right")):
-                model = build_lanegraph(mirrored, frame, bbox, name=args.name, end_shifts=None)
+                model = build_lanegraph(mirrored, frame, bbox, name=args.name, end_shifts=None,
+                                        street_areas=mirrored_areas)
             lh = lefthand.mirror_model(model)
             log.info("left-hand traffic: lane graph built mirrored and mirrored back (%s)", lh)
             ops = []   # reviewer corrections are not mirrored: not applied
         else:
             model = build_lanegraph(osm, frame, bbox, name=args.name,
-                                    end_shifts=corrections_mod.end_shifts(ops) or None)
+                                    end_shifts=corrections_mod.end_shifts(ops) or None, street_areas=street_areas)
         if ops:
             corr_reports["lanegraph"] = corrections_mod.apply_junctions(model, ops, frame)
             n_shift = sum(1 for r in model.roads for e in ("start", "end") if f"end_shift_{e}" in r.tags)
@@ -1329,6 +1339,8 @@ def _build_parser() -> argparse.ArgumentParser:
     b.add_argument('--dem-file', help='Pinned elevation NPZ; bypass DEM acquisition')
     b.add_argument('--imagery-file', help='Pinned local-frame imagery GeoTIFF; bypass acquisition')
     b.add_argument("--no-refine", action="store_true")
+    b.add_argument("--no-street-areas", action="store_true",
+                   help="no official street-surface map (NL: BGT wegdeel) for the canyon leftovers; OSM only")
     b.add_argument("--mask-method", default="classical", choices=["classical", "sam", "auto"])
     b.add_argument("--profile", default="auto", choices=list(PROFILE_CHOICES),
                    help="region profile (twinmodel.profiles); auto = by country + building density")

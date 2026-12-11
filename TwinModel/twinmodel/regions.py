@@ -197,6 +197,8 @@ SOURCES = {
     # water (twinmodel.water, twinmodel.ingest.water_data)
     "bgt_water": ("BGT waterdeel and quay walls (scheiding: kademuur, walbescherming) via PDOK", "CC BY 4.0",
                   "https://www.pdok.nl/introductie/-/article/basisregistratie-grootschalige-topografie-bgt-"),
+    "bgt_wegdeel": ("BGT wegdeel (road parts by function: cycle paths, pavements, parking) via PDOK", "CC BY 4.0",
+                    "https://www.pdok.nl/introductie/-/article/basisregistratie-grootschalige-topografie-bgt-"),
     "rws_bodemhoogte": ("Rijkswaterstaat bed levels (bodemhoogte 1 m / 20 m, WCS)", "CC0 1.0",
                         "https://www.rijkswaterstaat.nl/zakelijk/open-data"),
     # far landscape ring (tools/far_ring.py; twinmodel.ingest.farring_data)
@@ -230,6 +232,9 @@ def used_sources(report: Optional[dict], manifest: Optional[dict]) -> list:
     el = (rep.get("elevation") or (b or {}).get("elevation") or {})
     if isinstance(el, dict) and el.get("source"):
         used.append(el["source"])
+    sa = (b or {}).get("street_areas") or {}
+    if sa.get("source") in SOURCES:          # twinmodel.ingest.street_areas (the lane graph's canyon leftovers)
+        used.append(sa["source"])
     st = (manifest or {}).get("stats") or {}
     if st.get("real_buildings"):
         used.append(st["real_buildings"])
