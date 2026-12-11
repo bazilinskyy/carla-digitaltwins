@@ -4,6 +4,7 @@ from __future__ import annotations
 import math
 from pathlib import Path
 
+import numpy as np
 import pytest
 from shapely import wkt
 from shapely.geometry import LineString, Point
@@ -115,9 +116,9 @@ def test_lanes_backward_split_and_service_without_sidewalk():
 
 def test_offset_and_hermite():
     line = [(0.0, 0.0), (10.0, 0.0), (20.0, 0.0)]
-    assert _offset_polyline(line, 2.0) == pytest.approx([(0, 2), (10, 2), (20, 2)])
+    np.testing.assert_allclose(np.asarray(_offset_polyline(line, 2.0), float), [(0, 2), (10, 2), (20, 2)], atol=1e-9)
     curve = _hermite((0, 0), 0.0, (20, 10), 0.0, step=1.0)
-    assert curve[0] == pytest.approx((0, 0)) and curve[-1] == pytest.approx((20, 10))
+    np.testing.assert_allclose([curve[0], curve[-1]], [(0, 0), (20, 10)], atol=1e-9)
     steps = [math.dist(a, b) for a, b in zip(curve, curve[1:])]
     assert max(steps) <= 1.3 and min(steps) > 0.2
     assert LineString(curve).length > math.dist((0, 0), (20, 10))
@@ -326,7 +327,7 @@ def test_remove_jogs_and_join_offset():
     a = [(0.0, 3.0), (10.0, 3.0)]
     b = [(13.0, 0.0), (13.0, 10.0)]
     joined = _join_offset(a, b)
-    assert joined == pytest.approx([(0.0, 3.0), (13.0, 3.0), (13.0, 10.0)])
+    np.testing.assert_allclose(np.asarray(joined, float), [(0.0, 3.0), (13.0, 3.0), (13.0, 10.0)], atol=1e-6)
 
 
 def test_set_core_width_keeps_lane_order_and_recentres():

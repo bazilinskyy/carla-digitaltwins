@@ -18,6 +18,7 @@ def raw_map():
 
 
 def test_coordinate_project_pins_first_fetch_and_rebuilds_offline(tmp_path, monkeypatch):
+    pytest.importorskip("carla")      # a project build ends with validate (carla.Map)
     from twinmodel.ingest import osm
     calls = []
     def fetch(*args, **kwargs):

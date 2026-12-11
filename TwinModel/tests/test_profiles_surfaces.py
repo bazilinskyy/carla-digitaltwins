@@ -28,7 +28,10 @@ IN = 0.0254
 # Re-pinned 2026-09-02: the drivable surface now gets a 0.25 m morphological closing (slits and
 # notches -> pavement, surfaces.SLIT_CLOSE_M); on this scene it changes areas by 0.001 m2 (float
 # noise in the vertex list), no step or sliver is found (stats boundary_steps_tapered 0).
-FOURWAY_OBJ_SHA256 = "b0edb8773fbaf0760c394af99c34ac096c1441b8a661f9400b30341efdcf4ba8"
+# Re-pinned 2026-12-09: the code of that re-pin (35f66c2) and today's give the same file, 9f78856a..., with
+# shapely 2.2 / numpy 2.5 (the CI env; also the lin5080 build env): the old value came from older libraries'
+# float output, not from a change of the surfaces.
+FOURWAY_OBJ_SHA256 = "9f78856a13ea6eb2f0453d0617f73e51f89690fda1f34baf98afb75ed54b5285"
 
 
 def _union(model, kind):
