@@ -364,8 +364,13 @@ surfaces steeper than 15 % on hills (HelsinkiSenate), grade-separation ramps, la
 kerb (the OpenDRIVE and the meshes disagree there).
 
 It then writes `ATTRIBUTION.md` (every source with its licence; the bake copies it next to the level's `OpenDrive/` and `TM/`
-folders), and with `--bake` runs `bake_level.py` in the CARLA 1.0 editor under a memory watchdog (`--max-rss-gb`,
-`--min-avail-gb`, `--min-start-gb`), then (with `--no-nav-build`) the two navigation builders one at a time. Each
+folders), and with `--bake` bakes the level with `ue/bake_city.py` as the city twins are baked: `bake_level.py` in
+one CARLA 1.0 editor per block of `--bake-chunk-tiles` x `--bake-chunk-tiles` tiles of 250 m (default 3), each under the
+memory watchdog (`--max-rss-gb`, `--min-avail-gb`, `--min-start-gb`; a block over it is split and baked again), then a
+finish editor (OpenDRIVE, credits, Traffic Manager cache, the far ring) and the two navigation builders one at a time
+(`--no-nav-build` leaves them to the twin's own `nav` step). One editor for a whole 1 km twin was killed at 26 GB on
+Delft's historic centre (4,510 3DBAG buildings, 1,401 meshes; 2026-12-12), and the watchdog stops the bake before it
+can crowd out other work on the machine. Each
 step prints one plain line (`[twin] done buildings: 1,221 buildings from catastro, ...`); the logs go to
 `<out>/twin.log` and the numbers to `<out>/twin.json`. Steps done before are skipped (`--force` redoes them). The
 bake needs a CARLA 1.0 (ue58-dev) source build with the editor; without `--bake` the twin stops at the manifest,
@@ -580,7 +585,8 @@ still blocked (a wall where a sidewalk lane leaves a trimmed building; at a stee
 
 A twin is a kilometre or so of city; beyond its last tile an aerial or long view used to end in a black ground plane
 (the cloud bases near the horizon then read as mountains). `tools/far_ring.py` builds the real landscape around it,
-and `twinmodel twin` runs it for every new twin (step `farring`; `--skip farring` leaves it out):
+and `twinmodel twin` runs it for every new twin (step `farring`; `--skip farring` leaves it out). With `--bake` the
+ring goes into the level in the finish editor of `ue/bake_city.py`, after the blocks of the twin itself:
 
 ```sh
 python tools/far_ring.py build/ehv_centre/ue                           # -> ue/far_ring/, named in the manifest

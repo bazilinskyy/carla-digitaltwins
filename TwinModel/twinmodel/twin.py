@@ -29,10 +29,12 @@ Runs the whole pipeline with the best open data of the place's country (twinmode
               low-LOD buildings to 3 km, forest canopy to 8 km, ground to 60 km) in <out>/ue/far_ring/, named in the
               manifest so the bake places it (--skip farring: none; aerial and long views then end at the twin)
 6. credits    ATTRIBUTION.md (every source with its licence), copied next to the level by the bake
-7. bake       ``ue/bake_level.py`` in the CARLA 1.0 editor (--bake; needs a CARLA ue58-dev source build with
-              the editor), under a memory watchdog; the level is /Game/Carla/Maps/Twins/<Name>/<Name>
-8. nav        with --no-nav-build: the two World Partition navigation builders, one editor at a time (less
-              memory at once than the bake running them itself)
+7. bake       ``ue/bake_city.py`` drives ``ue/bake_level.py`` in the CARLA 1.0 editor (--bake; needs a CARLA ue58-dev
+              source build with the editor): one editor per block of --bake-chunk-tiles x --bake-chunk-tiles tiles,
+              each under the memory watchdog (a block over it is split and baked again), then a finish editor
+              (OpenDRIVE, TM cache, far ring) and the two navigation builders; the level is
+              /Game/Carla/Maps/Twins/<Name>/<Name>
+8. nav        with --no-nav-build: the two World Partition navigation builders after the bake, one editor at a time
 
 Progress is printed in plain words, one line per step (``[twin] ...``; coupled-carla's map maker reads them); each
 step's full log goes to <out>/twin.log, and <out>/twin.json sums up the twin (numbers, sources, timings, level).
@@ -431,20 +433,29 @@ def twin(args) -> int:
                     say("note", "bake", f"waiting for {args.min_start_gb:g} GB of free memory")
                 time.sleep(30)
                 waited += 30
-        script = (f"{UE_DIR / 'bake_level.py'} --manifest {man_path.resolve()} --name {name} "
-                  f"--report {(out / 'bake_report.json').resolve()}")
+        # the level is baked block by block by ue/bake_city.py, one editor per block of --bake-chunk-tiles x
+        # --bake-chunk-tiles 250 m tiles (a block over the watchdog is split and baked again), then the OpenDRIVE,
+        # TM cache and the far ring in a "finish" editor of its own, as the rebakes of the eight twins do. One editor
+        # for the whole level passed the 24 GB watchdog on a 1 km historic centre (Delft, newplace77 2026-12-12: 4,510
+        # 3DBAG buildings, 1,401 meshes; killed at 24.4 GB with the far ring, at 26.0 GB without it)
+        work = out / "bake_work"
+        cmd = [py, UE_DIR / "bake_city.py", "--manifest", man_path.resolve(), "--name", name, "--work", work.resolve(),
+               "--editor", exe, "--uproject", uproject, "--chunk-tiles", str(args.bake_chunk_tiles),
+               "--max-rss-gb", f"{args.max_rss_gb:g}", "--min-avail-gb", f"{args.min_avail_gb:g}",
+               "--min-start-gb", f"{args.min_start_gb:g}", "--poll-s", "30", "--restart",
+               "--stages", "chunks,finish" if args.no_nav_build else "chunks,finish,nav"]
         if tc.get("carla_python"):
-            script += f" --python-bin {tc['carla_python']}"
-        if args.no_nav_build:
-            script += " --no-nav-build"
-        cmd = [exe, uproject, "-run=pythonscript", f"-script={script}", "-unattended", "-nosplash", "-nullrhi",
-               "-nosound"]
-        wd = {"max_rss_gb": args.max_rss_gb, "min_avail_gb": args.min_avail_gb}
-        if not step("bake", cmd, lambda: False, lambda: _bake_text(out), watchdog=wd, nice=10):
+            cmd += ["--python-bin", tc["carla_python"]]
+        # bake_city watches each editor itself (and splits a block that passes the limit): no watchdog around it
+        if not step("bake", cmd, lambda: False, lambda: _bake_text(out, city_bake_report(out, work)), nice=10):
             summary["steps"]["bake"]["failed"] = True
             _write_summary(out, summary, man_path, t_start)
-            raise TwinError("The bake in the Unreal editor failed.", f"See {log_path}.")
+            raise TwinError("The bake in the Unreal editor failed.",
+                            f"See {log_path} and the editor logs in {work / 'logs'}.")
+        summary["steps"]["bake"].update({k: v for k, v in (_json(out / "bake_report.json") or {}).items()
+                                         if k in ("chunks", "splits", "peak_rss_gb", "far_ring_actors")})
         if args.no_nav_build and "nav" not in skip:
+            wd = {"max_rss_gb": args.max_rss_gb, "min_avail_gb": args.min_avail_gb}
             say("start", "nav", dict(STEPS)["nav"])
             nav = {}
             for b in NAV_BUILDERS:
@@ -587,10 +598,34 @@ def _farring_text(man_path: Path) -> str:
             f"{', '.join(st.get('providers') or []) or 'no data'}")
 
 
-def _bake_text(out: Path) -> str:
-    rep = _json(out / "bake_report.json") or {}
-    return (f"{rep.get('actors_placed', '?')} actors, {rep.get('textured_materials', '?')} textured materials, "
+def city_bake_report(out: Path, work: Path) -> dict:
+    """<out>/bake_report.json (what a one-editor bake_level.py run wrote) from ue/bake_city.py's state: the chunks'
+    actors and materials, the finish run's content size, TM cache and far ring. Returns it."""
+    st = _json(work / "city_bake.json") or {}
+    fin = _json(work / "finish_report.json") or {}
+    done = [c for c in st.get("chunks") or [] if c.get("done")]
+    ring = fin.get("far_ring") or {}
+    rep = {"actors_placed": sum(c.get("actors") or 0 for c in done) + (ring.get("actors_placed") or 0),
+           "textured_materials": sum(c.get("textured_materials") or 0 for c in done),
+           "content_total_mb": fin.get("content_total_mb"), "tm_cache": fin.get("tm_cache"),
+           "level_saved": bool((st.get("finish") or {}).get("done")),
+           "seconds": round(sum(c.get("seconds") or 0 for c in done) + ((st.get("finish") or {}).get("seconds") or 0)),
+           "chunks": len(done), "splits": len(st.get("splits") or []),
+           "peak_rss_gb": max([c.get("peak_rss_gb") or 0 for c in done]
+                              + [(st.get("finish") or {}).get("peak_rss_gb") or 0]),
+           "far_ring_actors": ring.get("actors_placed")}
+    (out / "bake_report.json").write_text(json.dumps(rep, indent=1))
+    return rep
+
+
+def _bake_text(out: Path, rep: Optional[dict] = None) -> str:
+    rep = rep if rep is not None else (_json(out / "bake_report.json") or {})
+    text = (f"{rep.get('actors_placed', '?')} actors, {rep.get('textured_materials', '?')} textured materials, "
             f"{rep.get('content_total_mb', '?')} MB of content")
+    if rep.get("chunks"):
+        text += (f"; {rep['chunks']} blocks, one editor each (peak {rep.get('peak_rss_gb')} GB)"
+                 + (f", far ring {rep['far_ring_actors']} actors" if rep.get("far_ring_actors") else ""))
+    return text
 
 
 def _write_summary(out: Path, summary: dict, man_path: Path, t_start: float):
@@ -648,6 +683,8 @@ def add_parser(sub):
     t.add_argument("--max-rss-gb", type=float, default=24.0, help="watchdog: kill the bake above this RSS")
     t.add_argument("--min-avail-gb", type=float, default=8.0, help="watchdog: kill the bake below this free memory")
     t.add_argument("--min-start-gb", type=float, default=0.0, help="wait for this much free memory before baking")
+    t.add_argument("--bake-chunk-tiles", type=int, default=3, help="bake the level in blocks of N x N 250 m tiles, "
+                   "one editor each (ue/bake_city.py; default 3)")
     t.add_argument("--wait-mem-min", type=float, default=30.0, help="... for at most this many minutes")
     t.set_defaults(func=main_args)
     return t
