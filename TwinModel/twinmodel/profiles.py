@@ -123,6 +123,11 @@ class CrossingRules:
     # zebras also along OSM's crossing *ways* (footway=crossing) where no node crossing covers them: inside
     # junctions, e.g. the diagonals of a scramble crossing (Shibuya); off by default (pinned builds)
     from_ways: bool = False
+    # how a crossing is painted (export.ue.crossing_pattern): OSM's crossing:markings when mapped (zebra, dots,
+    # dashes, lines, no, surface, ...); these two for crossings whose node names no markings (none or "yes"):
+    # a signalised one (crossing=traffic_signals) and any other. "zebra" was the only pattern before 2026-12-12.
+    signal_markings: str = "zebra"
+    untagged_markings: str = "zebra"
 
 
 @dataclass(frozen=True)
@@ -675,6 +680,9 @@ NL_URBAN = EU_DENSE.with_(
     countries=frozenset({"NL"}),
     sources=DataSources(ortho=("pdok_luchtfoto", "osm_tiles"), dem=("ahn_wcs", "copernicus_aws")),
     building=dataclasses.replace(EU_DENSE.building, level_height_m=3.0, default_levels=3),
+    # a zebra gives pedestrians priority, so Dutch signalised crossings are not zebras: two rows of blocks
+    # (inferred where OSM names no markings; the mapped crossing:markings always win)
+    crossing=replace(EU_DENSE.crossing, signal_markings="dashes"),
 )
 
 # Japan: left-hand traffic (the lane graph is built mirrored, twinmodel.lefthand), Road Structure Ordinance lanes

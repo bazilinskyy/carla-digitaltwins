@@ -89,6 +89,13 @@ _BASE_COLORS["water_still"] = (0.18, 0.32, 0.30)
 ZEBRA_STRIPE = 0.5   # m, stripe width along the crossing
 ZEBRA_GAP = 0.5      # m
 ZEBRA_MIN_LEN = 2.0  # m, crossings shorter than this get no stripes
+# the two lines along a crossing's edges that are not a zebra (OSM crossing:markings): (block length along the
+# line, block width across it, gap) in m. dots: square blocks, as the Dutch "blokmarkering" of cycle crossings
+# and signalised crossings (0.5 m squares); dashes: shorter, narrower dashes (German "Furt" style, Dutch
+# signalised crossings mapped so); lines: one solid line. Approximations of the national rules (CROW, RMS),
+# not measured per crossing.
+EDGE_PATTERNS = {"dots": (0.5, 0.5, 0.5), "dashes": (0.5, 0.3, 0.3), "lines": (None, 0.15, 0.0)}
+NO_PAINT = frozenset({"no", "surface", "pictograms", "rainbow"})
 # raised plates (sidewalk / island / median / verge / grass fill, all at curb-top level) are
 # closed prisms: the top plate plus a vertical wall along the WHOLE perimeter (outer rings and
 # holes) from the plate top down to under the ground slab. Earlier bakes only skirted the
@@ -374,6 +381,75 @@ def zebra_stripes(poly: Polygon, stripe: float = ZEBRA_STRIPE, gap: float = ZEBR
         piece = band.intersection(poly)
         out.extend(p for p in _polygons(piece) if p.area > 0.01)
         s += stripe + gap
+    return out
+
+
+def crossing_pattern(tags: Optional[dict], rules=None) -> Optional[str]:
+    """How a crossing is painted, from its OSM node's tags: "zebra", "dots", "dashes", "lines" or None (no
+    paint). crossing:markings wins (the first of a ``;`` list that is known; ``zebra:*`` and ``ladder*`` are
+    zebras, ``lines:paired`` lines); crossing=unmarked is no paint and crossing=zebra a zebra; otherwise the
+    profile's default for signalised crossings (crossing=traffic_signals) or for any other (``rules``:
+    profiles.CrossingRules, default the active profile's)."""
+    rules = rules or profiles.get().crossing
+    t = tags or {}
+    for m in str(t.get("crossing:markings") or "").split(";"):
+        m = m.strip().lower()
+        if m in NO_PAINT:
+            return None
+        if m.startswith("zebra") or m.startswith("ladder"):
+            return "zebra"
+        if m in ("dots", "dashes"):
+            return m
+        if m.startswith("lines"):
+            return "lines"
+    c = str(t.get("crossing") or "").lower()
+    if c == "unmarked":
+        return None
+    if c == "zebra" or str(t.get("crossing_ref") or "").lower() == "zebra":
+        return "zebra"
+    pick = rules.signal_markings if c == "traffic_signals" else rules.untagged_markings
+    return pick if pick in ("zebra", "dots", "dashes", "lines") else None
+
+
+def edge_marks(poly: Polygon, pattern: str, along: Optional[np.ndarray] = None) -> list[Polygon]:
+    """The two lines of a non-zebra crossing (``pattern`` of EDGE_PATTERNS), along the walking direction on
+    both edges of the crossing polygon (where traffic meets it), clipped to the polygon. ``along`` as for
+    zebra_stripes (walking direction; else the long axis)."""
+    if poly.is_empty or poly.area < 0.5 or pattern not in EDGE_PATTERNS:
+        return []
+    if along is not None:
+        u = np.asarray(along, dtype=np.float64).reshape(2)
+        n = float(np.hypot(*u))
+        if n < 1e-9:
+            return []
+        u = u / n
+    else:
+        rect = poly.minimum_rotated_rectangle
+        if not isinstance(rect, Polygon):
+            return []
+        c = np.asarray(rect.exterior.coords)[:4]
+        e0, e1 = c[1] - c[0], c[2] - c[1]
+        u = e0 if np.hypot(*e0) >= np.hypot(*e1) else e1
+        u = u / float(np.hypot(*u))
+    v = np.array([-u[1], u[0]])
+    cc = np.asarray(poly.exterior.coords)[:, :2]
+    su, sv = cc @ u, cc @ v
+    L, W = float(su.max() - su.min()), float(sv.max() - sv.min())
+    blen, bwid, gap = EDGE_PATTERNS[pattern]
+    if L < ZEBRA_MIN_LEN or W < 2.5 * bwid:
+        return []
+    out: list[Polygon] = []
+    for v0 in (float(sv.min()), float(sv.max()) - bwid):        # both edges, inside the polygon
+        spans = [(0.0, L)] if blen is None else []
+        s = gap / 2.0
+        while blen is not None and s + blen <= L + 1e-6:
+            spans.append((s, s + blen))
+            s += blen + gap
+        for a0, a1 in spans:
+            p0 = u * (float(su.min()) + a0) + v * v0
+            p1 = u * (float(su.min()) + a1) + v * v0
+            band = Polygon([p0, p1, p1 + v * bwid, p0 + v * bwid])
+            out.extend(p for p in _polygons(band.intersection(poly)) if p.area > 0.01)
     return out
 
 
@@ -939,13 +1015,20 @@ def export_ue(model: TwinModel, out_dir: Path | str, name: Optional[str] = None,
         layer = s.tags.get("layer")
         for tile, piece in _tiles_of(poly, tile_m):
             _add_overlay(mb(layer, "crossing", tile), model, piece, s.z_offset, layer, rz(layer), OVERLAY_GRID)
+    sig_tags = {sg.id: (sg.tags or {}) for sg in model.signals}
+    crossing_paint: dict[str, int] = {}     # crossings per pattern (zebra, dots, dashes, lines, none)
     for s in model.surfaces:
         if s.kind != "crossing":
             continue
         layer = s.tags.get("layer")
+        pattern = crossing_pattern(sig_tags.get(s.tags.get("signal_id")))     # OSM's markings, else the profile's
+        crossing_paint[pattern or "none"] = crossing_paint.get(pattern or "none", 0) + 1
+        if pattern is None:
+            continue
         for poly in _polygons(s.geometry):
             walk = crossing_walk_dir(model, s, poly)
-            for stripe in zebra_stripes(poly, along=walk):
+            marks = zebra_stripes(poly, along=walk) if pattern == "zebra" else edge_marks(poly, pattern, along=walk)
+            for stripe in marks:
                 c = stripe.centroid
                 _add_overlay(mb(layer, "marking_white", _tile_index(c.x, c.y, tile_m)), model,
                              stripe, s.z_offset + M.z, layer, rz(layer), OVERLAY_GRID)
@@ -1104,7 +1187,7 @@ def export_ue(model: TwinModel, out_dir: Path | str, name: Optional[str] = None,
         "stats": {"assets": len(assets), "triangles": int(sum(a["triangles"] for a in assets)),
                   "spawn_points": len(sp), "buildings": len(model.buildings) if buildings else 0,
                   "buildings_clipped_by_roads": n_clipped, "buildings_skipped": n_skipped,
-                  "layers": sorted({a["layer"] for a in assets})},
+                  "layers": sorted({a["layer"] for a in assets}), "crossing_paint": crossing_paint},
     }
     if water:
         from ..frame import LocalFrame
