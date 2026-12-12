@@ -67,13 +67,15 @@ def _drop_small(mask: np.ndarray, px_m: float, min_area_m2: float) -> np.ndarray
 
 def lawn_mask(img: np.ndarray, px_m: float, building: np.ndarray | None = None,
               covered: np.ndarray | None = None, verge: np.ndarray | None = None,
-              objects: np.ndarray | None = None) -> np.ndarray:
+              objects: np.ndarray | None = None, measured: np.ndarray | None = None) -> np.ndarray:
     """0..1 lawn weight per photo pixel (HxW float32).
 
     ``building`` (footprints) and ``covered`` (roads, sidewalks, kerbs, crossings, islands: their own
     materials) are never lawn; ``verge`` is lawn throughout; ``objects`` marks pixels the surface model
     found standing objects on (already filled with the ground around them by groundphoto.process_tile:
-    their colour is the ground's, so they need no crown test)."""
+    their colour is the ground's, so they need no crown test); ``measured`` is planted ground a register or OSM
+    maps (tools/ground_green.py): lawn wherever it is free, whatever the photo shows there (shade, crowns,
+    a leaf-off spring photo's grey-brown grass)."""
     img = np.asarray(img, dtype=np.float32)
     h, w = img.shape[:2]
     no = np.zeros((h, w), bool)
@@ -126,6 +128,8 @@ def lawn_mask(img: np.ndarray, px_m: float, building: np.ndarray | None = None,
     if holes.any():
         lawn |= _drop_small(holes, px_m, 0.0) & ~_drop_small(holes, px_m, HOLE_M2)
     lawn |= verge
+    if measured is not None:
+        lawn |= measured.astype(bool) & free
     s = FEATHER_M / px_m / 2.0
     out = lawn.astype(np.float32)
     if s > 0.3:

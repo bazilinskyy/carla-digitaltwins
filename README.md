@@ -234,6 +234,37 @@ past the walls).
 Not handled: a canopy built after AHN's survey and missing from OSM; outside the Netherlands a pedestrian deck the
 twin does not draw (no surface model to tell).
 
+**Measured green is lawn (2026-12-12, realism round 77).** The lawn mask finds grass by its colour, and under
+tree crowns, in the shade of buildings and in leaf-off spring photos (PDOK flies February to April) a lawn is
+grey-brown: in realism round r76b only 42 % (EhvCentre) and 45 % (TUeCampus) of the BGT's planted ground off the
+twins' roads, pavements and buildings was lawn in the twin; the rest was drawn as pavers, and from the street that
+ground reads as road. It was the main cause of the most common complaint of the realism score sheets ("road too
+wide": in 132 of 164 such spots CARLA's lanes were not wider than the photo's road, the ground beside them was read as
+road; about half of TU/e's excess road was grey ground on BGT grass). `tools/ground_green.py` now gives the lawn mask
+the ground a register maps as planted: in the Netherlands every current BGT `begroeidterreindeel` at ground level and
+planted `ondersteunendwegdeel` (verges, islands; CC BY 4.0, credited as `bgt_begroeid`), elsewhere OSM green areas
+(landuse grass/meadow/village_green/flowerbed/forest/orchard, natural grassland/heath/scrub/wood, grass pitches;
+not with a paved `surface`) minus highway lines at their width and paved areas (squares, car parks, pedestrian
+areas). It is lawn wherever free (never on buildings or the twin's own surfaces), whatever the photo shows there,
+with the mask's usual soft edge; the tint is unchanged. `ground_photo.py` does it in every export (`--no-green`: the
+photo's lawns only). Baked levels without a rebake: `python tools/ground_green.py EXPORT/ue --out DIR` writes the
+export's lawn masks with the measured green added (only tiles that change, `changes.json` with `"suffix": "l"`;
+`--measure` reports only), and `ue/twin_ground_retile.py --tiles DIR Name` imports them over the level's
+`T_<Name>_ground_<x>_<y>_l` with the bake's lawn settings. Planted ground off the twins' surfaces and how much of it
+is lawn (2026-12-12, before -> after):
+
+| twin | source | planted ground (m2) | lawn there | lawn masks changed |
+|---|---|---|---|---|
+| EhvCentre | BGT | 352 802 | 42 % -> 100 % | 60 of 64 |
+| TUeCampus | BGT | 630 209 | 45 % -> 100 % | 46 of 48 |
+| AmsterdamDam | BGT | 1 894 | 22 % -> 100 % | 8 of 36 |
+| SalamancaPlaza | OSM | 6 547 | 39 % -> 100 % | 14 of 36 |
+| ShibuyaCrossing | OSM | 566 | 7 % -> 100 % | 4 of 16 |
+| NycMidtown | OSM | 165 | 0 % -> 100 % | 2 of 36 |
+
+Planted ground matters in green towns and campuses; a dense centre's open ground is mostly paved (squares,
+pedestrian areas), which this does not change.
+
 **Photo colour (2026-11-29).** An aerial photo is taken through a kilometre of air and lit by its own sun, and as
 albedo that showed: GSI's hazy Shibuya photo (black level 54/72/84, blue the highest) rendered the plaza pale
 blue, and the shadow lift, with a gain per channel up to 2.6, turned EhvCentre's rail yard and dark asphalt (never

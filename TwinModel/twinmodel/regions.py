@@ -199,6 +199,9 @@ SOURCES = {
                   "https://www.pdok.nl/introductie/-/article/basisregistratie-grootschalige-topografie-bgt-"),
     "bgt_wegdeel": ("BGT wegdeel (road parts by function: cycle paths, pavements, parking) via PDOK", "CC BY 4.0",
                     "https://www.pdok.nl/introductie/-/article/basisregistratie-grootschalige-topografie-bgt-"),
+    "bgt_begroeid": ("BGT begroeidterreindeel and planted verges (ondersteunendwegdeel) via PDOK: where the ground "
+                     "lawns are drawn", "CC BY 4.0",
+                     "https://www.pdok.nl/introductie/-/article/basisregistratie-grootschalige-topografie-bgt-"),
     "rws_bodemhoogte": ("Rijkswaterstaat bed levels (bodemhoogte 1 m / 20 m, WCS)", "CC0 1.0",
                         "https://www.rijkswaterstaat.nl/zakelijk/open-data"),
     # far landscape ring (tools/far_ring.py; twinmodel.ingest.farring_data)

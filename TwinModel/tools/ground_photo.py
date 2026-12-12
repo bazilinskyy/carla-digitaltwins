@@ -38,6 +38,11 @@ twin's buildings are found by tools/ground_covers.py (OSM everywhere; in the Net
 fetched as DSM and DTM per tile into ground_photo/ahn_<tag>.npz) and filled with plain ground instead of the photo
 of their roof (groundphoto.fill_plain). --no-covers: as before.
 
+Measured green (2026-12-12, realism round 77): the lawn mask also draws grass wherever the BGT (the Netherlands) or
+OSM (elsewhere) maps planted ground off the twin's surfaces, which the photo misses under crowns, in shade and in
+leaf-off spring photos (tools/ground_green.py; r76b: 39-44 % of the BGT's planted ground was lawn in EhvCentre and
+TUeCampus, the rest drew as pavers and read as road). --no-green: the photo's lawns only.
+
 The PDOK sources are the same ones coupled-sim's Tools/aerial_photo.py uses for its city maps
 (github.com/bazilinskyy/coupled-sim, "Real aerial photos on city maps").
 """
@@ -399,6 +404,9 @@ def main(argv=None):
     ap.add_argument("--no-covers", action="store_true",
                     help="leave roofs, canopies and bridges that are not the twin's buildings in the photo (before "
                     "round 74; tools/ground_covers.py)")
+    ap.add_argument("--no-green", action="store_true",
+                    help="lawns only where the photo shows them, not also where the BGT / OSM map planted ground "
+                    "(before round 77; tools/ground_green.py)")
     ap.add_argument("--no-lawn", action="store_true",
                     help="no lawn material: the photo is the lawn (before 2026-11-28)")
     ap.add_argument("--no-balance", action="store_true",
@@ -482,6 +490,10 @@ def main(argv=None):
         except Exception as exc:  # noqa: BLE001 - fails soft: AHN gaps only (NL), else the photo as before
             print("ground covers: OSM unavailable (%s)" % exc)
             cover_shapes = []
+    green = None
+    if grass is not None and not args.no_green:     # planted ground the photo cannot see (round 77)
+        import ground_green
+        green = ground_green.load(man, cache)
     t0 = time.time()
     todo = sorted(tiles)
     if args.only:
@@ -533,7 +545,9 @@ def main(argv=None):
         if grass is not None:
             verge = cover_raster(man, out, tile, tile_m, px, kinds=("verge",))
             hard = cover_raster(man, out, tile, tile_m, px, kinds=tuple(k for k in COVER_KINDS if k != "verge"))
-            m = lawn.lawn_mask(img, px_m, building=bld if over is None else bld | over, covered=hard, verge=verge)
+            meas = ground_green.tile_raster(green[0], green[1], tile, tile_m, px) if green and green[0] else None
+            m = lawn.lawn_mask(img, px_m, building=bld if over is None else bld | over, covered=hard, verge=verge,
+                               measured=meas)
             lrel = f"textures/T_{name}_ground_{tag}_l.png"
             facades.save_png(out / lrel, lawn.pack(m, lawn.lawn_tint(img, m, px_m)))
             textured[tile].update(lawn=lrel, material="lawn")
@@ -572,6 +586,8 @@ def main(argv=None):
     if grass is not None and textured:
         man["lawn_material"] = grass
         providers.append(grass["provider"])
+        if green and green[0]:
+            providers += [p for p in green[2] if p not in providers]
     else:
         man.pop("lawn_material", None)
     man["stats"]["ground_photo"]["providers"] = providers      # regions.used_sources credits them from here
