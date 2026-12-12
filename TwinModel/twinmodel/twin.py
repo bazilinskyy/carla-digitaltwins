@@ -214,6 +214,20 @@ def group_rss_gb(sid: int) -> float:
     return total / 1048576.0
 
 
+def step_env(environ=None) -> dict:
+    """The environment of every step: this checkout's TwinModel first on PYTHONPATH. The tools (tools/*.py) import
+    ``twinmodel`` like any package, so with another checkout installed in the interpreter (``pip install -e`` of a
+    second clone: normal on a machine with several carla-digitaltwins trees) they ran THAT twinmodel against this
+    one's build and exports (newplace77, 2026-12-12: real_buildings.py failed on an attribute the installed copy
+    lacked, and the twin went on with the OSM building blocks)."""
+    env = dict(os.environ if environ is None else environ)
+    root = str(PKG.parent)
+    rest = [p for p in env.get("PYTHONPATH", "").split(os.pathsep) if p and p != root]
+    env["PYTHONPATH"] = os.pathsep.join([root] + rest)
+    env["PYTHONUNBUFFERED"] = "1"
+    return env
+
+
 def run(cmd, log_path: Path, cwd=None, watchdog: Optional[dict] = None, nice: int = 0) -> dict:
     """Run a step, its output appended to the log. ``watchdog`` {max_rss_gb, min_avail_gb} (Linux): the step's
     whole process session is killed when its RSS passes max_rss_gb or the machine's available memory falls
@@ -226,7 +240,7 @@ def run(cmd, log_path: Path, cwd=None, watchdog: Optional[dict] = None, nice: in
         if nice and hasattr(os, "nice"):
             pre = lambda: os.nice(nice)  # noqa: E731
         proc = subprocess.Popen([str(c) for c in cmd], cwd=cwd, stdout=logf, stderr=subprocess.STDOUT,
-                                env=dict(os.environ, PYTHONUNBUFFERED="1"), start_new_session=True,
+                                env=step_env(), start_new_session=True,
                                 preexec_fn=pre if os.name == "posix" else None)
         peak, killed = 0.0, None
         while proc.poll() is None:

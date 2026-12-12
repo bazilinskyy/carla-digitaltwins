@@ -758,3 +758,23 @@ def test_crossing_ways_become_zebras_with_their_walking_direction():
     assert d == pytest.approx([0.7071, 0.7071])
     bars = zebra_stripes(poly, along=d)
     assert len(bars) > 5                                   # diagonal bars across the diagonal walk
+
+
+# --------------------------------------------------------------------------- the steps' environment (newplace77)
+
+def test_steps_import_this_checkout_first(tmp_path):
+    """Every step runs with this checkout's TwinModel first on PYTHONPATH, so the tools never import another
+    installed twinmodel (a second clone's editable install); an existing PYTHONPATH is kept after it, once."""
+    root = str(twin.PKG.parent)
+    env = twin.step_env({"PYTHONPATH": "/elsewhere" + __import__("os").pathsep + root, "HOME": "/h"})
+    parts = env["PYTHONPATH"].split(__import__("os").pathsep)
+    assert parts[0] == root and parts.count(root) == 1 and "/elsewhere" in parts
+    assert env["PYTHONUNBUFFERED"] == "1" and env["HOME"] == "/h"
+    assert twin.step_env({})["PYTHONPATH"] == root
+    # a tool run by twin.run sees the checkout's package, not an installed one
+    out = tmp_path / "log.txt"
+    import sys
+    r = twin.run([sys.executable, "-c", "import twinmodel, os; print('PKG=' + os.path.dirname(twinmodel.__file__))"],
+                 out, cwd=tmp_path)
+    assert r["rc"] == 0
+    assert ("PKG=" + str(twin.PKG)) in out.read_text()
