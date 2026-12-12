@@ -4,10 +4,12 @@ mask draws grass even when the aerial photo cannot see it (realism round 77, roa
 The lawn mask (twinmodel.export.lawn) finds grass by its colour in the aerial photo. Under tree crowns, in the
 shade of buildings and in leaf-off spring photos (PDOK's are flown February to April) a lawn is grey-brown, so the
 mask leaves it out and the lawn master draws pavers or clinker there. Measured on the realism round r76b with the
-BGT: only 39 % (EhvCentre) and 44 % (TUeCampus) of the BGT's planted ground outside the twins' roads, pavements and
-buildings was lawn in the twin. From the street that paved-looking ground reads as road: the most common complaint
-of the realism score sheets ("road too wide", "pavement missing") came from it, not from the lanes (half of the
-excess road at TU/e is grey ground where the BGT has grass).
+BGT: only 42 % (EhvCentre) and 45 % (TUeCampus) of the BGT's planted ground outside the twins' roads, pavements and
+buildings was lawn in the twin. Round 77 looked at it because of the realism sheets' most common complaint, "road too
+wide": in 132 of 164 such spots CARLA's lanes were no wider than the photo's road and the ground beside them was
+read as road. A what-if (grass laid on r76b's renders over the BGT's planted ground) showed that the score's
+segmenter reads most flat ground under a street camera as road even when it is grass, so this alone does not move
+that complaint; it makes the ground what the register says.
 
 Sources, by country (the lawn mask takes their union with the photo's own lawns):
 

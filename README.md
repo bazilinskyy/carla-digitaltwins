@@ -237,10 +237,10 @@ twin does not draw (no surface model to tell).
 **Measured green is lawn (2026-12-12, realism round 77).** The lawn mask finds grass by its colour, and under
 tree crowns, in the shade of buildings and in leaf-off spring photos (PDOK flies February to April) a lawn is
 grey-brown: in realism round r76b only 42 % (EhvCentre) and 45 % (TUeCampus) of the BGT's planted ground off the
-twins' roads, pavements and buildings was lawn in the twin; the rest was drawn as pavers, and from the street that
-ground reads as road. It was the main cause of the most common complaint of the realism score sheets ("road too
-wide": in 132 of 164 such spots CARLA's lanes were not wider than the photo's road, the ground beside them was read as
-road; about half of TU/e's excess road was grey ground on BGT grass). `tools/ground_green.py` now gives the lawn mask
+twins' roads, pavements and buildings was lawn in the twin; the rest was drawn as pavers. (Round 77 found this
+while chasing the realism sheets' "road too wide": that complaint is mostly ground beside the lanes read as road,
+but a what-if with grass on that ground showed the score's segmenter calls most flat ground under a street camera
+road even when it is grass, so the lawns alone do not move it.) `tools/ground_green.py` now gives the lawn mask
 the ground a register maps as planted: in the Netherlands every current BGT `begroeidterreindeel` at ground level and
 planted `ondersteunendwegdeel` (verges, islands; CC BY 4.0, credited as `bgt_begroeid`), elsewhere OSM green areas
 (landuse grass/meadow/village_green/flowerbed/forest/orchard, natural grassland/heath/scrub/wood, grass pitches;
