@@ -442,6 +442,15 @@ turn tags) and mirrored back with its lane ids negated (`twinmodel/lefthand.py`)
 right at all 3,288 innermost lanes checked, none on the left. `jp_urban` also draws zebras along OSM's crossing
 ways inside junctions (`CrossingRules.from_ways`): the scramble's legs and diagonal.
 
+**Crossing paint as mapped.** A crossing is painted as its OSM node says (`export.ue.crossing_pattern`):
+`crossing:markings` zebra or ladder gets zebra bars, `dots` two rows of 0.5 m blocks along its edges (a Dutch
+"blokmarkering", as on many cycle and signalised crossings), `dashes` two rows of narrower dashes, `lines` two solid
+lines, `no`/`surface` and `crossing=unmarked` no paint. Untagged crossings follow the profile
+(`CrossingRules.signal_markings` / `untagged_markings`, zebra unless set): `nl_urban` paints a signalised crossing with
+dashes, since a Dutch zebra gives pedestrians priority. The manifest's `stats.crossing_paint` counts each pattern.
+Measured on the rb61 models (2026-12-12): EhvCentre 139 crossings, 38 zebra, 48 dashes, 27 dots, 26 none (white paint
+1,834 -> 695 m2); TUeCampus 76: 18 / 31 / 24 / 3; AmsterdamDam 101: 78 zebra; Zurich 252: 149 zebra, 103 none.
+
 **PLATEAU's photo textures.** Where a PLATEAU city model has LoD 2 appearances (Shibuya 2023: 98 % of the
 surfaces), the textures are taken from the CityGML (`citygml.textures`, the images fetched from the zip by range
 requests) and packed into one 4096 px atlas per 250 m tile (`realbuildings.pack_atlas`), so the buildings carry
