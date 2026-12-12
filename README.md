@@ -253,13 +253,14 @@ export's lawn masks with the measured green added (only tiles that change, `chan
 `T_<Name>_ground_<x>_<y>_l` with the bake's lawn settings. Planted ground off the twins' surfaces and how much of it
 is lawn (2026-12-12, before -> after):
 
-| twin | source | planted ground (m2) | lawn there | lawn masks changed |
+| twin | source | planted ground (m2) | lawn there | lawn masks changed (export) |
 |---|---|---|---|---|
 | EhvCentre | BGT | 352 802 | 42 % -> 100 % | 60 of 64 |
 | TUeCampus | BGT | 630 209 | 45 % -> 100 % | 46 of 48 |
 | AmsterdamDam | BGT | 1 894 | 22 % -> 100 % | 8 of 36 |
 | SalamancaPlaza | OSM | 6 547 | 39 % -> 100 % | 14 of 36 |
 | ShibuyaCrossing | OSM | 566 | 7 % -> 100 % | 4 of 16 |
+| ZurichHB | OSM | 25 515 | 22 % -> 100 % | 16 of 36 |
 | NycMidtown | OSM | 165 | 0 % -> 100 % | 2 of 36 |
 
 Planted ground matters in green towns and campuses; a dense centre's open ground is mostly paved (squares,
