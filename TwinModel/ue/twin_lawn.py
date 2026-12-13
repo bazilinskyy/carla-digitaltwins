@@ -41,6 +41,8 @@ With the look maps too (twin_materials.LOOK_SHARED, round 77) the grass part bec
     shade    = saturate((Fill Max Luma - luma(photo)) x 10)    (dark photo: shade, not paving)
     filled   = max(mask, saturate((around - 0.25) x 5) x shade)    (holes in a lawn: worn ground, not the photo)
     lawnish  = max(mask, saturate((around - 0.55) x 5) x shade)    (deep inside a lawn: grass)
+    hole     = saturate((around - 0.88) x 10) x saturate((near - 0.7) x 5);  filled, lawnish = max(.., hole)
+               (version 5: a small hole deep inside a lawn is grass whatever the photo's brightness)
     worn     = max(saturate((0.85 - near) x 3 x Wear Amount x 2 - noise(world XY / Wear Noise M)) x mask,
                    filled - lawnish)
     grass    = lerp(grass, wear(world XY / Wear Tile M) x Lawn Value, worn)      (normal likewise)
@@ -55,6 +57,8 @@ import os
 import unreal
 
 import twin_materials as tm
+
+HOLE_AROUND, HOLE_NEAR = 0.88, 0.7     # mask mips +4 / +2 above which a hole is grass (version 5)
 
 MEL = unreal.MaterialEditingLibrary
 EAL = unreal.EditorAssetLibrary
@@ -352,6 +356,13 @@ def build_master(name, texs, scalars=None):
                        1800, 3750)
         fill_g = binop(unreal.MaterialExpressionMultiply, sat_ramp(around, 0.55, 5.0, 1200, 3820, x_out="A"), shade,
                        1800, 3820)
+        # small holes deep inside a lawn whatever the photo's brightness (version 5): pale specks the mask left
+        # out (sun flecks and inpainted crowns in the aerial photo) showed as white blotches on the lawn (TU/e);
+        # a path keeps its photo, as its 4 m neighbourhood is not all lawn
+        hole = binop(unreal.MaterialExpressionMultiply, sat_ramp(around, HOLE_AROUND, 10.0, 1200, 3680, x_out="A"),
+                     sat_ramp(near, HOLE_NEAR, 5.0, 1200, 3640, x_out="A"), 1800, 3680)
+        fill_w = binop(unreal.MaterialExpressionMax, fill_w, hole, 1880, 3750)
+        fill_g = binop(unreal.MaterialExpressionMax, fill_g, hole, 1880, 3820)
         filled = binop(unreal.MaterialExpressionMax, lt, fill_w, 1950, 3750, a_out="A")
         lawnish = binop(unreal.MaterialExpressionMax, lt, fill_g, 1950, 3820, a_out="A")
         hole_wear = binop(unreal.MaterialExpressionSubtract, filled, lawnish, 2100, 3800)

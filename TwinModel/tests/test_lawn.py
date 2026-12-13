@@ -234,7 +234,7 @@ def test_lawn_master_draws_the_paving_detail_when_the_export_has_it():
     import twin_materials as tm
     assert set(tm.PAVING_SHARED) == {"clinker_d", "clinker_n", "pavers_d", "pavers_n"}
     assert not set(tm.PAVING_SHARED) & set(tm.LAWN_SHARED)       # optional: an older export bakes without it
-    assert tm.LAWN_VERSION == "4"      # 3: asphalt (round 73), 4: the lawn look (round 77)
+    assert tm.LAWN_VERSION == "5"      # 3: asphalt (round 73), 4: the lawn look (round 77), 5: holes filled
     assert 0 < tm.PAVING_SCALARS["Paving Detail"] <= 1
     lawn_src = (UE / "twin_lawn.py").read_text()
     for pname, *_ in tm.PAVING_SHARED.values():
