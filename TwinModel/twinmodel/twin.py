@@ -331,6 +331,8 @@ def twin(args) -> int:
     # 2. build (exit 1 = the OpenDRIVE has validation findings; the twin is still written and usable)
     build_cmd = [py, "-m", "twinmodel", "build", "--bbox", *map(str, bbox), "--name", name, "--out", out,
                  "--cache", cache, "--profile", args.profile]
+    if getattr(args, "no_refine", False):
+        build_cmd.append("--no-refine")
     if not step("build", build_cmd, lambda: xodr.exists() and (twin_dir / "model.json").exists(),
                 lambda: _build_text(out), ok_rc=(0, 1), outputs=(xodr, twin_dir / "model.json")):
         raise TwinError("The road network could not be built.", f"See {log_path}.")
@@ -398,6 +400,8 @@ def twin(args) -> int:
         if not step("cycle", ycmd, lambda: False, lambda: _cycle_text(man_path)):
             say("note", "cycle", "cycle paths keep the surface they lie on (coupled-carla lays red strips in NL)")
         fcmd = [py, TOOLS / "far_ring.py", out / "ue"] + (["--country", iso2] if iso2 else [])
+        if getattr(args, "water_tile", None):
+            fcmd += ["--water-tile", args.water_tile]
         if not step("farring", fcmd, lambda: (out / "ue" / "far_ring" / "far_ring.json").exists()
                     and bool((_json(man_path) or {}).get("far_ring")),
                     lambda: _farring_text(man_path)):
@@ -662,6 +666,9 @@ def add_parser(sub):
     t.add_argument("--out", help="build directory (default build/<name>)")
     t.add_argument("--cache", default="data", help="download cache (Overpass, photo, terrain)")
     t.add_argument("--profile", default="auto", help="region profile (default auto: by country)")
+    t.add_argument("--no-refine", action="store_true",
+                   help="keep the road edges as mapped instead of fitting them to the aerial photo (a container yard or "
+                        "another wide concrete area, where the photo shows no road edge)")
     t.add_argument("--skip", help="comma-separated steps to skip: build,export,buildings,ground,clearance,bake,nav")
     t.add_argument("--force", action="store_true", help="redo steps done before")
     t.add_argument("--water", choices=("auto", "on", "off"), default="auto",

@@ -53,6 +53,7 @@ BAG3D_WFS = "https://data.3dbag.nl/api/BAG3D/wfs"
 OVERPASS = "https://overpass-api.de/api/interpreter"
 WEB_MERC_WORLD = 2 * 20037508.342789244
 TREE_CLASS = 10
+WATER_CLASS = 80
 
 # provider -> (what, licence, home page); merged into twinmodel.regions.SOURCES for the ATTRIBUTION file
 SOURCES = {
@@ -504,6 +505,18 @@ def _ref_on(rimg: np.ndarray, rbox, box, res, patch):
 def tree_mask(frame: LocalFrame, box, res: float, cache=None) -> Optional[np.ndarray]:
     """ESA WorldCover tree cover over ``box`` on a north-up grid of ``res`` (share of tree pixels per cell,
     float32 0..1), or None."""
+    return class_share(frame, box, res, (TREE_CLASS,), "worldcover", "tree cover", cache)
+
+
+def water_mask(frame: LocalFrame, box, res: float, cache=None) -> Optional[np.ndarray]:
+    """ESA WorldCover permanent water, as ``tree_mask``. No data inside a tile (class 0) is open sea: the map has
+    every tile with land in it and leaves the sea far off the coast empty."""
+    return class_share(frame, box, res, (WATER_CLASS, 0), "worldcover_water", "water", cache)
+
+
+def class_share(frame: LocalFrame, box, res: float, classes: tuple, key: str, what: str,
+                cache=None) -> Optional[np.ndarray]:
+    """Share of WorldCover pixels of ``classes`` per cell of a north-up grid of ``res`` over ``box``, or None."""
 
     def fetch():
         import rasterio
@@ -525,16 +538,16 @@ def tree_mask(frame: LocalFrame, box, res: float, cache=None) -> Optional[np.nda
                             win = win.round_offsets().round_lengths()
                             if win.width <= 0 or win.height <= 0:
                                 continue
-                            # read at about res (overviews), as 0/1 tree cover
+                            # read at about res (overviews), as 0/1
                             deg = res / 111320.0
                             ow = max(1, int(win.width * src.res[0] / deg))
                             oh = max(1, int(win.height * src.res[1] / deg))
                             a = src.read(1, window=win, out_shape=(oh, ow), resampling=Resampling.mode)
                             tf = rasterio.windows.transform(win, src.transform) * \
                                 rasterio.Affine.scale(win.width / ow, win.height / oh)
-                            tree = (a == TREE_CLASS).astype(np.float32)
+                            hit_px = np.isin(a, classes).astype(np.float32)
                             tile = np.full((H, W), np.nan, dtype=np.float32)
-                            reproject(tree, tile, src_transform=tf, src_crs=src.crs, dst_transform=dst_tf,
+                            reproject(hit_px, tile, src_transform=tf, src_crs=src.crs, dst_transform=dst_tf,
                                       dst_crs=frame.crs, resampling=Resampling.average, dst_nodata=np.nan)
                             ok = np.isfinite(tile)
                             dst[ok] = tile[ok]
@@ -543,10 +556,10 @@ def tree_mask(frame: LocalFrame, box, res: float, cache=None) -> Optional[np.nda
                     log.warning("worldcover %s: %s", url.rsplit("/", 1)[-1], exc)
         if not hit:
             return None
-        log.info("esa_worldcover: %d tiles -> %dx%d @ %.0f m, %.1f %% tree cover", hit, W, H, res,
-                 100.0 * dst.mean())
+        log.info("esa_worldcover: %d tiles -> %dx%d @ %.0f m, %.1f %% %s", hit, W, H, res,
+                 100.0 * dst.mean(), what)
         return {"t": dst}
-    d = _cached_npz(cache, _cache_key("worldcover", frame.origin_lat, frame.origin_lon, box, res), fetch)
+    d = _cached_npz(cache, _cache_key(key, frame.origin_lat, frame.origin_lon, box, res), fetch)
     return None if d is None else d["t"]
 
 

@@ -32,12 +32,15 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 
 from twinmodel import farring as fr  # noqa: E402
+from twinmodel import farwater as fw  # noqa: E402
 from twinmodel.frame import LocalFrame  # noqa: E402
 
 GROUND_KINDS = ("groundplane", "ground", "verge", "drivable", "sidewalk", "parking", "crossing")
 SEMANTIC = {"farring_ground": "Terrain", "farring_roofs": "Building", "farring_walls": "Building",
-            "farring_canopy": "Vegetation"}
-SHADOWS = {"farring_ground": False, "farring_roofs": True, "farring_walls": True, "farring_canopy": True}
+            "farring_canopy": "Vegetation", "farring_water": "Water", "farring_shore": "Terrain",
+            "farring_marker": "Other"}
+SHADOWS = {"farring_ground": False, "farring_roofs": True, "farring_walls": True, "farring_canopy": True,
+           "farring_water": False, "farring_shore": False, "farring_marker": False}
 # (only in the near photo tiles: beyond 2.5 km shadows add cost and nothing a camera can see through the haze)
 
 
@@ -57,7 +60,10 @@ def twin_extent(man: dict, ue_dir: Path):
         b = man["bbox_ue"]
         rect = (b["min"][0] / 100, -b["max"][1] / 100, b["max"][0] / 100, -b["min"][1] / 100)
         return rect, None
-    mins = np.array([a["bbox_ue"]["min"] for a in assets]); maxs = np.array([a["bbox_ue"]["max"] for a in assets])
+    # the twin's water counts too: at EuropoortPort it goes 57 m further than any ground, and the ring's water, begun at
+    # the ground's edge, lay in the same plane over it (2026-12-17)
+    ext = assets + [a for a in man.get("assets", []) if a.get("kind") in ("water", "water_still")]
+    mins = np.array([a["bbox_ue"]["min"] for a in ext]); maxs = np.array([a["bbox_ue"]["max"] for a in ext])
     rect = (float(mins[:, 0].min()) / 100, float(-maxs[:, 1].max()) / 100,
             float(maxs[:, 0].max()) / 100, float(-mins[:, 1].min()) / 100)
     band = 40.0
@@ -78,6 +84,76 @@ def twin_extent(man: dict, ue_dir: Path):
         pts.append(p[d < band])
     pts = np.concatenate(pts) if pts else None
     return rect, pts
+
+
+def water_edge(man: dict, ue_dir: Path, rect, tol: float = 1.0):
+    """(N, 3) model-frame vertices of the twin's water surfaces on its outer edge, or None."""
+    from twinmodel.export.ue import gltf_to_model, read_glb
+    pts = []
+    for a in man.get("assets", []):
+        if a.get("kind") not in ("water", "water_still"):
+            continue
+        bb = a["bbox_ue"]
+        if (bb["min"][0] / 100 > rect[0] + tol and bb["max"][0] / 100 < rect[2] - tol
+                and -bb["max"][1] / 100 > rect[1] + tol and -bb["min"][1] / 100 < rect[3] - tol):
+            continue
+        p = gltf_to_model(read_glb(ue_dir / a["file"])["positions"])
+        d = np.minimum(np.minimum(p[:, 0] - rect[0], rect[2] - p[:, 0]), np.minimum(p[:, 1] - rect[1], rect[3] - p[:, 1]))
+        pts.append(p[d < tol])
+    pts = np.concatenate(pts) if pts else np.zeros((0, 3))
+    return pts if len(pts) else None
+
+
+def ring_water(args, frame, spec, rect, iso2, raw_surface, dem, edge_pts, cache, mid_box):
+    """(RingWater or None, near water polygons, credits): where the ring's water is and how high it stands."""
+    from types import SimpleNamespace
+    from twinmodel.ingest import farring_data as fd
+    from twinmodel.ingest.water_data import gather
+    m = spec.near_km * 1000
+    box = (rect[0] - m, rect[1] - m, rect[2] + m, rect[3] + m)
+    stub = SimpleNamespace(bbox_wgs84=fd.model_box_to_swne(frame, box), elevation=None,
+                           metadata={"profile": {"iso2": iso2}})
+    data = gather(stub, frame, cache, port_tile_dir=args.water_tile, survey=False)
+    geom = fw.near_water(data["cands"], box, data.get("covered"))
+    credits = list(data["credits"]) if not geom.is_empty else []
+    if not data["sources"]:                       # every source failed: land cover near the twin too
+        say("water: no water outlines: land cover's 10 m water near the twin")
+        t = fd.water_mask(frame, box, 10.0, cache)
+        if t is not None:
+            g = fw.WaterGrid(fw.drop_small(t >= 0.5, 10.0, fw.NEAR_MIN_M2), box, 10.0, lambda b, s: 0.0, 0)
+            geom = fw.mask_polygons(g, 8.0)
+    twin_level = fw.edge_levels(edge_pts)
+    known = fw.near_water([c for c in data["cands"] if c.level is not None], box)
+    kmask = fw.rasterize(known, box, fw.NEAR_CELL_M)
+
+    def near_level(body, shore):
+        lv = twin_level(*body)
+        if lv is not None:
+            return lv
+        c = ((body[0] - box[0]) / fw.NEAR_CELL_M).astype(int); r = ((box[3] - body[1]) / fw.NEAR_CELL_M).astype(int)
+        if kmask[r, c].mean() > 0.3:
+            return args.z_offset                  # navigable port water and the sea: 0 m
+        return fw.shore_level(raw_surface, shore)
+    near = fw.WaterGrid(fw.rasterize(geom, box, fw.NEAR_CELL_M), box, fw.NEAR_CELL_M, near_level)
+    mid, cell = None, args.water_cell
+    t = fd.water_mask(frame, mid_box, cell, cache)
+    if t is not None:
+        def mid_level(body, shore):
+            on = near.distance(*body)             # runs on from a near water: its level
+            j = np.isfinite(on) & (on > 0)
+            if j.any():
+                return float(np.median(near.level(body[0][j], body[1][j])))
+            k = max(1, len(body[0]) // 20000)
+            z = float(np.nanpercentile(dem(body[0][::k], body[1][::k]), 30))
+            return args.z_offset if abs(z - args.z_offset) < 1.0 else z
+        mid = fw.WaterGrid(fw.drop_small(t >= 0.5, cell, fw.MID_MIN_M2), mid_box, cell, mid_level)
+        credits.append("esa_worldcover")
+    if not near.mask.any() and (mid is None or not mid.mask.any()):
+        return None, geom, []
+    say(f"water: near {near.mask.mean() * 100:.1f} % in {len(near.levels)} bodies "
+        f"{[(b['area_m2'], b['level_m']) for b in sorted(near.levels, key=lambda b: -b['area_m2'])[:6]]}, "
+        f"beyond {0 if mid is None else round(mid.mask.mean() * 100, 1)} % in {0 if mid is None else len(mid.levels)}")
+    return fw.RingWater(spec, near, mid), geom, credits
 
 
 def facade_means(man: dict, ue_dir: Path) -> list:
@@ -237,6 +313,8 @@ def build(args) -> int:
     else:
         frame = LocalFrame(*origin)
     plan = regions.plan_for(iso2)
+    if man is None:                  # a generated map's ring is meshes only: no instances
+        args.trees_near = 0.0
     say(f"{name}: twin ground {rect[2] - rect[0]:.0f} x {rect[3] - rect[1]:.0f} m, country {iso2}, "
         f"photo {list(plan.ortho)}, out {out}")
     # bounded texture memory: at most max_near_tiles near tiles (a city-sized twin gets a coarser near photo)
@@ -254,6 +332,7 @@ def build(args) -> int:
                        horizon_m=args.horizon_km * 1000,
                        near_km=args.near_km, near_res_m=near_res, tex_px=args.tex_px, mid_px=args.mid_px,
                        apron_px=args.apron_px, buildings_km=args.buildings_km, trees_km=args.trees_km,
+                       trees_near_m=args.trees_near, max_trees=args.max_trees,
                        seam_step_m=seam_step, max_buildings=args.max_buildings)
     cx, cy = spec.centre
     # ---- terrain: apron (coarse), mid, near; each filled from the one coarser
@@ -285,9 +364,41 @@ def build(args) -> int:
                              default=args.seam_z if args.seam_z is not None else seam_default)
     regs = fr.regions_for(spec)
     z = fr.ring_heights(grid, spec, dem, seam_z)
+    surface = fr.RingSurface(spec, dem, seam_z)
+    # ---- water (farwater): its surfaces, the bed in the ground and the fine shore strip
+    water, near_geom, water_credits, wet, shore = None, None, [], {}, {}
+    if args.water == "on" or (args.water == "auto" and man is not None):
+        try:
+            water, near_geom, water_credits = ring_water(
+                args, frame, spec, rect, iso2, surface, dem,
+                water_edge(man, ue_dir, rect) if man is not None else None, cache, mid_box)
+        except Exception as exc:  # noqa: BLE001
+            if args.water == "on":
+                raise
+            say(f"WARNING: no water in the ring (the photo stays): {exc}")
+    if water is not None:
+        from shapely.geometry import box as sbox
+        from shapely.ops import unary_union
+        rho = np.hypot(grid.xy[:, 0] - cx, grid.xy[:, 1] - cy)
+        cell_at = np.maximum(spec.seam_step_m, 2 * np.pi * rho / max(len(grid.perim), 1))
+        z = water.carve(grid.xy[:, 0], grid.xy[:, 1], z, cell_at, raise_land=grid.off > 0.0)
+        twin_box = sbox(*rect)
+        nbox = sbox(*water.near.box)
+        near_wet = near_geom.simplify(0.5).buffer(fw.SHORE_LAP_M).intersection(nbox).difference(twin_box)
+        parts = [fw.surface_mesh(near_wet, 100.0, water)]
+        if water.mid is not None:
+            r_m = spec.radius_m
+            far_wet = unary_union([p.buffer(args.water_cell) for p in fw.polygons(
+                fw.mask_polygons(water.mid, 0.6 * args.water_cell))])
+            far_wet = far_wet.intersection(sbox(cx - r_m, cy - r_m, cx + r_m, cy + r_m)).difference(nbox)
+            parts.append(fw.surface_mesh(far_wet, 500.0, water))
+        wet = {k: fr.MeshPart(p, f, uv, np.tile([0.0, 0.0, 1.0], (len(p), 1)))
+               for k, (p, f, uv) in zip(("near", "mid"), parts) if len(f)}
+        sp, sf = fw.shore_strip(water, surface, rect)
+        shore = fr.split_mesh(sp, sf, regs) if len(sf) else {}
+        say(f"water: surfaces {sum(p.n_tris for p in wet.values())} triangles, shore strip {len(sf)}")
     pos = np.column_stack([grid.xy, z])
     ground = fr.split_mesh(pos, grid.faces, regs)
-    surface = fr.RingSurface(spec, dem, seam_z)
     say(f"ground: {len(grid.perim)} columns x {grid.n_rows} rows, {len(grid.faces)} triangles, "
         f"seam z {seam_z.min():.1f}..{seam_z.max():.1f} m")
     # ---- photos
@@ -367,6 +478,7 @@ def build(args) -> int:
     roofs, wallparts = fr.building_parts(blds, surface, regs, len(wall_keys)) if blds else ({}, {})
     # ---- canopy
     canopy = {}
+    trees, tree_reach = np.zeros((0, 5)), 0.0
     n_canopy = 0
     tree_src = None
     if spec.trees_km > 0:
@@ -394,10 +506,21 @@ def build(args) -> int:
             say(f"canopy: {int(not_green.sum())} of {int(mask.sum())} tree-cover cells ({c:g} m) are not green in "
                 f"the photo: no canopy there")
             mask &= ~not_green
+            if water is not None:                 # no trees standing in the water
+                mx = box[0] + (np.arange(mask.shape[1]) + 0.5) * c
+                my = box[3] - (np.arange(mask.shape[0]) + 0.5) * c
+                mask &= water.distance(*np.meshgrid(mx, my)) < -0.25 * c
             built = fr.built_share([b.poly for b in blds], box[0], box[3], c, mask.shape) if blds else None
             if built is not None:
                 say(f"canopy: {int((mask & (built > fr.BUILT_MAX)).sum())} of {int(mask.sum())} tree-cover cells "
                     f"({c:g} m) are built blocks: no canopy there")
+            if box is nbx and spec.trees_near_m > 0 and spec.max_trees > 0:
+                trees, tree_reach = fr.wood_trees(mask, box[0], box[3], c, surface, rect, min(spec.trees_near_m,
+                                                  spec.near_km * 1000), spec.max_trees, spec.canopy_h_m, built)
+                mx = box[0] + (np.arange(mask.shape[1]) + 0.5) * c
+                my = box[3] - (np.arange(mask.shape[0]) + 0.5) * c
+                mask &= fr.rect_gap(*np.meshgrid(mx, my), rect) > tree_reach
+                say(f"woods: {len(trees)} single trees to {tree_reach:.0f} m from the twin")
             p, f = fr.canopy_mesh(mask, box[0], box[3], c, surface, mean_h=spec.canopy_h_m, exclude=excl,
                                   seed=int(c), built=built)
             n_canopy += int(mask.sum())
@@ -413,6 +536,10 @@ def build(args) -> int:
     assets = []
     for i, part in ground.items():
         write_part(out, f"{name}_FR_ground_{regs[i].key[3:]}", part, regs[i].key, "farring_ground", regs[i].key, assets)
+    for i, part in shore.items():
+        write_part(out, f"{name}_FR_shore_{regs[i].key[3:]}", part, regs[i].key, "farring_shore", regs[i].key, assets)
+    for k, part in wet.items():
+        write_part(out, f"{name}_FR_water_{k}", part, "water", "farring_water", "fr_" + k, assets)
     for i, part in canopy.items():
         mat = regs[i].key + "_canopy" if regs[i].key + "_canopy" in tex else regs[i].key
         write_part(out, f"{name}_FR_canopy_{regs[i].key[3:]}", part, mat, "farring_canopy", regs[i].key, assets)
@@ -424,14 +551,19 @@ def build(args) -> int:
     providers = dem_providers + photo_providers + ([tree_src] if tree_src else []) + ([bsrc] if bsrc else [])
     if bsrc == "overture":
         providers.append("osm")
+    providers += [c for c in water_credits if c in fd.SOURCES and c not in providers]
     att = attribution(name, providers, [
-        "", f"Ring: {spec.radius_m / 1000:g} km of photo-textured landscape and ground to {spec.horizon_m / 1000:g} km, "
+        "", *[f"- water outlines: {c}" for c in water_credits if c not in fd.SOURCES],
+        f"Ring: {spec.radius_m / 1000:g} km of photo-textured landscape and ground to {spec.horizon_m / 1000:g} km, "
         f"buildings to {spec.buildings_km:g} km and canopy to {spec.trees_km:g} km beyond the twin; facade "
         "textures are synthetic."])
     (out / "ATTRIBUTION_far_ring.md").write_text(att, encoding="utf-8")
     haze = fr.haze_settings(spec.radius_m)
     if args.haze:
         haze.update(json.loads(args.haze))
+    if len(trees):                   # the tree actors' switch (ue/bake_far_ring.py)
+        write_part(out, f"{name}_FR_marker", fr.marker_part(trees, rect), assets[0]["material"], "farring_marker",
+                   "marker", assets)
     tris = {}
     for a_ in assets:
         tris[a_["kind"]] = tris.get(a_["kind"], 0) + a_["triangles"]
@@ -442,8 +574,12 @@ def build(args) -> int:
                         "tex": [round(v, 2) for v in rg.tex], "px": rg.px} for rg in regs],
            "assets": assets, "textures": tex, "haze": haze, "providers": providers,
            "attribution": "ATTRIBUTION_far_ring.md",
-           "stats": {"triangles": tris, "triangles_total": int(sum(tris.values())), "buildings": len(blds),
-                     "building_source": bsrc, "canopy_cells": n_canopy, "assets": len(assets),
+           "trees": {"columns": ["x", "y", "z", "height_m", "yaw_deg"], "family": "pine" if abs(origin[0]) >= 60
+                     else "broadleaf", "cast_shadow": True, "instances": np.round(trees, 2).tolist()},
+           "stats": {"water": None if water is None else {
+                         "near": water.near.levels, "mid_bodies": 0 if water.mid is None else len(water.mid.levels)},
+                     "triangles": tris, "triangles_total": int(sum(tris.values())), "buildings": len(blds),
+                     "building_source": bsrc, "canopy_cells": n_canopy, "trees": len(trees), "assets": len(assets),
                      "materials": len({a_['material'] for a_ in assets}), "textures": len(tex),
                      "texture_gpu_mb_bc1": round(tex_mb, 1), "seam_z": [round(float(seam_z.min()), 2),
                                                                         round(float(seam_z.max()), 2)],
@@ -506,9 +642,17 @@ def main(argv=None) -> int:
     ap.add_argument("--buildings-km", type=float, default=3.0)
     ap.add_argument("--trees-km", type=float, default=fr.RingSpec.trees_km,
                     help="canopy this far beyond the twin (default: as far as the buildings)")
+    ap.add_argument("--trees-near", type=float, default=fr.RingSpec.trees_near_m,
+                    help="woods this close to the twin (m) are single trees; 0: canopy everywhere (a generated map's "
+                         "ring, whose assets coupled-carla spawns, wants 0)")
+    ap.add_argument("--max-trees", type=int, default=fr.RingSpec.max_trees)
     ap.add_argument("--seam-step", type=float, default=20.0)
     ap.add_argument("--max-columns", type=int, default=600, help="bound on the ground's perimeter columns")
     ap.add_argument("--max-buildings", type=int, default=150000)
+    ap.add_argument("--water", choices=("auto", "on", "off"), default="auto",
+                    help="water surfaces in the ring (auto: for a twin's export; a generated map lays its own)")
+    ap.add_argument("--water-tile", help="a coupled-carla port tile folder (water.geojson, water_5m.npz)")
+    ap.add_argument("--water-cell", type=float, default=40.0, help="land-cover water cells beyond the near tiles, m")
     ap.add_argument("--haze", help='JSON overriding the haze settings, e.g. {"aerial_perspective_view_distance_scale": 2}')
     return build(ap.parse_args(argv))
 

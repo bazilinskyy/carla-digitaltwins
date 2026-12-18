@@ -182,7 +182,7 @@ def test_canopy_has_crowns_and_leaves_out_built_blocks():
 
 
 def test_canopy_edges_are_steep():
-    # a wood's edge drops within one sub-cell (10 m for 20 m cells), not over a whole cell: woods read as hills
+    # a wood's edge drops within one node step, not over a whole cell: woods read as hills
     m = np.zeros((20, 20), bool)
     m[5:15, 5:15] = True
     surf = lambda x, y: np.full(np.shape(x), 0.0)          # noqa: E731
@@ -190,8 +190,8 @@ def test_canopy_edges_are_steep():
     row = pos[np.isclose(pos[:, 1], 200.0)]
     high, low = row[row[:, 2] > 5.0], row[row[:, 2] < 0.0]
     assert len(high) and len(low)
-    assert high[:, 0].min() - low[low[:, 0] < high[:, 0].min(), 0].max() <= 20.0 / fr.CANOPY_SUB + 1e-6
-    assert high[:, 0].min() == pytest.approx(100.0)        # the edge where the wood is, not a cell out
+    assert high[:, 0].min() - low[low[:, 0] < high[:, 0].min(), 0].max() <= fr.CANOPY_NODE_M + 1e-6
+    assert abs(high[:, 0].min() - 100.0) < fr.TREE_SPACING_M        # the edge where the wood is, not a cell out
 
 
 def test_simplify_footprint_and_facades():
@@ -279,3 +279,53 @@ def test_far_photos_fade_into_haze_with_distance():
     assert abs(int(out[100, 100, 0]) - 60) <= 1                    # the middle: no haze
     corner = out[0, 0].astype(int)
     assert corner[2] > 150 and corner[2] > corner[0]                 # 42 km out: mostly the light blue-grey haze
+
+
+def test_canopy_outline_is_crowns_not_spikes():
+    # seen from the side: neighbouring nodes of a crown belong together (until 2026-12-16 every 10 m node had its own
+    # random height, a saw's outline), and the wood still has single trees
+    m = np.zeros((40, 40), bool)
+    m[10:30, 5:35] = True
+    surf = lambda x, y: np.zeros(np.shape(x))              # noqa: E731
+    pos, _ = fr.canopy_mesh(m, 0.0, 400.0, 10.0, surf, mean_h=15.0)
+    xs = np.unique(pos[:, 0])
+    line = np.array([pos[np.isclose(pos[:, 0], x), 2].max() for x in xs if 60 < x < 340])
+    assert np.diff(xs).max() <= fr.CANOPY_NODE_M + 1e-6
+    assert np.abs(np.diff(line)).max() < 5.0 and np.std(line) > 0.3
+
+
+def test_woods_near_the_twin_are_single_trees():
+    m = np.ones((100, 100), bool)
+    m[:, :50] = False
+    rect = (400.0, 400.0, 600.0, 600.0)
+    surf = lambda x, y: np.full(np.shape(x), 2.0)          # noqa: E731
+    t, reach = fr.wood_trees(m, 0.0, 1000.0, 10.0, surf, rect, 300.0, 100000)
+    assert reach == 300.0 and len(t) > 1000
+    d = fr.rect_gap(t[:, 0], t[:, 1], rect)
+    assert (t[:, 0] >= 500.0).all() and d.min() > 3.0 and d.max() <= 300.0      # in the wood, not in the twin
+    assert np.allclose(t[:, 2], 2.0) and t[:, 3].min() > 8.0 and t[:, 3].max() < 22.0
+    few, reach = fr.wood_trees(m, 0.0, 1000.0, 10.0, surf, rect, 300.0, 200)
+    assert len(few) == 200 and fr.rect_gap(few[:, 0], few[:, 1], rect).max() <= reach < 300.0   # the nearest ones
+    none, _ = fr.wood_trees(m, 0.0, 1000.0, 10.0, surf, rect, 300.0, 100000, built=np.ones((100, 100)))
+    assert len(none) == 0
+
+
+def test_marker_is_a_tiny_closed_mesh_deep_under_the_trees():
+    t = np.array([[0.0, 0.0, 3.0, 15.0, 0.0], [9.0, 9.0, -1.0, 15.0, 0.0]])
+    m = fr.marker_part(t, (0.0, 0.0, 10.0, 20.0))
+    assert m.n_tris == 4 and np.allclose(m.positions.mean(axis=0), [5.0, 10.0, -41.0]) and np.ptp(m.positions) > 0
+    P = m.positions[m.faces]
+    n = np.cross(P[:, 1] - P[:, 0], P[:, 2] - P[:, 0])
+    assert (np.einsum("ij,ij->i", n, P.mean(axis=1) - m.positions.mean(axis=0)) > 0).all()       # faces outwards
+
+
+def test_twin_extent_counts_water_past_the_ground(tmp_path, monkeypatch):
+    spec = importlib.util.spec_from_file_location("far_ring_tool", Path(__file__).parents[1] / "tools" / "far_ring.py")
+    tool = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tool)
+
+    def a(kind, x0, x1):
+        return {"kind": kind, "file": "none.glb", "bbox_ue": {"min": [x0 * 100, -70000, 0], "max": [x1 * 100, 70000, 0]}}
+    man = {"assets": [a("groundplane", -700, 160), a("water", 0, 220), a("building_3dbag", 0, 400)]}
+    rect, _ = tool.twin_extent(man, tmp_path)
+    assert rect == (-700.0, -700.0, 220.0, 700.0)        # EuropoortPort: the ring starts where the twin's water ends

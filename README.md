@@ -746,11 +746,19 @@ python tools/far_ring.py ~/campus-work/v7/ehv_centre/ue --out ~/farring/ehv_cent
   levels, else a guess by area and region); small footprints become their rotated rectangle, the rest simplified to
   1 m. Roofs carry the aerial photo of their tile (the tile's own material), walls three window-grid facade
   textures in the twin's own facade colours. Nothing that touches the twin's ground is drawn twice.
+- **water** (`--water`, on for a twin's export): surfaces with the twin's own water material from its edge to 20 km, at
+  the twin's water level there; mapped water (BGT, OSM, or a coupled-carla port tile with `--water-tile`) to 2.5 km and
+  ESA WorldCover's beyond, the ring's ground lowered to a bed under them. Before, a sea or river past the twin's edge
+  was the flat photo, with a straight seam.
 - **trees**: ESA WorldCover 2021 (10 m, CC BY 4.0) tree cover as a 2.5-D canopy to 3 km (as far as the buildings:
-  beyond them nothing tells a wood from a leafy street of houses): a raised heightfield over the forest cells (20 m,
-  40 m beyond the near photo) in half-cell nodes, whose edges drop within one half cell (2026-11-29: edges sloping
+  beyond them nothing tells a wood from a leafy street of houses). Woods within 1.2 km of the twin are single trees (at
+  most 30,000, the nearest; `--trees-near`, `--max-trees`): the bake places CARLA's own tree meshes as instances, green,
+  autumn and bare in the same spots, of which only the green ones show. A client shows another season by switching the
+  `FRTREES_<look>_<group>_*` environment objects (label Other), one per group of trees; coupled-carla does it by the
+  trial's date. Farther out: a raised heightfield over the forest cells (10 m near,
+  20 m beyond the near photo) with round crowns, whose edges drop within one node (2026-11-29: edges sloping
   over a whole cell read as hills from a drone) to just under the ground, about 15 m high
-  with a smooth variation and node-to-node crowns, textured from the aerial photo (crowns from above, tree lines on
+  with a smooth variation, textured from the aerial photo (crowns from above, tree lines on
   the horizon). Cells more than 12 % under building footprints get none (2026-11-29: land cover calls a leafy street
   of houses "tree cover", and the smooth canopy laid the photo's roofs over what read as low hills west of
   Eindhoven from a drone at 60 m).

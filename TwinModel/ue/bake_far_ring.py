@@ -102,21 +102,22 @@ def clamp_textures(ring, tex_dir):
         unreal.EditorAssetLibrary.save_asset(path, only_if_is_dirty=False)
 
 
-def finish_ring_mesh(mesh, mic):
+def finish_ring_mesh(mesh, mic, water=False):
     """Material, Nanite (Unreal's default fallback: the ring needs no exact collision), no collision, no distance
-    field."""
+    field. ``water``: no Nanite (the material is translucent) and full-precision UVs (metres up to 20 km: half floats
+    would step by metres)."""
     info = {}
     for slot in range(max(len(mesh.get_editor_property("static_materials")), 1)):
         mesh.set_material(slot, mic)
     sms = bl.static_mesh_subsystem()
     try:
         ns = sms.get_nanite_settings(mesh) if sms else mesh.get_editor_property("nanite_settings")
-        ns.set_editor_property("enabled", True)
+        ns.set_editor_property("enabled", not water)
         if sms:
             sms.set_nanite_settings(mesh, ns, True)
         else:
             mesh.set_editor_property("nanite_settings", ns)
-        info["nanite"] = True
+        info["nanite"] = not water
     except Exception as exc:
         warn("nanite: %s" % exc)
     if sms is not None:
@@ -124,6 +125,8 @@ def finish_ring_mesh(mesh, mic):
             bs = sms.get_lod_build_settings(mesh, 0)
             bs.set_editor_property("generate_distance_field_as_if_two_sided", False)
             bs.set_editor_property("distance_field_resolution_scale", 0.0)
+            if water:
+                bs.set_editor_property("use_full_precision_u_vs", True)
             sms.set_lod_build_settings(mesh, 0, bs)
         except Exception as exc:
             warn("distance field off: %s" % exc)
@@ -235,7 +238,10 @@ def append_attribution(ring, name, map_root):
 def prepare_assets(ring, name, mat_dir, tex_dir, mesh_root, rep, skip_import=False):
     """Textures, materials and finished meshes of a ring; returns (asset -> mesh path, materials)."""
     keys = sorted({a["material"] for a in ring["assets"]})
-    mats = bl.make_textured_instances(name, ring, set(keys), mat_dir, tex_dir, None)
+    textured = {k for k in keys if k in ring["textures"]}
+    mats = bl.make_textured_instances(name, ring, textured, mat_dir, tex_dir, None)
+    if set(keys) - textured:          # the water: the twin's own material, no texture of the ring's
+        mats.update(bl.make_material_instances(name, set(keys) - textured, mat_dir))
     clamp_textures(ring, tex_dir)
     paths = bl.import_meshes(ring, mesh_root, name, replace=not skip_import)
     by = {a["asset"]: a for a in ring["assets"]}
@@ -246,11 +252,148 @@ def prepare_assets(ring, name, mat_dir, tex_dir, mesh_root, rep, skip_import=Fal
             warn("no material %s for %s" % (a["material"], asset))
             continue
         mesh = bl.load_asset(path)
-        info = finish_ring_mesh(mesh, mic)
+        info = finish_ring_mesh(mesh, mic, water=a["kind"] == "farring_water")
         info["path"] = path
         rep["assets"][asset] = info
         unreal.EditorAssetLibrary.save_asset(path, only_if_is_dirty=False)
     return paths, mats
+
+
+TREE_DIR = "/Game/Carla/Static/Vegetation/Trees"
+BARE_DIR = "/Game/Carla/Static/Vegetation/00_LegacyAssets/Trees"
+TREES = {   # CARLA's own trees for the woods near the twin (farring.wood_trees) per look; those missing are left out
+    "broadleaf": {"green": [TREE_DIR + "/SM_AcerSaccharum01_" + k for k in "ABC"],
+                  "autumn": [TREE_DIR + "/SM_AcerSaccharum01_" + k for k in "ABC"],      # with autumn_materials
+                  "bare": [BARE_DIR + "/" + n for n in ("SM_WhiteAsh01_B", "SM_WhiteAsh02_B", "SM_Maple01_L_F")]},
+    "pine": {"green": [TREE_DIR + "/SMF_Pine01_" + k for k in "ABC"]},                   # evergreen: one look
+}
+# The season is chosen at run time (coupled-carla, season.far_trees): the trees are dealt over TREE_GROUPS actors per
+# look, all in the same places. Only the green ones are visible as baked. Each actor carries the ring's marker (kind
+# farring_marker, a tiny mesh modelled deep under the twin): CARLA lists a level's plain meshes as environment objects,
+# and switching that one (world.enable_environment_objects) shows or hides its whole actor, thousands of trees, in one
+# call. The client finds them by the actor's name, FRTREES_<look>_<group>_..., among the objects labelled Other.
+TREE_GROUPS = 5
+TREE_ACTOR = "FRTREES_%s_%d_%s"
+# leaf tint of the autumn maples, per leaf material: yellow, ochre, brown-orange (the woods of north-west Europe are
+# more yellow and brown than red; stills of 2026-12-17 with redder tints read as one rust red)
+AUTUMN_TINTS = [{"AlbedoTint": (0.22, 0.17, 0.015), "Subsurface Tint": (1.0, 0.85, 0.10), "SSSColor": (0.14, 0.115, 0.005)},
+                {"AlbedoTint": (0.21, 0.13, 0.013), "Subsurface Tint": (1.0, 0.65, 0.08), "SSSColor": (0.14, 0.085, 0.004)},
+                {"AlbedoTint": (0.17, 0.085, 0.014), "Subsurface Tint": (0.9, 0.48, 0.07), "SSSColor": (0.11, 0.055, 0.004)}]
+
+
+def autumn_materials(mesh, mat_dir):
+    """{slot index: material instance} with autumn tints for a tree mesh's leaf slots (children of its own leaf
+    materials, so textures and shaders stay)."""
+    out = {}
+    tools = unreal.AssetToolsHelpers.get_asset_tools()
+    leaves = [(i, s.material_interface) for i, s in enumerate(mesh.get_editor_property("static_materials"))
+              if s.material_interface and "leaves" in s.material_interface.get_name().lower()]
+    for j, (i, parent) in enumerate(leaves):
+        mi = "MI_FR_autumn_" + parent.get_name().replace("MI_", "", 1)
+        path = "%s/%s" % (mat_dir, mi)
+        mic = bl.load_asset(path) if bl.asset_exists(path) else tools.create_asset(
+            mi, mat_dir, unreal.MaterialInstanceConstant, unreal.MaterialInstanceConstantFactoryNew())
+        unreal.MaterialEditingLibrary.set_material_instance_parent(mic, parent)
+        entries = []
+        for pname, rgb in sorted(AUTUMN_TINTS[j % len(AUTUMN_TINTS)].items()):
+            e = unreal.VectorParameterValue()
+            e.set_editor_property("parameter_info", unreal.MaterialParameterInfo(name=pname))
+            e.set_editor_property("parameter_value", unreal.LinearColor(*rgb, 1.0))
+            entries.append(e)
+        mic.set_editor_property("vector_parameter_values", entries)
+        unreal.MaterialEditingLibrary.update_material_instance(mic)
+        unreal.EditorAssetLibrary.save_asset(path, only_if_is_dirty=False)
+        out[i] = mic
+    return out
+
+
+def tree_meshes(paths):
+    """[(name, mesh, lowest point cm, height cm)] of those that exist."""
+    out = []
+    for path in paths:
+        m = bl.load_asset(path) if bl.asset_exists(path) else None
+        if isinstance(m, unreal.StaticMesh):
+            b = m.get_bounding_box()
+            out.append((path.rsplit("/", 1)[-1], m, b.min.z, max(b.max.z - b.min.z, 1.0)))
+        else:
+            warn("tree mesh %s missing" % path)
+    return out
+
+
+def place_trees(world, ring, mat_dir, marker=None):
+    """The ring's single trees as instances (no collision), one actor per look and group (see TREE_GROUPS), all
+    at the origin. ``marker``: path of the ring's marker mesh."""
+    import bake_windows
+    tr = ring.get("trees") or {}
+    inst = tr.get("instances") or []
+    rep = {"instances": len(inst), "looks": {}, "actors": [], "unnamed": 0}
+    if not inst:
+        return rep
+    marker = bl.load_asset(marker) if marker else None
+    if marker is None:
+        warn("no marker mesh: the far trees stay green all year")
+    looks = TREES.get(tr.get("family"), TREES["broadleaf"])
+    stamp = "%x" % int(time.time())        # a replaced ring's actors may still hold their names
+    sds = unreal.get_engine_subsystem(unreal.SubobjectDataSubsystem)
+    for look, paths in looks.items():
+        if look != "green" and marker is None:
+            continue
+        meshes = tree_meshes(paths)
+        if not meshes:
+            continue
+        mats = {n: autumn_materials(m, mat_dir) for n, m, _, _ in meshes} if look == "autumn" else {}
+        rep["looks"][look] = {n: round(tall / 100.0, 2) for n, _, _, tall in meshes}
+        for g in range(TREE_GROUPS):
+            mine = inst[g::TREE_GROUPS]
+            if not mine:
+                continue
+            host = bl.spawn(world, unreal.StaticMeshActor, unreal.Vector(0, 0, 0), unreal.Rotator(0, 0, 0),
+                            "%strees_%s_%d" % (LABEL, look, g), FOLDER)
+            name = TREE_ACTOR % (look, g, stamp)
+            if not host.rename(name) or host.get_name() != name:
+                rep["unnamed"] += 1
+                warn("could not name %s: its season cannot be switched" % name)
+                if look != "green":
+                    unreal.get_editor_subsystem(unreal.EditorActorSubsystem).destroy_actor(host)
+                    continue
+            root = host.get_editor_property("static_mesh_component")
+            root.set_editor_property("mobility", unreal.ComponentMobility.STATIC)
+            if marker is not None:
+                root.set_static_mesh(marker)
+                root.set_collision_profile_name("NoCollision")
+                root.set_editor_property("cast_shadow", False)
+                root.set_editor_property("can_ever_affect_navigation", False)
+            for k, (n, m, zmin, tall) in enumerate(meshes):
+                comp = bake_windows._add_hism(host, sds)
+                comp.set_editor_property("mobility", unreal.ComponentMobility.STATIC)
+                comp.set_static_mesh(m)
+                for i, mic in mats.get(n, {}).items():
+                    comp.set_material(i, mic)
+                comp.set_collision_profile_name("NoCollision")
+                for prop, val in (("cast_shadow", bool(tr.get("cast_shadow"))), ("can_ever_affect_navigation", False),
+                                  ("affect_distance_field_lighting", False),
+                                  ("affect_dynamic_indirect_lighting", False)):
+                    try:
+                        comp.set_editor_property(prop, val)
+                    except Exception as exc:
+                        warn("trees %s: %s" % (prop, exc))
+                tfs = []
+                for x, y, z, h, yaw in mine[k::len(meshes)]:
+                    s = 100.0 * h / tall                          # model metres (y north) -> UE cm (y south)
+                    tfs.append(unreal.Transform(
+                        unreal.Vector(100.0 * x, -100.0 * y, 100.0 * (z - 0.1) - zmin * s),
+                        unreal.Rotator(0.0, 0.0, yaw), unreal.Vector(s, s, s)))
+                if tfs:
+                    comp.add_instances(tfs, False, True)
+            if look != "green":
+                host.set_actor_hidden_in_game(True)
+            try:
+                host.set_editor_property("is_spatially_loaded", False)
+            except Exception:
+                pass
+            rep["actors"].append(host.get_name())
+    log("%d trees, looks %s, %d actors" % (len(inst), "/".join(rep["looks"]), len(rep["actors"])))
+    return rep
 
 
 WHOLE_TWIN_MAX_M = 3000.0   # a twin up to this size stays loaded whole; a city-sized one relies on its HLODs
@@ -308,7 +451,7 @@ def add_ring(world, ring_path, name, map_root=bl.MAP_ROOT, mesh_root=MESH_ROOT, 
     placed = 0
     for a in ring["assets"]:
         path = paths.get(a["asset"])
-        if path is None:
+        if path is None or a["kind"] == "farring_marker":      # the marker goes on the tree actors
             continue
         actor = bl.spawn(world, unreal.StaticMeshActor, unreal.Vector(0, 0, 0), unreal.Rotator(0, 0, 0),
                          LABEL + a["asset"], FOLDER)
@@ -336,6 +479,8 @@ def add_ring(world, ring_path, name, map_root=bl.MAP_ROOT, mesh_root=MESH_ROOT, 
             pass
         placed += 1
     rep["actors_placed"] = placed
+    rep["trees"] = place_trees(world, ring, "%s/FarRing/Materials" % map_dir, next(
+        (paths.get(a["asset"]) for a in ring["assets"] if a["kind"] == "farring_marker"), None))
     rep["haze"] = apply_haze(ring.get("haze") or {}, (ring.get("spec") or {}).get("horizon_m"))
     rep["twin_always_loaded"] = load_whole_twin(ring, os.environ.get("FAR_RING_WHOLE_TWIN", "auto"))
     rep["attribution"] = append_attribution(ring, name, map_root)

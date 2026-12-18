@@ -17,9 +17,11 @@ The ring fills that with the real landscape, cheaply enough for a CARLA server:
 * **buildings**: low-LOD prisms (footprint and height) out to ``buildings_km`` beyond the twin, merged per near
   tile: walls with a few window-grid facade materials, roofs textured from the same aerial photo as the ground
   under them (so they share the tile's material: no new texture).
-* **trees**: a 2.5-D canopy over land-cover forest out to ``trees_km`` (cells of ``canopy_cell_m``): the canopy is a
-  raised heightfield whose edges slope to the ground, textured from the aerial photo (green crowns from above, tree
-  lines on the horizon). No instances, no extra textures.
+* **trees**: a 2.5-D canopy over land-cover forest out to ``trees_km`` (cells of ``canopy_cell_m``): a heightfield of
+  tree crowns that drops to the ground at a wood's edge, textured from the aerial photo (green crowns from above,
+  tree lines on the horizon). Woods within ``trees_near_m`` of the twin are single trees instead (``wood_trees``:
+  instances of CARLA's own tree meshes, placed by the bake).
+* **water**: surfaces with the twin's water material from its edge to the end of the mid region (``farwater``).
 
 Everything is plain numpy/shapely; nothing here touches the network (tools/far_ring.py fetches, ue/bake_far_ring.py
 puts the result into a level).
@@ -58,8 +60,10 @@ class RingSpec:
     buildings_km: float = 3.0
     trees_km: float = 3.0                 # canopy only as far as the buildings (beyond them nothing tells a leafy
                                           # street of houses from a wood: from 400 m its roofs rose as hills, 2026-11-29)
-    canopy_cell_m: float = 20.0           # canopy cells in the near region (twice this beyond)
+    canopy_cell_m: float = 10.0           # canopy cells in the near region (land cover's own; twice this beyond)
     canopy_h_m: float = 15.0              # mean crown height where no measured one is given
+    trees_near_m: float = 1200.0          # woods this close to the twin are real trees (``wood_trees``), not canopy
+    max_trees: int = 30000                # at most this many (the nearest; canopy beyond)
     max_buildings: int = 150000
 
     @property
@@ -581,10 +585,14 @@ def building_parts(buildings: list, surface: Callable, regions: list, n_variants
 
 # --------------------------------------------------------------------------- canopy
 
-CROWN_JITTER = 0.35      # node-to-node crown height variation (share of the height): single crowns, not a smooth hill
+CROWN_JITTER = 0.2       # tree-to-tree height variation (share of the height)
+TREE_SPACING_M = 8.0      # crowns stand about this far apart
+CROWN_R = (0.6, 0.85)     # crown radius, share of the spacing: neighbours touch, with gaps here and there
+CROWN_BASE = 0.55         # a crown's rim, and the wood between crowns, at this share of the height
 CANOPY_EXG_MIN = 0.0      # a canopy cell's photo must be at least neutral-green (excess green): trees, not rails or roofs
 BUILT_MAX = 0.12         # a canopy cell with more of its area under building footprints is a built block, not forest
-CANOPY_SUB = 2           # canopy nodes per cell side: crowns at half a cell and edges one sub-cell wide (steep, not a hill)
+CANOPY_NODE_M = 3.4      # canopy nodes at most this far apart: a crown is round (until 2026-12-16 one random height
+                         # every 10 m: from the water a wood's outline was a row of spikes)
 
 
 def built_share(footprints, x0: float, y1: float, cell: float, shape) -> np.ndarray:
@@ -610,16 +618,83 @@ def built_share(footprints, x0: float, y1: float, cell: float, shape) -> np.ndar
     return out / (cell * cell)
 
 
+def crown_tops(x: np.ndarray, y: np.ndarray, rng, x0: float, y0: float, x1: float, y1: float,
+               spacing: float = TREE_SPACING_M):
+    """(share of the height, the crown's centre x, y) of the highest crown over each point, NaN where none reaches:
+    trees on a jittered grid over the box, each a dome of its own radius and height."""
+    s = float(spacing)
+    nx, ny = int(np.ceil((x1 - x0) / s)) + 2, int(np.ceil((y1 - y0) / s)) + 2
+    jx = (rng.random((ny, nx)) - 0.5) * 0.7 * s
+    jy = (rng.random((ny, nx)) - 0.5) * 0.7 * s
+    rad = s * rng.uniform(CROWN_R[0], CROWN_R[1], (ny, nx))
+    top = 1.0 + CROWN_JITTER * np.clip(rng.standard_normal((ny, nx)), -1.5, 1.5) / 1.5
+    i = np.floor((x - x0) / s).astype(int) + 1; j = np.floor((y - y0) / s).astype(int) + 1
+    best = np.full(x.shape, np.nan); bx = np.full(x.shape, np.nan); by = np.full(x.shape, np.nan)
+    for dj in (-1, 0, 1):
+        for di in (-1, 0, 1):
+            a = np.clip(i + di, 0, nx - 1); b = np.clip(j + dj, 0, ny - 1)
+            tx = x0 + (a - 0.5) * s + jx[b, a]; ty = y0 + (b - 0.5) * s + jy[b, a]
+            q = np.hypot(x - tx, y - ty) / rad[b, a]
+            h = np.where(q < 1.0, top[b, a] * (CROWN_BASE + (1 - CROWN_BASE) * np.sqrt(np.maximum(1 - q * q, 0.0))),
+                         np.nan)
+            up = np.isfinite(h) & ~(h <= best)
+            best[up] = h[up]; bx[up] = tx[up]; by[up] = ty[up]
+    return best, bx, by
+
+
+def wood_trees(mask: np.ndarray, x0: float, y1: float, cell: float, surface: Callable, rect, near_m: float,
+               max_trees: int, mean_h: float = 15.0, built: Optional[np.ndarray] = None, seed: int = 0):
+    """Single trees for the woods near the twin (no heightfield looks like a wood from across the water: until
+    2026-12-16 the far bank read as rocks): (N, 5) x, y, ground z, height (m), yaw (deg), about TREE_SPACING_M apart on
+    the cells of ``mask`` within ``near_m`` of ``rect`` and outside it, and how far from ``rect`` they go: less than
+    ``near_m`` when ``max_trees`` cut them off there. Grid as ``canopy_mesh``'s."""
+    m = np.asarray(mask, dtype=bool)
+    if built is not None:
+        m = m & ~(np.asarray(built) > BUILT_MAX)
+    H, W = m.shape
+    rng = np.random.default_rng(seed)
+    s = TREE_SPACING_M
+    gx, gy = np.meshgrid(np.arange(x0 + s / 2, x0 + W * cell, s), np.arange(y1 - H * cell + s / 2, y1, s))
+    x = (gx + (rng.random(gx.shape) - 0.5) * 0.7 * s).ravel(); y = (gy + (rng.random(gy.shape) - 0.5) * 0.7 * s).ravel()
+    c = np.clip(((x - x0) / cell).astype(int), 0, W - 1); r = np.clip(((y1 - y) / cell).astype(int), 0, H - 1)
+    d = rect_gap(x, y, rect)
+    ok = m[r, c] & (d > 3.0) & (d <= near_m)                      # 3 m: no crown through the twin's edge buildings
+    x, y, d = x[ok], y[ok], d[ok]
+    o = np.argsort(d, kind="stable")
+    reach = near_m
+    if len(o) > max_trees:
+        reach = float(d[o[max_trees]])
+        o = o[:max_trees]
+    x, y = x[o], y[o]
+    h = mean_h * np.clip(1.0 + 0.2 * rng.standard_normal(len(x)), 0.55, 1.45)
+    return np.column_stack([x, y, surface(x, y), h, rng.uniform(0.0, 360.0, len(x))]), reach
+
+
+def marker_part(trees: np.ndarray, rect, depth_m: float = 40.0) -> "MeshPart":
+    """A 20 cm tetrahedron ``depth_m`` under the lowest tree, at the twin's centre: the plain mesh on each tree actor
+    that lets a client switch the actor (bake_far_ring.place_trees). The depth is in the mesh, the actors stay at the
+    origin: instances of an actor placed at a depth came up shifted by it in the game (2026-12-17)."""
+    c = np.array([(rect[0] + rect[2]) / 2, (rect[1] + rect[3]) / 2, float(np.min(trees[:, 2])) - depth_m])
+    P = c + 0.1 * np.array([[1.0, 1, 1], [1, -1, -1], [-1, 1, -1], [-1, -1, 1]])
+    F = np.array([[0, 1, 2], [0, 3, 1], [0, 2, 3], [1, 3, 2]])
+    return MeshPart(P, F, np.zeros((4, 2)), None)
+
+
+def rect_gap(x, y, rect) -> np.ndarray:
+    """Distance from each (x, y) to a rectangle (0 inside)."""
+    dx = np.maximum(np.maximum(rect[0] - x, x - rect[2]), 0.0)
+    dy = np.maximum(np.maximum(rect[1] - y, y - rect[3]), 0.0)
+    return np.hypot(dx, dy)
+
+
 def canopy_mesh(mask: np.ndarray, x0: float, y1: float, cell: float, surface: Callable,
                 height: Optional[np.ndarray] = None, mean_h: float = 15.0, exclude=None, seed: int = 0,
-                built: Optional[np.ndarray] = None, sub: int = CANOPY_SUB):
+                built: Optional[np.ndarray] = None, sub: Optional[int] = None):
     """A raised canopy over the cells of ``mask`` (north-up, cell centres at x0 + (c + .5) cell, y1 - (r + .5) cell):
-    each cell is split into ``sub`` x ``sub`` sub-cells; a node touching forest has the full crown height and the
-    nodes around the forest are just under the ground, so an edge drops within one sub-cell (until 2026-11-29 a node's
-    height was the forest share of its four cells: edges sloped over a whole 20-40 m cell and woods read as hills).
-    ``height`` (same grid) gives measured crown heights; else ``mean_h`` with
-    a smooth +-30 % variation and, node to node, +-CROWN_JITTER (crowns: until 2026-11-29 the canopy was smooth and
-    from a drone at 60 m Eindhoven's leafy suburbs read as low hills). ``built`` (same grid, built_share) drops
+    a heightfield of tree crowns (``crown_tops``) with nodes every ``cell / sub`` m (``sub`` None: at most
+    CANOPY_NODE_M). Trees whose centre lies in the wood carry their whole crown, so the wood's edge is a row of crowns,
+    not the mask's squares, and drops to just under the ground within one node step. ``height`` (same grid) gives
+    measured crown heights; else ``mean_h`` with a smooth +-30 % variation. ``built`` (same grid, built_share) drops
     cells that are mostly buildings: land cover calls a leafy street of houses "tree cover", and the canopy laid the
     photo's roofs over a hill. ``exclude`` (xmin, ymin, xmax, ymax) is left out (the twin). Returns (pos (V, 3),
     faces (F, 3)), CCW from above."""
@@ -643,41 +718,47 @@ def canopy_mesh(mask: np.ndarray, x0: float, y1: float, cell: float, surface: Ca
         hgt = mean_h * (1.0 + 0.3 * np.clip(noise, -2, 2) / 2.0)
     else:
         hgt = np.where(np.isfinite(height), height, mean_h)
-    sub = max(int(sub), 1)
-    if sub > 1:
-        blk = np.ones((sub, sub))
-        m = np.kron(m, blk).astype(bool)
-        hgt = np.kron(hgt, blk)
-        cell = cell / sub
-        H, W = m.shape
-    # node grid (H+1, W+1): share of forest among the 4 cells around each node
-    pad = np.pad(m.astype(np.float64), 1)
-    share = 0.25 * (pad[:-1, :-1] + pad[:-1, 1:] + pad[1:, :-1] + pad[1:, 1:])
-    hp = np.pad(hgt, 1, mode="edge")
-    hnode = 0.25 * (hp[:-1, :-1] + hp[:-1, 1:] + hp[1:, :-1] + hp[1:, 1:])
-    hnode = hnode * (1.0 + CROWN_JITTER * np.clip(rng.standard_normal(hnode.shape), -1.5, 1.5) / 1.5)
-    # cells that carry triangles: the forest and its 1-cell rim (where the canopy slopes down)
-    cells = ndimage.binary_dilation(m, structure=np.ones((3, 3), bool))
+    sub = max(int(sub if sub else np.ceil(cell / CANOPY_NODE_M)), 1)
+    fine = cell / sub
+    # cells that can carry crowns: the wood and what a crown at its edge reaches
+    reach = int(np.ceil(TREE_SPACING_M * CROWN_R[1] / cell))
+    cells = np.kron(ndimage.binary_dilation(m, structure=np.ones((3, 3), bool), iterations=reach),
+                    np.ones((sub, sub), bool))
     rr, cc = np.nonzero(cells)
-    need = np.zeros((H + 1, W + 1), dtype=bool)
+    Hf, Wf = cells.shape
+    need = np.zeros((Hf + 1, Wf + 1), dtype=bool)
     for dr in (0, 1):
         for dc in (0, 1):
             need[rr + dr, cc + dc] = True
     nr, nc = np.nonzero(need)
-    vid = -np.ones((H + 1, W + 1), dtype=np.int64)
+    vid = -np.ones((Hf + 1, Wf + 1), dtype=np.int64)
     vid[nr, nc] = np.arange(len(nr))
-    nx = x0 + nc * cell
-    ny = y1 - nr * cell
-    g = surface(nx, ny)
-    s = share[nr, nc]
-    z = g + np.where(s > 0.0, hnode[nr, nc], -0.5)               # forest nodes full height, rim just under the ground
+    nx = x0 + nc * fine
+    ny = y1 - nr * fine
+
+    def at(a, x, y, fill):
+        c = np.floor((x - x0) / cell).astype(int); r = np.floor((y1 - y) / cell).astype(int)
+        ok = (c >= 0) & (c < W) & (r >= 0) & (r < H)
+        return np.where(ok, a[np.clip(r, 0, H - 1), np.clip(c, 0, W - 1)], fill)
+    top, tx, ty = crown_tops(nx, ny, rng, x0, y1 - H * cell, x0 + W * cell, y1)
+    tree = np.isfinite(top)
+    tree[tree] = at(m, tx[tree], ty[tree], False)                # a crown belongs to the cell its tree stands in
+    wood = at(m, nx, ny, False).astype(bool)                     # between crowns, inside the wood
+    for dx, dy in ((-1e-3, 0), (0, 1e-3), (-1e-3, 1e-3)):        # a node on the wood's outline is not inside
+        wood &= at(m, nx + dx, ny + dy, False).astype(bool)
+    if exclude is not None:                                      # no crown over the twin's edge
+        over = (nx > ex0) & (nx < ex1) & (ny > ey0) & (ny < ey1)
+        tree &= ~over; wood &= ~over
+    share = np.where(tree, np.where(np.isfinite(top), top, 0.0), np.where(wood, CROWN_BASE, 0.0))
+    hn = at(hgt, np.clip(nx, x0, x0 + W * cell - 1e-6), np.clip(ny, y1 - H * cell + 1e-6, y1), mean_h)
+    z = surface(nx, ny) + np.where(share > 0.0, share * hn, -0.5)
     pos = np.column_stack([nx, ny, z])
     a = vid[rr, cc]; b = vid[rr, cc + 1]; c2 = vid[rr + 1, cc + 1]; d = vid[rr + 1, cc]
     # rows go south as r grows, so (a, b, c2, d) runs clockwise seen from above: write it reversed
     faces = np.concatenate([np.stack([a, c2, b], 1), np.stack([a, d, c2], 1)])
-    # drop faces whose three nodes are all on the ground (rim cells' outer triangles)
-    flat = (s[faces] <= 0.0).all(axis=1)
-    return pos, faces[~flat]
+    faces = faces[~(share[faces] <= 0.0).all(axis=1)]            # no face with all its nodes on the ground
+    used, inv = np.unique(faces.ravel(), return_inverse=True)
+    return pos[used], inv.reshape(-1, 3)
 
 
 # --------------------------------------------------------------------------- facade textures
