@@ -274,6 +274,9 @@ TREES = {   # CARLA's own trees for the woods near the twin (farring.wood_trees)
 # call. The client finds them by the actor's name, FRTREES_<look>_<group>_..., among the objects labelled Other.
 TREE_GROUPS = 5
 TREE_ACTOR = "FRTREES_%s_%d_%s"
+# the canopy beyond the single trees: one actor per region and look (tools/far_ring.py CANOPY_LOOKS, asset "look"),
+# in the tree group (region index mod TREE_GROUPS) so a group turns as one; labelled Vegetation by its mesh folder
+CANOPY_ACTOR = "FRTREES_%s_%d_c%d_%s"
 # leaf tint of the autumn maples, per leaf material: yellow, ochre, brown-orange (the woods of north-west Europe are
 # more yellow and brown than red; stills of 2026-12-17 with redder tints read as one rust red)
 AUTUMN_TINTS = [{"AlbedoTint": (0.22, 0.17, 0.015), "Subsurface Tint": (1.0, 0.85, 0.10), "SSSColor": (0.14, 0.115, 0.005)},
@@ -449,6 +452,8 @@ def add_ring(world, ring_path, name, map_root=bl.MAP_ROOT, mesh_root=MESH_ROOT, 
     paths, mats = prepare_assets(ring, name, "%s/FarRing/Materials" % map_dir, "%s/FarRing/Textures" % map_dir,
                                  mesh_root, rep, skip_import)
     placed = 0
+    stamp = "%x" % int(time.time())
+    canopy_i = {}
     for a in ring["assets"]:
         path = paths.get(a["asset"])
         if path is None or a["kind"] == "farring_marker":      # the marker goes on the tree actors
@@ -458,6 +463,17 @@ def add_ring(world, ring_path, name, map_root=bl.MAP_ROOT, mesh_root=MESH_ROOT, 
         if actor is None:
             warn("could not place %s" % a["asset"])
             continue
+        look = a.get("look")
+        if look:   # the far woods in one season's colours: switched with the near trees (see place_trees)
+            i = canopy_i.setdefault(a["region"], len(canopy_i))
+            cname = CANOPY_ACTOR % (look, i % TREE_GROUPS, i, stamp)
+            if not actor.rename(cname) or actor.get_name() != cname:
+                rep["warnings"].append("could not name %s: its season cannot be switched" % cname)
+                if look != "green":
+                    unreal.get_editor_subsystem(unreal.EditorActorSubsystem).destroy_actor(actor)
+                    continue
+            if look != "green":
+                actor.set_actor_hidden_in_game(True)
         smc = actor.get_editor_property("static_mesh_component")
         smc.set_editor_property("mobility", unreal.ComponentMobility.STATIC)
         if not smc.set_static_mesh(bl.load_asset(path)):

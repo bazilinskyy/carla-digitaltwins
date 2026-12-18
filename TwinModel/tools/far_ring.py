@@ -229,9 +229,17 @@ CANOPY_DARK = 0.62       # a canopy is seen from the side and in its own shade: 
 CANOPY_TEX_PX = 2048
 
 
-def canopy_texture(img: np.ndarray) -> np.ndarray:
+# the far woods' other looks (2026-12-18), switched with the near trees by coupled-carla's season.far_trees: autumn
+# yellow-ochre and brown as the near maples' tints (bake_far_ring.AUTUMN_TINTS), bare the grey-brown of twigs and
+# trunks, lighter than a leafy crown's shade; multipliers on the canopy's green copy's grey, with its photo's detail
+CANOPY_LOOKS = {"autumn": (1.17, 1.00, 0.64), "bare": (1.02, 0.93, 0.82)}
+CANOPY_LOOK_GAIN = {"autumn": 1.06, "bare": 1.18}
+CANOPY_LOOK_CHROMA = {"autumn": 0.45, "bare": 0.25}      # how much of the photo's own colour stays
+
+
+def canopy_texture(img: np.ndarray, look: str = "green") -> np.ndarray:
     """The canopy's copy of a region photo: darker, a little greener (crowns from the side, not from above), at most
-    CANOPY_TEX_PX (the same UVs as the photo)."""
+    CANOPY_TEX_PX (the same UVs as the photo). look autumn / bare (CANOPY_LOOKS): the same woods in that season."""
     from PIL import Image
     a = np.asarray(img, dtype=np.float32)
     if a.shape[0] > CANOPY_TEX_PX:
@@ -239,10 +247,14 @@ def canopy_texture(img: np.ndarray) -> np.ndarray:
     g = a.mean(axis=-1, keepdims=True)
     a = g + 1.15 * (a - g)                       # a little more saturated
     a = a * CANOPY_DARK * np.array([0.92, 1.0, 0.85], np.float32)
+    if look in CANOPY_LOOKS:
+        g = a.mean(axis=-1, keepdims=True)
+        a = g * CANOPY_LOOK_GAIN[look] * np.array(CANOPY_LOOKS[look], np.float32) + CANOPY_LOOK_CHROMA[look] * (a - g)
     return np.clip(a + 0.5, 0, 255).astype(np.uint8)
 
 
-def write_part(out: Path, name: str, part: fr.MeshPart, material: str, kind: str, region_key: str, assets: list):
+def write_part(out: Path, name: str, part: fr.MeshPart, material: str, kind: str, region_key: str, assets: list,
+               look: str | None = None):
     from twinmodel.export.ue import write_glb
     if part is None or part.n_tris == 0:
         return
@@ -251,7 +263,8 @@ def write_part(out: Path, name: str, part: fr.MeshPart, material: str, kind: str
     bbox = write_glb(out / rel, name, part.positions, nrm, part.uvs, part.faces, material)
     assets.append({"file": rel, "asset": name, "kind": kind, "semantic": SEMANTIC[kind], "material": material,
                    "region": region_key, "vertices": int(len(part.positions)), "triangles": part.n_tris,
-                   "cast_shadow": SHADOWS[kind] and region_key.startswith("fr_n"), "bbox_ue": bbox})
+                   "cast_shadow": SHADOWS[kind] and region_key.startswith("fr_n"), "bbox_ue": bbox,
+                   **({"look": look} if look else {})})
 
 
 def attribution(name: str, providers: list, extra_lines=()) -> str:
@@ -424,6 +437,7 @@ def build(args) -> int:
     save_png(out / flat, fr.flat_normal())
     gorm = "textures/T_FR_ground_orm.png"
     save_png(out / gorm, fr.ground_orm())
+    evergreen = abs(origin[0]) >= 60        # the far woods' family (trees below): pine keeps one look
     for rg in regs:
         if rg.kind == "near":
             img = crop_region(near_photo, nb, spec.near_res_m, rg.tex, rg.px)
@@ -442,6 +456,12 @@ def build(args) -> int:
             crel = f"textures/T_{name}_{rg.key}_canopy_d.jpg"
             save_jpg(out / crel, ctex)
             tex[rg.key + "_canopy"] = dict(tex[rg.key], base_color=crel, px=int(ctex.shape[0]))
+            if not evergreen:
+                for look in CANOPY_LOOKS:
+                    ltex = canopy_texture(img, look)
+                    lrel = f"textures/T_{name}_{rg.key}_canopy_{look}_d.jpg"
+                    save_jpg(out / lrel, ltex)
+                    tex[f"{rg.key}_canopy_{look}"] = dict(tex[rg.key], base_color=lrel, px=int(ltex.shape[0]))
     # ---- buildings
     region = plan.facade_region
     walls = fr.wall_colours(walls_src, region, n=3)
@@ -542,7 +562,12 @@ def build(args) -> int:
         write_part(out, f"{name}_FR_water_{k}", part, "water", "farring_water", "fr_" + k, assets)
     for i, part in canopy.items():
         mat = regs[i].key + "_canopy" if regs[i].key + "_canopy" in tex else regs[i].key
-        write_part(out, f"{name}_FR_canopy_{regs[i].key[3:]}", part, mat, "farring_canopy", regs[i].key, assets)
+        looks = [k for k in CANOPY_LOOKS if f"{regs[i].key}_canopy_{k}" in tex]
+        write_part(out, f"{name}_FR_canopy_{regs[i].key[3:]}", part, mat, "farring_canopy", regs[i].key, assets,
+                   look="green" if looks else None)
+        for k in looks:          # the same mesh in the season's colours, hidden as baked (bake_far_ring)
+            write_part(out, f"{name}_FR_canopy_{regs[i].key[3:]}_{k}", part, f"{regs[i].key}_canopy_{k}",
+                       "farring_canopy", regs[i].key, assets, look=k)
     for i, part in roofs.items():
         write_part(out, f"{name}_FR_roofs_{regs[i].key[3:]}", part, regs[i].key, "farring_roofs", regs[i].key, assets)
     for (i, v), part in wallparts.items():
