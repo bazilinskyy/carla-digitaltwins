@@ -329,3 +329,26 @@ def test_twin_extent_counts_water_past_the_ground(tmp_path, monkeypatch):
     man = {"assets": [a("groundplane", -700, 160), a("water", 0, 220), a("building_3dbag", 0, 400)]}
     rect, _ = tool.twin_extent(man, tmp_path)
     assert rect == (-700.0, -700.0, 220.0, 700.0)        # EuropoortPort: the ring starts where the twin's water ends
+
+
+def test_canopy_looks_are_autumn_and_bare_colours_of_the_same_woods(tmp_path):
+    spec = importlib.util.spec_from_file_location("far_ring_tool", Path(__file__).parents[1] / "tools" / "far_ring.py")
+    tool = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tool)
+    rng = np.random.default_rng(3)
+    img = np.clip(rng.normal((70, 105, 55), 18, (64, 64, 3)), 0, 255).astype(np.uint8)     # a wood seen from above
+    g, au, ba = (tool.canopy_texture(img, k).astype(float) for k in ("green", "autumn", "bare"))
+    assert np.array_equal(g, tool.canopy_texture(img).astype(float))                     # green as before
+    mean = {k: v.reshape(-1, 3).mean(axis=0) for k, v in (("green", g), ("autumn", au), ("bare", ba))}
+    assert mean["green"][1] > mean["green"][0]                                            # green: G over R
+    ratio = {k: (m[0] / m[1], m[2] / m[1]) for k, m in mean.items()}
+    assert ratio["autumn"][0] > ratio["green"][0] + 0.2 and ratio["autumn"][1] < ratio["green"][1]   # yellower
+    assert mean["bare"][0] > mean["bare"][2] and np.ptp(mean["bare"]) < np.ptp(mean["autumn"])   # grey-brown
+    assert mean["bare"].mean() > mean["green"].mean()                                     # twigs lighter than shade
+    assert np.corrcoef(g.mean(axis=2).ravel(), au.mean(axis=2).ravel())[0, 1] > 0.5      # the photo's detail kept
+    part = fr.MeshPart(np.array([[0.0, 0, 0], [1, 0, 0], [0, 1, 0]]), np.array([[0, 1, 2]]), np.zeros((3, 2)))
+    assets = []
+    tool.write_part(tmp_path, "X_FR_canopy_n0_autumn", part, "fr_n0_canopy_autumn", "farring_canopy", "fr_n0",
+                    assets, look="autumn")
+    tool.write_part(tmp_path, "X_FR_ground_n0", part, "fr_n0", "farring_ground", "fr_n0", assets)
+    assert assets[0]["look"] == "autumn" and "look" not in assets[1]
