@@ -1674,6 +1674,42 @@ NAV_PAD_Z = 1000.0
 NAV_BUILDERS = ("CarlaCrosswalkNavBuilder", "WorldPartitionNavigationDataBuilder")
 
 
+WORLD_BOUNDS_LABEL = "WorldBounds_%s"
+
+
+def world_bounds_marker(centre, half, name):
+    """A hidden, collision-free box over the twin that stays spatially loaded, so World Partition knows the world's
+    size. The engine keeps a NavMeshBoundsVolume always loaded, and a whole-twin level (bake_far_ring.load_whole_twin)
+    has its meshes always loaded too; a twin without crosswalks then had no spatially loaded actor at all, its world
+    bounds fell back to CarlaSky's (+-4.4e12 cm), and WorldPartitionNavigationDataBuilder walked 4.6e14 cells, 7.4 h
+    on EuropoortPort until it was stopped (2026-12-14). centre, half: unreal.Vector (cm). Returns the actor."""
+    eas = unreal.get_editor_subsystem(unreal.EditorActorSubsystem)
+    for a in list(eas.get_all_level_actors()):
+        if a.get_actor_label() == WORLD_BOUNDS_LABEL % name:
+            eas.destroy_actor(a)
+    box = eas.spawn_actor_from_class(unreal.TriggerBox, centre)
+    if box is None:
+        warn("could not place the world bounds box: a level without crosswalks gets no navigation build")
+        return None
+    box.set_actor_label(WORLD_BOUNDS_LABEL % name)
+    _, ext = box.get_actor_bounds(False)
+    if min(ext.x, ext.y, ext.z) > 0.0:
+        box.set_actor_scale3d(unreal.Vector(half.x / ext.x, half.y / ext.y, half.z / ext.z))
+    box.set_actor_enable_collision(False)
+    box.set_actor_hidden_in_game(True)
+    for comp in box.get_components_by_class(unreal.PrimitiveComponent):
+        for prop, val in (("can_ever_affect_navigation", False), ("generate_overlap_events", False)):
+            try:
+                comp.set_editor_property(prop, val)
+            except Exception:
+                pass
+    try:
+        box.set_editor_property("is_spatially_loaded", True)
+    except Exception as exc:
+        warn("world bounds box: %s" % exc)
+    return box
+
+
 def setup_navigation(manifest, name, map_root=MAP_ROOT):
     """Nav bounds volume over the whole twin, plus a RecastNavMesh saved into the level.
 
@@ -1707,6 +1743,7 @@ def setup_navigation(manifest, name, map_root=MAP_ROOT):
         warn("could not place a NavMeshBoundsVolume; the level gets no navmesh")
         return None
     vol.set_actor_label("NavMeshBounds_%s" % name)
+    world_bounds_marker(centre, want, name)
     _, ext = vol.get_actor_bounds(False)
     if min(ext.x, ext.y, ext.z) > 0.0:
         vol.set_actor_scale3d(unreal.Vector(want.x / ext.x, want.y / ext.y, want.z / ext.z))
