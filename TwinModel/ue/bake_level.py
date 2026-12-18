@@ -1018,6 +1018,7 @@ def place(world, manifest, mesh_paths, name, extras=True):
             # collision-only wall around the terrain apron: invisible to every camera
             # (hidden actors are not rendered, so segmentation never sees it), still solid
             actor.set_actor_hidden_in_game(True)
+            boundary_no_light(smc)
             try:
                 actor.set_editor_property("is_spatially_loaded", False)
             except Exception:
@@ -1227,6 +1228,24 @@ def ensure_pdas(fam, meshes):
                 unreal.EditorAssetLibrary.save_loaded_asset(da)
             out[slot].append(da)
     return out
+
+
+BOUNDARY_NO_LIGHT = (("cast_shadow", False), ("cast_hidden_shadow", False), ("affect_distance_field_lighting", False),
+                     ("affect_dynamic_indirect_lighting", False), ("visible_in_ray_tracing", False))
+
+
+def boundary_no_light(smc):
+    """The collision-only wall around the apron takes no part in the lighting either: hidden in game it still
+    stood in Lumen's distance-field scene, and its 6 m top over open water showed as a dark line across the water
+    where the twin meets the far ring (EuropoortPort, 2026-12-17). Returns how many properties were set."""
+    n = 0
+    for prop, val in BOUNDARY_NO_LIGHT:
+        try:
+            smc.set_editor_property(prop, val)
+            n += 1
+        except Exception:
+            pass
+    return n
 
 
 def _always_loaded(actor):
