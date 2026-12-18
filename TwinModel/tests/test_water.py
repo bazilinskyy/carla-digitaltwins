@@ -385,6 +385,25 @@ def test_no_water_on_roads_or_pavements(exports):
     assert contains_xy(w, cen[:, 0], cen[:, 1]).all()
 
 
+def test_the_wall_at_the_twins_edge_stays_under_the_water(tmp_path):
+    # a river that runs out of the twin on both sides: where it leaves the slab a wall closes the bed; reaching the
+    # surface, its top edge drew a dark line along the twin's edge through the water (EuropoortPort, 2026-12-18)
+    m = _model()
+
+    def land_z(x, y):
+        return np.asarray(m.sample_z(x, y, layer=0), dtype=float) - ue.GROUND_PLANE_DROP
+    lay = W.build_layer([W.Candidate(box(-400, -10, 400, 10), "river", "osm")], m.elevation, land_z,
+                        box(-210, -210, 210, 210), hard=WM.hard_ground(m), tunnels=WM.tunnels(m), res=1.0)
+    man = ue.export_ue(m, tmp_path, buildings=False, water=lay)
+    assert man["water"]["mesh"]["rim_wall_m"] > 30
+    river = lay.bodies[0]
+    bed = _assets(tmp_path, man, "waterbed")
+    v = bed.reshape(-1, 3)
+    for x_edge in (v[:, 0].min(), v[:, 0].max()):
+        on = (np.abs(v[:, 0] - x_edge) < 0.01) & (np.abs(v[:, 1]) < 6.0)    # the channel, off its bank profile
+        assert on.any() and v[on, 2].max() <= river.level - 0.3      # well under the surface, not in its plane
+
+
 def test_quay_walls_along_the_street_bank(exports):
     _, lay, _, (wat, man) = exports
     q = _assets(wat, man, "quay")
