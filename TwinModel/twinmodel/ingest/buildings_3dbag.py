@@ -9,6 +9,7 @@ point, use and floor area, no addresses) feeds the facade styles. Fetches are ca
 from __future__ import annotations
 
 import math
+import time
 from pathlib import Path
 from typing import Optional
 
@@ -20,6 +21,8 @@ API = "https://api.3dbag.nl/collections/pand/items"
 BAG_API = "https://api.pdok.nl/kadaster/bag/ogc/v2/collections/verblijfsobject/items"
 COVERAGE = (50.70, 3.30, 53.60, 7.30)   # (s, w, n, e) of the Netherlands
 UA = "twinmodel-3dbag/0.1"
+RETRIES = 4            # a page that fails with a server error or a dropped connection is tried again ...
+RETRY_WAIT_S = 5.0     # ... after 5, 15, 45 and 135 s
 
 
 def _fetch_pages(bbox_rd, limit=50):
@@ -27,10 +30,25 @@ def _fetch_pages(bbox_rd, limit=50):
     import requests
     url, params, features, matched = API, {"bbox": ",".join(f"{v:.2f}" for v in bbox_rd), "limit": limit}, [], None
     while url:
-        r = requests.get(url, params=params, timeout=120, headers={"User-Agent": UA})
-        r.raise_for_status()
+        for attempt in range(RETRIES + 1):
+            # the API answers 502/503/504 now and then under load (Hoek van Holland, 2026-12-14: one 502 on page 4
+            # of a tile and the twin fell back to Overture for the whole box): retried with a growing wait
+            try:
+                r = requests.get(url, params=params, timeout=120, headers={"User-Agent": UA})
+                if r.status_code in (429, 500, 502, 503, 504) and attempt < RETRIES:
+                    raise requests.HTTPError(f"{r.status_code}")
+                r.raise_for_status()
+                break
+            except (requests.ConnectionError, requests.Timeout, requests.HTTPError):
+                if attempt >= RETRIES:
+                    raise
+                time.sleep(RETRY_WAIT_S * 3 ** attempt)
         page = r.json()
         matched = page.get("numberMatched", matched)
+        if not page.get("features"):
+            # a tile with no buildings (open water: Hoek van Holland, 2026-12-14) comes without "metadata"; reading
+            # it raised KeyError and the twin fell back to Overture for the whole box
+            break
         tf = page["metadata"]["transform"]
         scale, translate = np.array(tf["scale"]), np.array(tf["translate"])
         for f in page["features"]:

@@ -366,3 +366,54 @@ def test_pick_variant_skips_the_neighbours_variants():
     assert fc.pick_variant("jp_tile", "B1", {v}) == (v + 1) % len(fc.STYLES["jp_tile"].colours)
     every = set(range(len(fc.STYLES["jp_tile"].colours)))
     assert fc.pick_variant("jp_tile", "B1", every) == v     # all taken: the stable pick
+
+
+def test_3dbag_tile_without_buildings_is_empty_not_an_error(monkeypatch):
+    """A 3DBAG tile over open water comes back with no features and no "metadata" (Hoek van Holland, 2026-12-14):
+    reading it raised KeyError and the twin fell back to Overture for the whole box."""
+    from twinmodel.ingest import buildings_3dbag as b
+    pages = [{"type": "FeatureCollection", "features": [], "numberMatched": 0, "numberReturned": 0, "links": []}]
+
+    class R:
+        status_code = 200
+
+        def __init__(self, page):
+            self.page = page
+
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return self.page
+
+    import requests
+    monkeypatch.setattr(requests, "get", lambda *a, **k: R(pages.pop(0)))
+    feats, matched = b._fetch_pages((66500, 445500, 66900, 445900))
+    assert feats == [] and matched == 0
+
+
+def test_3dbag_retries_a_server_error(monkeypatch):
+    """A 502 from the 3DBAG API on one page dropped 3DBAG for the whole twin (2026-12-14): it is tried again."""
+    from twinmodel.ingest import buildings_3dbag as b
+    import requests
+    page = {"features": [], "numberMatched": 0, "links": []}
+
+    class R:
+        def __init__(self, code):
+            self.status_code = code
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                raise requests.HTTPError(str(self.status_code))
+
+        def json(self):
+            return page
+
+    answers = [R(502), R(503), R(200)]
+    monkeypatch.setattr(requests, "get", lambda *a, **k: answers.pop(0))
+    monkeypatch.setattr(b.time, "sleep", lambda s: None)
+    assert b._fetch_pages((0, 0, 1, 1)) == ([], 0) and answers == []
+    answers[:] = [R(502)] * (b.RETRIES + 1)
+    import pytest
+    with pytest.raises(requests.HTTPError):
+        b._fetch_pages((0, 0, 1, 1))
