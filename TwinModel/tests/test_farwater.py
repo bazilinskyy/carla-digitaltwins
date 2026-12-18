@@ -41,6 +41,18 @@ def test_the_surface_meets_the_twin_without_a_step_and_bends_with_the_ground():
     assert (n[:, 2] > 0).all()
 
 
+def test_the_ring_water_laps_under_the_twins_a_little_lower():
+    # meeting edge to edge they left a hairline crack at the seam (EuropoortPort, 2026-12-18)
+    spec, geom, w = ring(level=0.4)
+    p, f, uv = fw.surface_mesh(geom.buffer(8).difference(fw.twin_cut(RECT)), 100.0, w, fw.SEAM_DROP_M)
+    lap = np.isclose(np.abs(p[:, 0]), 700.0 - fw.SEAM_LAP_M)
+    assert lap.any() and np.allclose(p[lap, 2], 0.4 - fw.SEAM_DROP_M, atol=1e-6)
+    c = p[f].mean(axis=1)
+    assert ((np.abs(c[:, 0]) > 700.0 - fw.SEAM_LAP_M - 1e-6) | (np.abs(c[:, 1]) > 700.0 - fw.SEAM_LAP_M - 1e-6)).all()
+    assert (np.abs(c[:, 0]) < 700.0).any()                # a band under the twin's own water
+    assert 0.0 < fw.SEAM_DROP_M <= 0.05 and 0.5 <= fw.SEAM_LAP_M <= 5.0
+
+
 def test_the_ground_goes_under_the_water_and_crosses_it_at_the_shore():
     _, _, w = ring()
     x = np.full(5, 1500.0); y = np.array([-100.0, -290.0, -302.0, -310.0, -600.0])
