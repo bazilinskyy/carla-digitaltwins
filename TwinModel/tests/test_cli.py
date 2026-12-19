@@ -161,8 +161,10 @@ def test_select_profile_auto_uses_country_and_density(osm_fixture, monkeypatch, 
     assert p.name == "eu_dense" and meta["iso2"] == "ES" and p.sources.ortho[0] == "icgc"   # Barcelona
     assert p.signal_country == "ES"
     monkeypatch.setattr(osm_mod, "country_for_bbox", lambda bbox, cache_dir: 1 / 0, raising=False)
-    p, meta = cli.select_profile("auto", osm, frame, BBOX, tmp_path)
-    assert p.name == "eu_dense" and meta["iso2"] is None  # lookup failure -> unknown
+    with pytest.raises(cli.CountryUnknown):              # lookup failure: stop (2026-12-18), not the global data
+        cli.select_profile("auto", osm, frame, BBOX, tmp_path)
+    p, meta = cli.select_profile("auto", osm, frame, BBOX, tmp_path, unknown_ok=True)
+    assert p.name == "eu_dense" and meta["iso2"] is None  # --unknown-country-ok: unknown
     p, meta = cli.select_profile("us_suburban", osm, frame, BBOX, tmp_path)
     assert p is profiles.US_SUBURBAN and meta["source"] == "cli"
 
@@ -295,3 +297,33 @@ def test_apply_elevation_none_zeroes(lanegraph_model):
     for r in m.roads:
         assert (np.asarray(r.reference_line.coords)[:, 2] == 0).all()
     assert all(s.position.has_z and s.position.z == 0.0 for s in m.signals)
+
+
+def test_a_failed_country_lookup_stops_the_build(osm_fixture, monkeypatch, tmp_path):
+    # EuropoortPort, 2026-12-14: an Overpass 502 left the country unknown and the twin got the global terrain and photo
+    from twinmodel.ingest import osm as osm_mod
+    osm, frame = osm_fixture
+    monkeypatch.setattr(osm_mod, "OVERPASS_URL", "http://127.0.0.1:9/x")
+    monkeypatch.setattr(osm_mod, "country_for_bbox",
+                        lambda bbox, cache_dir, strict=False: (_ for _ in ()).throw(osm_mod.CountryLookupFailed("502"))
+                        if strict else None)
+    with pytest.raises(cli.CountryUnknown):
+        cli.select_profile("auto", osm, frame, BBOX, tmp_path)
+    p, meta = cli.select_profile("auto", osm, frame, BBOX, tmp_path, unknown_ok=True)
+    assert meta["iso2"] is None
+    p, meta = cli.select_profile("auto", osm, frame, BBOX, tmp_path, country="nl")
+    assert meta["iso2"] == "NL" and p.signal_country == "NL"
+
+
+def test_the_strict_lookup_raises_and_open_sea_is_none(tmp_path, monkeypatch):
+    from twinmodel.ingest import osm as osm_mod
+    with pytest.raises(osm_mod.CountryLookupFailed):
+        osm_mod.country_for_bbox(BBOX, cache_dir=tmp_path, url="http://127.0.0.1:9/x", retries=1, strict=True)
+    assert osm_mod.country_for_bbox(BBOX, cache_dir=tmp_path, url="http://127.0.0.1:9/x", retries=1) is None
+
+    class R:
+        status_code = 200
+        def raise_for_status(self): pass
+        def json(self): return {"elements": []}
+    monkeypatch.setattr(osm_mod.requests, "post", lambda *a, **k: R())
+    assert osm_mod.country_for_bbox(BBOX, cache_dir=tmp_path / "sea", strict=True) is None

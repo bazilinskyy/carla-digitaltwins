@@ -523,7 +523,29 @@ def test_editor_paths_need_the_toolchain(monkeypatch, tmp_path):
                                                                                 / "CarlaUnreal.uproject")
 
 
+def _offline_country(monkeypatch, iso2="ES"):
+    """A --bbox twin asks Overpass for its country (twinmodel.twin): answered here, no network."""
+    from twinmodel.ingest import osm as osm_mod
+    monkeypatch.setattr(osm_mod, "country_for_bbox", lambda *a, **k: iso2)
+
+
+def test_a_bbox_twin_stops_when_the_country_lookup_fails(monkeypatch, tmp_path, capsys):
+    # EuropoortPort, 2026-12-14: an Overpass 502 left the country unknown and the twin got the global data
+    from twinmodel import cli
+    from twinmodel.ingest import osm as osm_mod
+
+    def failed(*a, **k):
+        raise osm_mod.CountryLookupFailed("HTTP 502")
+    monkeypatch.setattr(osm_mod, "country_for_bbox", failed)
+    monkeypatch.setattr(twin, "run", lambda *a, **k: pytest.fail("no step may run"))
+    args = cli._build_parser().parse_args(["twin", "--bbox", *map(str, SALAMANCA), "--name", "Sal", "--out",
+                                           str(tmp_path / "o"), "--cache", str(tmp_path / "data")])
+    assert args.func(args) == 2
+    assert "--country" in capsys.readouterr().out
+
+
 def test_twin_runs_the_steps_and_writes_credits(monkeypatch, tmp_path, capsys):
+    _offline_country(monkeypatch)
     out = tmp_path / "sal"
     ran = []
 
@@ -638,6 +660,7 @@ def test_twin_runs_the_steps_and_writes_credits(monkeypatch, tmp_path, capsys):
 
 
 def test_twin_stops_when_lanes_stay_blocked(monkeypatch, tmp_path, capsys):
+    _offline_country(monkeypatch)
     """The clearance check failing (exit 3) stops the twin before the bake, with the numbers in twin.json."""
     out = tmp_path / "blk"
     (out / "Blk.twin").mkdir(parents=True)

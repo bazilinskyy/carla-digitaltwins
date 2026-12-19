@@ -297,6 +297,14 @@ def twin(args) -> int:
     out = Path(args.out or Path("build") / re.sub(r"(?<!^)(?=[A-Z])", "_", name).lower()).expanduser()
     out.mkdir(parents=True, exist_ok=True)
     log_path = out / "twin.log"
+    iso2 = (getattr(args, "country", None) or "").upper() or iso2
+    if not iso2:   # --bbox: the country from Overpass; a failed lookup stops here, not after a twin of the wrong data
+        from .ingest.osm import CountryLookupFailed, country_for_bbox
+        try:
+            iso2 = country_for_bbox(bbox, cache, strict=True)
+        except CountryLookupFailed as exc:
+            raise TwinError(f"The country of the box could not be looked up: {exc}.",
+                            "Try again in a few minutes, or give --country (e.g. --country NL).") from exc
     seed_country(cache, bbox, iso2)
     from . import regions
     plan = regions.plan_for(iso2, bbox) if iso2 else None
@@ -333,6 +341,8 @@ def twin(args) -> int:
                  "--cache", cache, "--profile", args.profile]
     if getattr(args, "no_refine", False):
         build_cmd.append("--no-refine")
+    if iso2:
+        build_cmd += ["--country", iso2]
     if not step("build", build_cmd, lambda: xodr.exists() and (twin_dir / "model.json").exists(),
                 lambda: _build_text(out), ok_rc=(0, 1), outputs=(xodr, twin_dir / "model.json")):
         raise TwinError("The road network could not be built.", f"See {log_path}.")
@@ -666,6 +676,7 @@ def add_parser(sub):
     t.add_argument("--out", help="build directory (default build/<name>)")
     t.add_argument("--cache", default="data", help="download cache (Overpass, photo, terrain)")
     t.add_argument("--profile", default="auto", help="region profile (default auto: by country)")
+    t.add_argument("--country", help="ISO alpha-2 of the place (default: from the geocoder or Overpass)")
     t.add_argument("--no-refine", action="store_true",
                    help="keep the road edges as mapped instead of fitting them to the aerial photo (a container yard or "
                         "another wide concrete area, where the photo shows no road edge)")

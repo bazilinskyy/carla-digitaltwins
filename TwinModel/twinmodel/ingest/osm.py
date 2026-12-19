@@ -228,6 +228,12 @@ COUNTRY_QUERY = ('[out:json][timeout:60];is_in({lat:.6f},{lon:.6f})->.a;'
                  'area.a["admin_level"="2"]["ISO3166-1"];out tags;')
 
 
+class CountryLookupFailed(RuntimeError):
+    """Overpass could not be asked for the country (unreachable, busy): unlike open sea, the country is not known to
+    be none. A twin built without it falls back to the global terrain and photo (EuropoortPort, 2026-12-14: an
+    Overpass 502 gave it AWS terrain and OSM map tiles instead of AHN and PDOK)."""
+
+
 def _country_cache_path(cache_dir: Path, lat: float, lon: float) -> Path:
     return cache_dir / f"country_{lat:.4f}_{lon:.4f}.json"
 
@@ -236,11 +242,12 @@ def country_for_bbox(bbox_swne: tuple[float, float, float, float],
                      cache_dir: Path | str = "data",
                      url: str = OVERPASS_URL,
                      retries: int = 2,
-                     retry_sleep: float = 3.0) -> Optional[str]:
+                     retry_sleep: float = 3.0,
+                     strict: bool = False) -> Optional[str]:
     """ISO 3166-1 alpha-2 code of the country containing the bbox centre, via Overpass
     ``is_in`` (``area["admin_level"="2"]["ISO3166-1"]``). Cached as
-    ``<cache_dir>/country_<lat>_<lon>.json``; returns ``None`` (never raises) when Overpass is
-    unreachable or the point is in no admin_level=2 area (open sea)."""
+    ``<cache_dir>/country_<lat>_<lon>.json``; returns ``None`` when the point is in no admin_level=2 area (open sea)
+    and, unless ``strict``, when Overpass is unreachable (``strict``: CountryLookupFailed then)."""
     s, w, n, e = (float(v) for v in bbox_swne)
     lat, lon = (s + n) / 2.0, (w + e) / 2.0
     cache_dir = Path(cache_dir)
@@ -283,6 +290,9 @@ def country_for_bbox(bbox_swne: tuple[float, float, float, float],
             log.warning("country lookup attempt %d failed: %s", attempt + 1, exc)
             if attempt + 1 < retries and retry_sleep > 0:
                 time.sleep(retry_sleep * (attempt + 1))
+    if strict:
+        raise CountryLookupFailed(f"Overpass could not be asked for the country of ({lat:.5f}, {lon:.5f}) "
+                                  f"after {max(1, retries)} attempts")
     log.warning("country: Overpass unreachable; region unknown")
     return None
 

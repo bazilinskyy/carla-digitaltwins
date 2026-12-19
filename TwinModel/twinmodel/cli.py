@@ -825,9 +825,16 @@ def building_coverage(osm, frame: LocalFrame, bbox: tuple[float, float, float, f
         return None
 
 
-def country_for_bbox(bbox: tuple[float, float, float, float], cache_dir: Path) -> Optional[str]:
+class CountryUnknown(RuntimeError):
+    """The country lookup failed (not open sea): the build stops rather than fall back to the global data."""
+
+
+def country_for_bbox(bbox: tuple[float, float, float, float], cache_dir: Path,
+                     unknown_ok: bool = False) -> Optional[str]:
     """ISO 3166-1 alpha-2 of the bbox via ``ingest.osm.country_for_bbox`` when that exists
-    (worker D2), else None (-> the caller falls back to EU_DENSE)."""
+    (worker D2), else None (-> the caller falls back to EU_DENSE). A lookup that fails (Overpass unreachable or busy)
+    raises CountryUnknown, unless ``unknown_ok``: a twin built then would silently get the global terrain and photo
+    (EuropoortPort, 2026-12-14). Open sea (no country) stays None."""
     from .ingest import osm as osm_mod
     fn: Optional[Callable] = getattr(osm_mod, "country_for_bbox", None)
     if fn is None:
@@ -835,24 +842,34 @@ def country_for_bbox(bbox: tuple[float, float, float, float], cache_dir: Path) -
         return None
     try:
         try:
-            iso2 = fn(bbox, cache_dir)
-        except TypeError:
-            iso2 = fn(bbox)
-    except Exception as exc:  # noqa: BLE001 - network / lookup failure -> unknown
-        log.warning("profile: country lookup failed (%s), country unknown", exc)
+            iso2 = fn(bbox, cache_dir, strict=True)
+        except TypeError:          # a lookup without strict (tests, older ingest), or with the bbox only
+            try:
+                iso2 = fn(bbox, cache_dir)
+            except TypeError:
+                iso2 = fn(bbox)
+    except Exception as exc:  # noqa: BLE001 - network / lookup failure
+        if not unknown_ok:
+            raise CountryUnknown(f"the country lookup failed ({exc})") from exc
+        log.warning("profile: country lookup failed (%s), country unknown (--unknown-country-ok)", exc)
         return None
     return str(iso2).upper() if iso2 else None
 
 
 def select_profile(choice: str, osm, frame: LocalFrame, bbox: tuple[float, float, float, float],
-                   cache_dir: Path) -> tuple[profiles.StreetProfile, dict[str, Any]]:
+                   cache_dir: Path, country: Optional[str] = None,
+                   unknown_ok: bool = False) -> tuple[profiles.StreetProfile, dict[str, Any]]:
     """Resolve ``--profile``: a name, or ``auto`` = ``profiles.choose_for_country(iso2,
-    building_coverage)``. Returns the profile and the ``metadata["profile"]`` record."""
+    building_coverage)``. Returns the profile and the ``metadata["profile"]`` record. ``country`` (``--country``)
+    skips the lookup; a failed lookup raises CountryUnknown unless ``unknown_ok``."""
     coverage = building_coverage(osm, frame, bbox)
     if choice != "auto":
         p = profiles.by_name(choice)
         return p, {"name": p.name, "source": "cli", "iso2": None, "building_coverage": coverage}
-    iso2 = country_for_bbox(bbox, cache_dir)
+    if country:
+        iso2 = country.upper()
+    else:
+        iso2 = country_for_bbox(bbox, cache_dir, unknown_ok=True) if unknown_ok else country_for_bbox(bbox, cache_dir)
     p = profiles.choose_for_country(iso2, coverage)
     # the country's best open data first (twinmodel.regions): national photo and terrain, global fallbacks
     from . import regions
@@ -932,8 +949,14 @@ def build(args: argparse.Namespace) -> int:
 
     # 0. profile: chosen before the lane graph, active for every stage that follows --------
     with timer.stage("profile"):
-        profile, profile_meta = select_profile(getattr(args, "profile", "auto") or "auto",
-                                               osm, frame, bbox, cache)
+        try:
+            profile, profile_meta = select_profile(getattr(args, "profile", "auto") or "auto",
+                                                   osm, frame, bbox, cache, getattr(args, "country", None),
+                                                   getattr(args, "unknown_country_ok", False))
+        except CountryUnknown as exc:
+            log.error("build stopped: %s. Try again later, give --country XX (ISO alpha-2), or --unknown-country-ok "
+                      "for the global terrain and photo", exc)
+            return 3
         build_meta["profile"] = profile_meta
         cov = profile_meta.get("building_coverage")
         log.info("profile: %s (%s, country %s, building coverage %s)", profile.name,
@@ -1353,6 +1376,9 @@ def _build_parser() -> argparse.ArgumentParser:
     b.add_argument("--no-street-areas", action="store_true",
                    help="no official street-surface map (NL: BGT wegdeel) for the canyon leftovers; OSM only")
     b.add_argument("--mask-method", default="classical", choices=["classical", "sam", "auto"])
+    b.add_argument("--country", help="ISO alpha-2 of the place (skips the country lookup)")
+    b.add_argument("--unknown-country-ok", action="store_true",
+                   help="build on when the country lookup fails (global terrain and photo); default: stop")
     b.add_argument("--profile", default="auto", choices=list(PROFILE_CHOICES),
                    help="region profile (twinmodel.profiles); auto = by country + building density")
     b.add_argument("--step", type=float, default=1.0, help="waypoint step for validation (m)")
