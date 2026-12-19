@@ -42,6 +42,10 @@ BED_GRID_FAR = 16.0
 SURFACE_GRID = 20.0      # m, flat water surfaces
 SURFACE_GRID_SLOPED = 10.0
 WALL_MIN_M = 0.03        # an edge step lower than this gets no wall
+# the wall where the water is cut at the twin's edge (the far ring's water goes on outside) stops this far under the
+# surface: reaching it, its top edge lay in the water plane and drew a dark hairline along the edge (EuropoortPort,
+# x = 218 m, 2026-12-17/18)
+RIM_SINK_M = 0.6
 WALL_STEP_M = 2.0        # wall vertices along the edge
 MIN_PIECE_M2 = 0.5
 
@@ -232,7 +236,7 @@ def add_water(mb_of: Callable, model: TwinModel, layer: W.WaterLayer, burn: Base
                     continue
                 c = int(cls[start])
                 sel = slice(start, i + 1)
-                top = (np.minimum(surf[sel], zt_land[sel]) if c == 2 else zt_land[sel])
+                top = (np.minimum(surf[sel] - RIM_SINK_M, zt_land[sel]) if c == 2 else zt_land[sel])
                 bot = zb[sel]
                 if float(np.max(top - bot)) >= WALL_MIN_M:
                     bot2 = np.minimum(bot, top)
