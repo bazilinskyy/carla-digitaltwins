@@ -529,6 +529,39 @@ def _offline_country(monkeypatch, iso2="ES"):
     monkeypatch.setattr(osm_mod, "country_for_bbox", lambda *a, **k: iso2)
 
 
+def test_a_bake_of_a_prepared_twin_keeps_its_detail_and_far_ring(monkeypatch, tmp_path, capsys):
+    # HoekVanHollandPort, 2026-12-19: a bake with --skip ...,clearance,detail,gaps,paving,cycle,farring undid the
+    # landmarks, gaps, paving and cycle paths first (the far ring went with them) and baked the bare export
+    _offline_country(monkeypatch, "NL")
+    out = tmp_path / "hvh"
+    (out / "ue").mkdir(parents=True)
+    man = {"name": "Hvh", "assets": [], "stats": {"assets": 10}, "landmarks": {"report": {}}, "surface_gaps": {},
+           "paving": {}, "cycle_paths": {}, "far_ring": "far_ring/far_ring.json"}
+    (out / "ue" / "manifest.json").write_text(json.dumps(man))
+    undone = []
+    monkeypatch.setattr(twin, "_undo_detail", lambda ue: undone.append(ue))
+    ran = []
+
+    def fake_run(cmd, log_path, cwd=None, watchdog=None, nice=0):
+        ran.append([str(c) for c in cmd])
+        return {"rc": 0, "seconds": 1.0, "peak_rss_gb": 0.0, "killed": None, "tail": []}
+    monkeypatch.setattr(twin, "run", fake_run)
+    from twinmodel import cli
+    skip = "build,export,buildings,ground,clearance,detail,gaps,paving,cycle,farring,nav"
+    args = cli._build_parser().parse_args(["twin", "--bbox", *map(str, SALAMANCA), "--name", "Hvh", "--out", str(out),
+                                           "--cache", str(tmp_path / "data"), "--country", "NL", "--skip", skip])
+    args.func(args)
+    assert undone == []
+    assert json.loads((out / "ue" / "manifest.json").read_text())["far_ring"] == "far_ring/far_ring.json"
+    assert not any(Path(c[1]).name in ("road_clearance.py", "landmarks.py") for c in ran if len(c) > 1)
+    # skipping only some of them still starts the rest again from the uncut meshes
+    args = cli._build_parser().parse_args(["twin", "--bbox", *map(str, SALAMANCA), "--name", "Hvh", "--out", str(out),
+                                           "--cache", str(tmp_path / "data"), "--country", "NL",
+                                           "--skip", "build,export,buildings,ground,clearance,farring,nav"])
+    args.func(args)
+    assert len(undone) == 1
+
+
 def test_a_bbox_twin_stops_when_the_country_lookup_fails(monkeypatch, tmp_path, capsys):
     # EuropoortPort, 2026-12-14: an Overpass 502 left the country unknown and the twin got the global data
     from twinmodel import cli

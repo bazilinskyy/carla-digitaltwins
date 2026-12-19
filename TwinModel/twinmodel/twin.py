@@ -378,8 +378,9 @@ def twin(args) -> int:
     else:
         say("skip", "ground", "no open aerial photo here: CARLA's ground materials stay")
     # 5b. clearance (always redone: it starts from the uncut meshes, about a minute); the steps after it are undone
-    # first, newest first, so each starts again from what the one before it left
-    if man_path.exists():
+    # first, newest first, so each starts again from what the one before it left. When all of them are skipped (a
+    # bake of a prepared twin) nothing is undone: their work, and the far ring after them, stays in the manifest.
+    if man_path.exists() and not REDONE_STEPS <= skip:
         _undo_detail(out / "ue")
         ccmd = [py, TOOLS / "road_clearance.py", out, "--max-road", str(args.clearance_max_road),
                 "--max-walk", str(args.clearance_max_walk)]
@@ -558,6 +559,9 @@ def _clearance_text(out: Path) -> str:
         return f"{cut.get('passage', 0)} passages, {cut.get('trim', 0)} trims (not checked: no carla module)"
     return (f"{cut.get('passage', 0)} passages, {cut.get('trim', 0)} trims; blocked lane samples: "
             f"{a['road']['blocked']} driving, {a['walk']['blocked']} sidewalk")
+
+
+REDONE_STEPS = {"clearance", "detail", "gaps", "paving", "cycle"}     # always redone, from the uncut meshes
 
 
 def _undo_detail(ue: Path) -> None:
