@@ -395,16 +395,16 @@ def build(args) -> int:
         rho = np.hypot(grid.xy[:, 0] - cx, grid.xy[:, 1] - cy)
         cell_at = np.maximum(spec.seam_step_m, 2 * np.pi * rho / max(len(grid.perim), 1))
         z = water.carve(grid.xy[:, 0], grid.xy[:, 1], z, cell_at, raise_land=grid.off > 0.0)
-        twin_box = sbox(*rect)
+        twin_box = fw.twin_cut(rect)        # the ring's water laps SEAM_LAP_M under the twin's, SEAM_DROP_M lower
         nbox = sbox(*water.near.box)
         near_wet = near_geom.simplify(0.5).buffer(fw.SHORE_LAP_M).intersection(nbox).difference(twin_box)
-        parts = [fw.surface_mesh(near_wet, 100.0, water)]
+        parts = [fw.surface_mesh(near_wet, 100.0, water, fw.SEAM_DROP_M)]
         if water.mid is not None:
             r_m = spec.radius_m
             far_wet = unary_union([p.buffer(args.water_cell) for p in fw.polygons(
                 fw.mask_polygons(water.mid, 0.6 * args.water_cell))])
             far_wet = far_wet.intersection(sbox(cx - r_m, cy - r_m, cx + r_m, cy + r_m)).difference(nbox)
-            parts.append(fw.surface_mesh(far_wet, 500.0, water))
+            parts.append(fw.surface_mesh(far_wet, 500.0, water, fw.SEAM_DROP_M))
         wet = {k: fr.MeshPart(p, f, uv, np.tile([0.0, 0.0, 1.0], (len(p), 1)))
                for k, (p, f, uv) in zip(("near", "mid"), parts) if len(f)}
         sp, sf = fw.shore_strip(water, surface, rect)

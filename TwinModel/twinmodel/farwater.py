@@ -41,6 +41,11 @@ SHORE_BAND_M = 40.0        # the strip reaches this far inland
 SHORE_WET_M = 12.0         # and this far into the water
 SHORE_LIFT_M = 0.12        # the strip lies this far over the coarse ground (the same photo: no seam to see)
 SHORE_LAP_M = 8.0          # the near surface runs this far under the land
+# where the ring's water meets the twin's: meeting edge to edge in one plane they left a hairline crack (EuropoortPort,
+# x = 218 m, 2026-12-17/18: the dark bed seen through it); the ring's water now runs SEAM_LAP_M under the twin's and
+# lies SEAM_DROP_M lower everywhere, so the twin's sheet covers the seam and nothing z-fights in the lap
+SEAM_LAP_M = 2.0
+SEAM_DROP_M = 0.03
 FREEBOARD_M = 0.5
 
 
@@ -232,8 +237,16 @@ def shore_level(surface: Callable, shore_xy, freeboard: float = FREEBOARD_M) -> 
     return float(np.percentile(z, 10) - freeboard) if len(z) else 0.0
 
 
-def surface_mesh(geom, cell: float, water: RingWater):
-    """(positions, faces, uvs) of the water over ``geom``: cut by a ``cell`` grid, facing up, the twin's UVs (metres)."""
+def twin_cut(rect):
+    """The part of the twin's rectangle the ring's water leaves out: all but a SEAM_LAP_M band inside its edge."""
+    from shapely.geometry import box as sbox
+    x0, y0, x1, y1 = rect
+    return sbox(x0 + SEAM_LAP_M, y0 + SEAM_LAP_M, x1 - SEAM_LAP_M, y1 - SEAM_LAP_M)
+
+
+def surface_mesh(geom, cell: float, water: RingWater, drop: float = 0.0):
+    """(positions, faces, uvs) of the water over ``geom``: cut by a ``cell`` grid, facing up, the twin's UVs (metres);
+    ``drop`` m under the surface (SEAM_DROP_M for the ring's sheets)."""
     from .export.mesh import _grid_split, triangulate_polygon
     P, F, n = [], [], 0
     for poly in polygons(geom, 1.0):
@@ -245,7 +258,7 @@ def surface_mesh(geom, cell: float, water: RingWater):
     if not P:
         return np.zeros((0, 3)), np.zeros((0, 3), np.int64), np.zeros((0, 2))
     v = np.concatenate(P)
-    return (np.column_stack([v, water.surface(v[:, 0], v[:, 1])]), np.concatenate(F),
+    return (np.column_stack([v, water.surface(v[:, 0], v[:, 1]) - drop]), np.concatenate(F),
             np.column_stack([v[:, 0], -v[:, 1]]))
 
 
