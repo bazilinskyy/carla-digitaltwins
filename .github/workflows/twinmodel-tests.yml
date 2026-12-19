@@ -1,0 +1,27 @@
+# The TwinModel tests (Shadab, 2026-12-18): each push and pull request, on a fresh install of TwinModel's own
+# dependencies (pyproject.toml). Tests that need CARLA's Python package or baked twins skip here.
+# Python 3.11 is not in the matrix yet: with the older numpy and scipy it gets, test_imagery_refine's
+# test_refine_drivable_bounds_and_topology fails (Hausdorff 3.07 m over the 2.75 m bound, 2026-12-18).
+name: twinmodel-tests
+on:
+  push:
+  pull_request:
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.12", "3.13"]
+    defaults:
+      run:
+        working-directory: TwinModel
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: TwinModel/pyproject.toml
+      - run: pip install -e . pytest
+      - run: python -m pytest -q tests
