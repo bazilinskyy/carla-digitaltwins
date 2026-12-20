@@ -841,6 +841,27 @@ def test_textured_surfaces_go_to_the_tile_atlas(tmp_path):
     assert "photo_textured_surfaces" not in stats and stats["photo_walls_all_styled"] == 1
 
 
+def test_building_meshes_are_merged_per_cell_not_per_tile(tmp_path):
+    """Lumen needs small meshes (surface cache cards, distance field): buildings go into their cell's mesh
+    (BUILDING_CELL_M by their centre), so two buildings of one tile far apart are two meshes, two close ones one."""
+    def bld(i, x, y):
+        surf = ex.prism(box(x, y, x + 10, y + 10), 0.0, 20.0)
+        return rb.RealBuilding(id=f"NL.{i}", surfaces=surf, poly=box(x, y, x + 10, y + 10), ground=0.0, height=20.0,
+                               roof_z=20.0)
+    build = tmp_path / "b"
+    (build / "ue" / "meshes").mkdir(parents=True)
+    man = _man()
+    src = rb.Source(name="3dbag", label="3DBAG", asset_source="3DBAG")
+    rb.apply(build, man, [bld(0, 5, 5), bld(1, 20, 5), bld(2, 200, 200)], src, looks=False)
+    walls = sorted(a["asset"] for a in man["assets"] if a["kind"] in ("building", "building_3dbag"))
+    assert rb.cell_of(5, 5, (0, 0), 250.0, 4) == (0, 0) and rb.cell_of(205, 205, (0, 0), 250.0, 4) == (3, 3)
+    assert walls == ["T_L0_building_0_0_c00", "T_L0_building_0_0_c33"], walls
+    assert all(a["tile"] == [0, 0] for a in man["assets"])
+    for a in man["assets"]:
+        ext = max(a["bbox_ue"]["max"][i] - a["bbox_ue"]["min"][i] for i in (0, 1)) / 100
+        assert ext <= rb.BUILDING_CELL_M, (a["asset"], ext)
+
+
 def test_crossing_ways_become_zebras_with_their_walking_direction():
     from twinmodel import profiles
     from twinmodel.export.ue import crossing_walk_dir, zebra_stripes

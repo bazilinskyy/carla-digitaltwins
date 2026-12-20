@@ -556,6 +556,14 @@ class _Builder:
 
 PHOTO_WALLS_ABOVE_M = 8.0   # a city model's wall photos only above this height (the street storeys get a style)
 PHOTO_MIN_SPAN_M = 4.0      # a building lower than PHOTO_WALLS_ABOVE_M plus this: the style on every wall
+# Building meshes are merged per cell of about this size (by each building's centre), not per 250 m tile
+# (shade78, 2026-12-20). Lumen lights a mesh from its surface cache (at most MaxLumenMeshCards cards, placed on a
+# voxel grid of 64 cells over the mesh's bounds) and traces it through its mesh distance field (at most 256 voxels
+# along its longest side): a 250-400 m tile of merged city blocks got 6 m card voxels, 1.6 m distance-field voxels
+# and 12 cards for hundreds of walls, so the walls of a street canyon had no surface cache and returned no light.
+# Shibuya's shaded streets between 40-200 m towers rendered near black (only Lumen's sky-light leak lit them).
+# Smaller meshes give every wall cards and a fine distance field; Epic's Lumen guide says the same (modular meshes).
+BUILDING_CELL_M = 62.5
 _PHOTO_MEAN = {}
 
 
@@ -638,6 +646,15 @@ def atlas_uv(uv: np.ndarray, rect, atlas_px: int = ATLAS_PX) -> np.ndarray:
     u = np.clip(uv[:, 0], 0.5 / w, 1 - 0.5 / w)
     v = np.clip(uv[:, 1], 0.5 / h, 1 - 0.5 / h)
     return np.column_stack([(x + u * w) / atlas_px, (y + (1.0 - v) * h) / atlas_px])
+
+
+def cell_of(x: float, y: float, tile, tile_m: float, n_cells: int) -> tuple:
+    """The cell (i, j) of a tile's n_cells x n_cells grid that holds the point x, y (BUILDING_CELL_M)."""
+    if n_cells <= 1 or tile_m <= 0:
+        return (0, 0)
+    size = tile_m / n_cells
+    return (min(n_cells - 1, max(0, int(math.floor((x - tile[0] * tile_m) / size)))),
+            min(n_cells - 1, max(0, int(math.floor((y - tile[1] * tile_m) / size)))))
 
 
 def apply(build: Path, man: dict, buildings: list, source: Source, *, looks: bool = True,
@@ -740,7 +757,8 @@ def apply(build: Path, man: dict, buildings: list, source: Source, *, looks: boo
         styles_n[style] += 1
 
     # ---- meshes
-    tiles = defaultdict(lambda: defaultdict(_Builder))   # tile -> (material key, low) -> builder
+    tiles = defaultdict(lambda: defaultdict(_Builder))   # (tile, cell) -> (material key, low) -> builder
+    n_cells = max(1, int(round(tile_m / BUILDING_CELL_M))) if tile_m > 0 else 1   # per tile side (BUILDING_CELL_M)
     photo = defaultdict(lambda: {"images": {}, "parts": []})   # tile -> the source's photo-textured surfaces
     n_textured = 0
     used_keys = set()
@@ -756,6 +774,7 @@ def apply(build: Path, man: dict, buildings: list, source: Source, *, looks: boo
             continue
         cx, cy = b.centre or (float(np.mean(allv[:, 0])), float(np.mean(allv[:, 1])))
         tile = _tile_index(cx, cy, tile_m)
+        group = (tile, cell_of(cx, cy, tile, tile_m, n_cells))   # the mesh this building goes into
         ground = float(b.ground) if b.ground is not None else float(allv[:, 2].min())
         photo_roof = ortho is not None and (source.roof_photo_max_m is None or b.height <= source.roof_photo_max_m)
         st = facades.STYLES.get(i["style"]) if looks else None
@@ -809,7 +828,7 @@ def apply(build: Path, man: dict, buildings: list, source: Source, *, looks: boo
                 continue
             v, tri, normal = res
             n_tris += len(tri)
-            tb = tiles[tile]
+            tb = tiles[group]
             used = True
             photo_cut = False
             if looks and si in b.textures:   # the source's own photo: into the tile's atlas
@@ -826,7 +845,7 @@ def apply(build: Path, man: dict, buildings: list, source: Source, *, looks: boo
                         if len(ta):
                             ph = photo[tile]
                             idx = ph["images"].setdefault(img, len(ph["images"]))
-                            ph["parts"].append((va[:, :3], normal, va[:, 3:5], idx, ta))
+                            ph["parts"].append((va[:, :3], normal, va[:, 3:5], idx, ta, group))
                             n_textured += 1
                         if not len(tb_):
                             continue
@@ -836,7 +855,7 @@ def apply(build: Path, man: dict, buildings: list, source: Source, *, looks: boo
                 if not photo_cut:
                     ph = photo[tile]
                     idx = ph["images"].setdefault(img, len(ph["images"]))
-                    ph["parts"].append((v, normal, uv, idx, tri))
+                    ph["parts"].append((v, normal, uv, idx, tri, group))
                     n_textured += 1
                     continue
 
@@ -978,8 +997,8 @@ def apply(build: Path, man: dict, buildings: list, source: Source, *, looks: boo
         paths = [p for p, _ in sorted(ph["images"].items(), key=lambda t: t[1])]
         atlas, place = build_atlas(paths)
         key = "photo_%d_%d" % tile
-        for v, normal, uv, idx, tri in ph["parts"]:
-            tiles[tile][(key, False)].add(v, normal, atlas_uv(uv, place[idx]), tri)
+        for v, normal, uv, idx, tri, group in ph["parts"]:
+            tiles[group][(key, False)].add(v, normal, atlas_uv(uv, place[idx]), tri)
         used_keys.add(key)
         atlases[key] = atlas
 
@@ -1105,18 +1124,19 @@ def apply(build: Path, man: dict, buildings: list, source: Source, *, looks: boo
         for a in old:
             (out / a["file"]).unlink(missing_ok=True)
     assets = [a for a in man["assets"] if a["kind"] not in ("building", "building_3dbag", "roof")]
-    for (tx, ty), mats in sorted(tiles.items()):
+    for ((tx, ty), cell), mats in sorted(tiles.items()):
         for (key, low), bld in sorted(mats.items()):
             if not bld.faces:
                 continue
             pos, nrm, uv, faces = bld.arrays()
             is_roof = key.startswith("roof")
+            where = f"{tx}_{ty}" + ("_c%d%d" % cell if n_cells > 1 else "")   # tile, then the cell in it
             if key == "building":
-                asset = f"{name}_L0_building_{tx}_{ty}"
+                asset = f"{name}_L0_building_{where}"
             elif key.startswith("photo_"):
-                asset = f"{name}_L0_building_{tx}_{ty}_photo"
+                asset = f"{name}_L0_building_{where}_photo"
             else:
-                asset = f"{name}_L0_{'roof' if is_roof else 'building'}_{tx}_{ty}" + \
+                asset = f"{name}_L0_{'roof' if is_roof else 'building'}_{where}" + \
                         ("" if is_roof else "_" + key[len("facade_"):] + ("_p" if low else ""))
                 if key == "roof":
                     asset += "_plain"
