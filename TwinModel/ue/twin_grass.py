@@ -88,7 +88,17 @@ def info():
 
 
 def level_dryness(name):
+    """The level's lawn dryness: its lawn master's Lawn Dryness (twin_lawn_look.py: the climate lowered to what the
+    aerial photo measures, round 78), else the climate's (twin_materials.lawn_dryness from the geoReference)."""
     import twin_materials as tm
+    master = "%s/%s" % (tm.LAWN_DIR_FMT % name, tm.LAWN_MASTER)
+    if EAL.does_asset_exist(master):
+        try:
+            v = MEL.get_material_default_scalar_parameter_value(EAL.load_asset(master), "Lawn Dryness")
+            if v:
+                return float(v)
+        except Exception:  # noqa: BLE001
+            pass
     p = os.path.join(unreal.Paths.project_content_dir(), "Carla", "Maps", "Twins", name, "OpenDrive", name + ".xodr")
     try:
         with open(p, encoding="utf-8", errors="replace") as f:
@@ -241,6 +251,11 @@ def _ground_hit(world, x, y):
     hits = unreal.SystemLibrary.line_trace_multi(world, unreal.Vector(x, y, 200000.0), unreal.Vector(x, y, -50000.0),
                                                  unreal.TraceTypeQuery.TRACE_TYPE_QUERY1, True, [],
                                                  unreal.DrawDebugTrace.NONE, True)
+    if not hits:        # simple collision (as ue/place_traffic_signs.py traces)
+        h = unreal.SystemLibrary.line_trace_single(world, unreal.Vector(x, y, 200000.0), unreal.Vector(x, y, -50000.0),
+                                                   unreal.TraceTypeQuery.TRACE_TYPE_QUERY1, False, [],
+                                                   unreal.DrawDebugTrace.NONE, True)
+        hits = [h] if h is not None and h.to_tuple()[0] else []
     for h in hits or []:
         t = unreal.GameplayStatics.break_hit_result(h)
         actor, comp = t[9], t[10]
@@ -253,6 +268,101 @@ def _ground_hit(world, x, y):
             SEEN[names[-1]] = SEEN.get(names[-1], 0) + 1
         return None                # something else is above the ground here
     return None
+
+
+def _ground_actors():
+    out = []
+    for a in unreal.get_editor_subsystem(unreal.EditorActorSubsystem).get_all_level_actors():
+        for comp in a.get_components_by_class(unreal.StaticMeshComponent) or []:
+            try:
+                mesh = comp.get_editor_property("static_mesh")
+            except Exception:  # noqa: BLE001
+                mesh = None
+            if mesh is not None and "_ground_" in mesh.get_name():
+                out.append((a, comp, mesh))
+    return out
+
+
+class GroundHeights:
+    """The ground tiles' own surface from their meshes (a commandlet's line traces can miss the tiles of a World
+    Partition level: SalamancaPlaza 2026-12-13, 0 hits in 35,289 traces). Each triangle in world cm goes into the
+    B-sized buckets its box touches; the height at a point is the plane of the triangle that holds it (barycentric),
+    the normal that triangle's. Only where no triangle holds the point (a gap between tiles) the inverse-distance
+    mean of the nearest vertices within 3 buckets (round 77 used only that: the tiles' vertices lie about 9 m apart,
+    so 57,002 of SalamancaPlaza's 108,076 points got no height)."""
+    B = 500.0
+
+    def __init__(self, ground):
+        self.tris = {}
+        self.verts = {}
+        self.n = 0
+        self.n_tris = 0
+        for a, comp, mesh in ground:
+            tf = comp.get_world_transform()
+            try:
+                sec = unreal.ProceduralMeshLibrary.get_section_from_static_mesh(mesh, 0, 0)
+            except Exception as exc:  # noqa: BLE001
+                _log("%s: no vertices (%s)" % (mesh.get_name(), exc))
+                continue
+            verts, tris = sec[0], sec[1]
+            w = [tf.transform_location(v) for v in verts]
+            for p in w:
+                self.verts.setdefault(self._key(p.x, p.y), []).append((p.x, p.y, p.z))
+            self.n += len(w)
+            for i in range(0, len(tris) - 2, 3):
+                t = (w[tris[i]], w[tris[i + 1]], w[tris[i + 2]])
+                tri = tuple((p.x, p.y, p.z) for p in t)
+                x0, x1 = min(q[0] for q in tri), max(q[0] for q in tri)
+                y0, y1 = min(q[1] for q in tri), max(q[1] for q in tri)
+                for kx in range(int(math.floor(x0 / self.B)), int(math.floor(x1 / self.B)) + 1):
+                    for ky in range(int(math.floor(y0 / self.B)), int(math.floor(y1 / self.B)) + 1):
+                        self.tris.setdefault((kx, ky), []).append(tri)
+                self.n_tris += 1
+
+    def _key(self, x, y):
+        return int(math.floor(x / self.B)), int(math.floor(y / self.B))
+
+    @staticmethod
+    def _bary(tri, x, y):
+        (ax, ay, az), (bx, by, bz), (cx, cy, cz) = tri
+        d = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy)
+        if abs(d) < 1e-6:
+            return None
+        u = ((by - cy) * (x - cx) + (cx - bx) * (y - cy)) / d
+        v = ((cy - ay) * (x - cx) + (ax - cx) * (y - cy)) / d
+        if u < -1e-4 or v < -1e-4 or u + v > 1.0001:
+            return None
+        z = u * az + v * bz + (1.0 - u - v) * cz
+        nx = (by - ay) * (cz - az) - (bz - az) * (cy - ay)
+        ny = (bz - az) * (cx - ax) - (bx - ax) * (cz - az)
+        nz = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
+        if nz < 0:
+            nx, ny, nz = -nx, -ny, -nz
+        ln = math.sqrt(nx * nx + ny * ny + nz * nz) or 1.0
+        return z, (nx / ln, ny / ln, nz / ln)
+
+    def at(self, x, y):
+        best = None
+        for tri in self.tris.get(self._key(x, y), ()):
+            got = self._bary(tri, x, y)
+            if got is not None and (best is None or got[0] > best[0]):     # the top where tiles overlap
+                best = got
+        if best is not None:
+            z, (nx, ny, nz) = best
+            return unreal.Vector(x, y, z), unreal.Vector(nx, ny, max(nz, 0.3))
+        kx, ky = self._key(x, y)
+        near = []
+        for i in (-1, 0, 1):
+            for j in (-1, 0, 1):
+                for v in self.verts.get((kx + i, ky + j), ()):
+                    near.append(((v[0] - x) ** 2 + (v[1] - y) ** 2, v))
+        if not near:
+            return None
+        near.sort(key=lambda t: t[0])
+        near = near[:4]
+        ws = [1.0 / (d + 1.0) for d, _ in near]
+        z = sum(w * v[2] for w, (_, v) in zip(ws, near)) / sum(ws)
+        return unreal.Vector(x, y, z), unreal.Vector(0.0, 0.0, 1.0)
 
 
 def plant(name, points_file):
@@ -269,6 +379,15 @@ def plant(name, points_file):
     for ft in all_foliage_types():
         unreal.InstancedFoliageActor.remove_all_instances(world, ft)
     lo, hi = gl.heights(dry)
+    ground = _ground_actors()
+    _log("%s: %d ground tile components loaded%s" % (name, len(ground), (
+        " (first %s: collision %s)" % (ground[0][2].get_name(), ground[0][1].get_collision_enabled())) if ground else ""))
+    heights = None
+    probe = [(p[0], p[1]) for pts in data["tiles"].values() for p in pts[:5]][:40]
+    if probe and not any(_ground_hit(world, x, y) for x, y in probe):
+        heights = GroundHeights(ground)
+        _log("%s: no trace hit the ground at %d probe points (seen %s): heights from the tiles' %d triangles "
+             "(%d vertices)" % (name, len(probe), SEEN, heights.n_tris, heights.n))
     cells = {}
     per = [[] for _ in fts]
     n_pts = n_miss = 0
@@ -277,7 +396,8 @@ def plant(name, points_file):
             n_pts += 1
             key = (int(math.floor(x / 100.0)), int(math.floor(y / 100.0)))
             if key not in cells:
-                cells[key] = _ground_hit(world, key[0] * 100.0 + 50.0, key[1] * 100.0 + 50.0)
+                cx, cy = key[0] * 100.0 + 50.0, key[1] * 100.0 + 50.0
+                cells[key] = heights.at(cx, cy) if heights is not None else _ground_hit(world, cx, cy)
             hit = cells[key]
             if hit is None:
                 n_miss += 1

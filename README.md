@@ -306,7 +306,11 @@ from the mask). The lawn master (`ue/twin_lawn.py`, `LAWN_VERSION` 4) now has, w
 grass at 2.1 m, CC0; credited as `ambientcg_grass001` / `ambientcg_ground003`): a second grass mixed in by a
 9 m noise (no repeat at any distance), turned 90 degrees; a camera-distance blend from 10 m over 30 m to the far
 grass instead of the photo; dry patches (straw) by climate (`lawn_dryness` from the geo reference: 0.45 in
-Mediterranean climates such as Salamanca, 0.6 in deserts, 0.12 elsewhere); one value and saturation (0.72, 1.1);
+Mediterranean climates such as Salamanca, 0.6 in deserts, 0.12 elsewhere), lowered to what the place's own aerial
+photo shows (round 78: Salamanca's lawns are watered, green in the PNOA ortho, 0.14; `lawn.measured_dryness` over
+the lawn mask's green pixels, used once 20,000 pixels are measured, never raising the climate's value since the
+orthos' white balance differs; `tools/ground_photo.py` writes it into the manifest, `tools/lawn_dryness.py
+EXPORT/ue ... --look DIR` into a baked level's look.json for `twin_lawn_look.py`); one value and saturation (0.72, 1.1);
 the mask's own low mips as "lawn around here", so a hole or a partial mask inside a lawn is filled with grass where
 the photo is dark (shade) and worn ground where it is bright, and the lawn's edge is worn (bare soil, Ground003)
 over about a metre towards kerbs and paving; and a sharper mask edge (`Mask Sharpness` 2). All are scalars on
@@ -336,8 +340,10 @@ there as foliage: `ue/grass_look.py` picks the squattest usable meshes and sizes
 5-12 cm where the lawn is dry), several tufts per point when one is too small for its cell, random turn, no
 collision or shadow, culled from 22 to 35 m; their colour follows the place (`lawn_dryness`: material instances of
 the tufts' own material with straw and olive per-instance colour variation in a dry-summer lawn, green in a
-temperate one; shared per dryness bucket, `MI_TwinGrass_D45_*`, `FT_TwinGrass_D45_*`). Each tuft stands at the
-height of the level's own ground tile under it (none where something else is above the ground); `--off` removes
+temperate one; shared per dryness bucket, `MI_TwinGrass_D45_*`, `FT_TwinGrass_D45_*`). The tufts take the dryness of the level's `M_TwinLawn` (so plant after `twin_lawn_look.py`). Each tuft stands at the
+height of the level's own ground tile under it (a line trace, else the plane of the tile triangle under it, as a
+commandlet's traces miss a World Partition level's tiles: round 77 used the nearest vertices and left half of
+Salamanca's points out; none where something else is above the ground); `--off` removes
 them, `--info` lists the meshes and their colours. The instances live in the level (World Partition: one foliage
 actor per grid cell), so a rebake drops them: run it again after one.
 
