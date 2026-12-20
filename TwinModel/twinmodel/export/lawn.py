@@ -165,6 +165,35 @@ def lawn_tint(img: np.ndarray, mask: np.ndarray, px_m: float) -> np.ndarray:
     return np.clip(a * tint + (1.0 - a) * out, 0.0, 2.0)
 
 
+def measured_dryness(img: np.ndarray, mask: np.ndarray) -> tuple[float, int]:
+    """(sum, count) of the photo's dryness (DRY_RG: 0 green .. 1 straw) over the measurable lawn pixels of one tile:
+    the lawn mask's green, unshaded pixels, as lawn_tint measures them. Summed over a twin's tiles it says how dry its
+    lawns really are (realism round 78: Salamanca's PNOA lawns measure 0.14, green as its tree crowns, while its
+    dry-summer climate box says 0.45)."""
+    img = np.asarray(img, dtype=np.float32)
+    bg = img[..., 2] / np.maximum(img[..., 1], 1.0)
+    m = (np.asarray(mask) > 0.5) & (exg(img) > EXG_MIN) & (bg < BG_MAX)
+    if not m.any():
+        return 0.0, 0
+    rg = img[..., 0][m] / np.maximum(img[..., 1][m], 1.0)
+    dry = np.clip((rg - DRY_RG[0]) / (DRY_RG[1] - DRY_RG[0]), 0.0, 1.0)
+    return float(dry.sum()), int(m.sum())
+
+
+MEASURED_MIN_PX = 20000      # measurable lawn pixels a twin needs before its photo overrides the climate guess
+
+
+def place_dryness(climate: float | None, dry_sum: float, n: int, default: float = 0.12) -> float | None:
+    """The lawn master's Lawn Dryness for a twin: the climate's guess (twin_materials.lawn_dryness), lowered to what
+    its aerial photo measures when that is greener (watered city lawns in a dry-summer place), never raised (the
+    photo's own dry tint already shows a brown lawn, and orthos differ in white balance); at least ``default``."""
+    if climate is None:
+        return None
+    if n < MEASURED_MIN_PX:
+        return climate
+    return round(max(default, min(climate, dry_sum / n)), 3)
+
+
 def pack(mask: np.ndarray, tint: np.ndarray, out_px: int = OUT_PX) -> np.ndarray:
     """The tile's lawn texture (out_px x out_px x 4 uint8, row 0 north): RGB tint / 2, A mask. Area-averaged
     down to out_px (the material samples it with the mesh's tile UVs)."""

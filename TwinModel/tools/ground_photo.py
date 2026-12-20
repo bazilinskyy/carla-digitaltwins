@@ -494,7 +494,7 @@ def main(argv=None):
             ll = grass.get("look_scalars")
             geo = twin_lawn_geo(man)
             if ll is not None and geo:
-                ll["Lawn Dryness"] = geo
+                ll["Lawn Dryness"] = geo        # lowered below to what the photo measures (place_dryness)
         except Exception as exc:  # noqa: BLE001
             print("lawn material unavailable (%s): the photo stays the lawn" % exc)
     tex_dir = out / "textures"
@@ -502,6 +502,7 @@ def main(argv=None):
     facades.save_png(out / f"textures/T_{name}_flat_n.png", facades.flat_normal())
     facades.save_png(out / f"textures/T_{name}_ground_orm.png", facades.constant_orm(0.9))
     textured, per_tile, sources = {}, {}, defaultdict(int)
+    dry_sum, dry_n = 0.0, 0
     ndsm_ok = nl and not args.no_objects
     cover_shapes = None
     if not args.no_covers:          # roofs, canopies, bridges over the ground (round 74)
@@ -572,6 +573,8 @@ def main(argv=None):
                                measured=meas)
             lrel = f"textures/T_{name}_ground_{tag}_l.png"
             facades.save_png(out / lrel, lawn.pack(m, lawn.lawn_tint(img, m, px_m)))
+            ds, dn = lawn.measured_dryness(img, m)
+            dry_sum, dry_n = dry_sum + ds, dry_n + dn
             textured[tile].update(lawn=lrel, material="lawn")
             lawn_share = float((m > 0.5).mean())
         per_tile[tag] = {"source": src, "objects_filled": st.masked_frac, "covers": st.cover_frac,
@@ -606,6 +609,10 @@ def main(argv=None):
     providers = (["pdok_luchtfoto"] if sources.get("pdok") else []) + \
         ([fetched["source"]] if sources.get("ortho") and fetched.get("source") else [])
     if grass is not None and textured:
+        ll = grass.get("look_scalars")
+        if ll is not None and ll.get("Lawn Dryness") is not None:
+            ll["Lawn Dryness"] = lawn.place_dryness(ll["Lawn Dryness"], dry_sum, dry_n)
+            grass["lawn_dryness_measured"] = {"mean": round(dry_sum / dry_n, 3) if dry_n else None, "px": dry_n}
         man["lawn_material"] = grass
         providers.append(grass["provider"])
         providers += [p for p in grass.get("look_providers", ()) if p not in providers]
