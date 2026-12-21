@@ -329,17 +329,33 @@ def _renumber(left_inner_out: list[Lane], right_inner_out: list[Lane]) -> list[L
     return left_inner_out[::-1] + right_inner_out
 
 
-def _set_core_width(road: Road, target: float) -> None:
-    """Resize the driving lanes (clamped to the profile's [min_width, max_width]) so the core
+def _lane_floor(highway: str) -> float:
+    """The narrowest driving lane a road of this class gets when its real width asks for less: P.lane.narrow_floor
+    for the narrow minor classes (P.lane.narrow_classes: residential, living and service streets), P.lane.min_width
+    (the taper floor) for every other class."""
+    P = profiles.get()
+    if highway in P.lane.narrow_classes:
+        return min(P.lane.min_width, P.lane.narrow_floor)
+    return P.lane.min_width
+
+
+def _narrowest_lane(road: Road) -> float:
+    return min((l.width for l in road.lanes if l.type == "driving"), default=profiles.get().lane.min_width)
+
+
+def _set_core_width(road: Road, target: float, floor: Optional[float] = None) -> None:
+    """Resize the driving lanes (clamped to [``floor`` (default the profile's min_width), max_width]) so the core
     carriageway is ``target`` m wide; the remainder goes to the shoulder lane(s) (one is added
     on the right / removed when < 0.5 m). Lane count and order are preserved; the reference
-    line is re-centred."""
+    line is re-centred. A caller passes a lower ``floor`` only to follow a neighbour narrowed to its real width
+    (_lane_floor's narrow streets), never below _lane_floor of the road's own class."""
     P = profiles.get()
     drive = [l for l in road.lanes if l.type == "driving"]
     if not drive or target <= 0:
         return
     shift_before = (road.width_left() - road.width_right()) / 2.0
-    lane_w = min(P.lane.max_width, max(P.lane.min_width, target / len(drive)))
+    lo = P.lane.min_width if floor is None else max(_lane_floor(road.highway), min(P.lane.min_width, floor))
+    lane_w = min(P.lane.max_width, max(lo, target / len(drive)))
     rem = max(0.0, target - lane_w * len(drive))
     for l in drive:
         l.width = lane_w
@@ -582,7 +598,8 @@ def lanes_for_way(tags: dict[str, str], highway: str) -> LaneSpec:
     width = parse_length(tags.get("width"))
     shoulder_total = 0.0
     if width and width > 0:
-        lane_w = min(P.lane.max_width, max(P.lane.min_width, width / n_drive))
+        # the tagged carriageway, down to the class's floor (a narrow minor street: P.lane.narrow_floor)
+        lane_w = min(P.lane.max_width, max(_lane_floor(highway), width / n_drive))
         shoulder_total = max(0.0, width - lane_w * n_drive)
 
     speed_f = parse_maxspeed(tags.get("maxspeed:forward") or tags.get("maxspeed"))
@@ -1776,10 +1793,13 @@ def build_lanegraph(osm: OsmData, frame: LocalFrame, bbox: tuple[float, float, f
             if guarded:
                 r.tags["street_width_guarded"] = True
         stats["canyon_roads"] = n_canyon
+        for mode in ("narrow", "shared", "street_area"):
+            stats[f"canyon_{mode}_streets"] = sum(1 for r in roads if r.tags.get("cross_section_source") == "buildings"
+                                                  and r.tags.get("narrow_street") == mode)
         # outside the canyons: the carriageway as wide as the official street-surface map draws it, its extra width
         # parking bays (NL: TUeCampus De Zaale, a 10 m BGT rijbaan with cars along both kerbs, was 7 m of lanes)
         if areas is not None:
-            n_bays = n_bay_roads = 0
+            n_bays = n_bay_roads = n_narrowed = 0
             for r in roads:
                 if (r.tags.get("cross_section_source") == "buildings" or r.tags.get("parking_aisle")
                         or r.tags.get("dual_carriageway") or r.tags.get("driveway")):
@@ -1787,8 +1807,11 @@ def build_lanegraph(osm: OsmData, frame: LocalFrame, bbox: tuple[float, float, f
                 k = _street_area_carriageway(r, way_tags_of.get(r.id, {}), areas)
                 n_bays += k
                 n_bay_roads += k > 0
+                if not k:
+                    n_narrowed += _street_area_narrow(r, way_tags_of.get(r.id, {}), areas)
             stats["street_area_bay_sides"] = n_bays
             stats["street_area_bay_roads"] = n_bay_roads
+            stats["street_area_narrowed_roads"] = n_narrowed
         stats["canyon_cycle_tracks"] = sum(2 if r.tags.get("cycle_track_separate") == "both" else 1
                                            for r in roads if r.tags.get("cycle_track_separate"))
         for tag, key in (("cycle_track_area", "canyon_cycle_areas"), ("parking_inside_track", "canyon_parking_inside_track")):
@@ -2374,17 +2397,19 @@ def build_lanegraph(osm: OsmData, frame: LocalFrame, bbox: tuple[float, float, f
                 yield by_id[link.id], link.contact, end
 
     def has_width_tags(r: Road) -> bool:
-        return "width" in r.tags or "lanes" in r.tags or r.tags.get("cross_section_source") == "buildings"
+        return ("width" in r.tags or "lanes" in r.tags or r.tags.get("cross_section_source") == "buildings"
+                or r.tags.get("carriageway_source") == "street_area")
 
     n_reconciled = 0
     for r in roads:
         if has_width_tags(r):
             continue
-        targets = [_core_width(nb) for nb, _c, _e in road_links(r)
-                   if has_width_tags(nb) and abs(_core_width(nb) - _core_width(r)) > P.geometry.width_step_m]
+        cands = [(_core_width(nb), _narrowest_lane(nb)) for nb, _c, _e in road_links(r)
+                 if has_width_tags(nb) and abs(_core_width(nb) - _core_width(r)) > P.geometry.width_step_m]
+        targets = [c for c, _f in cands]
         if targets:
             log.info("%s: no width tags, adopting %.1f m from its tagged neighbour", r.id, min(targets))
-            _set_core_width(r, min(targets))
+            _set_core_width(r, min(targets), floor=min(cands)[1])
             orig_line[r.id] = _line2d(r.reference_line)
             r.tags["width_source"] = "neighbour"
             n_reconciled += 1
@@ -2428,7 +2453,7 @@ def build_lanegraph(osm: OsmData, frame: LocalFrame, bbox: tuple[float, float, f
                          center_marking=wide.center_marking,
                          tags={**wide.tags, "taper": True, "width_source": "taper"})
             next_num += 1
-            _set_core_width(piece, max(wa, wb) - step * i)
+            _set_core_width(piece, max(wa, wb) - step * i, floor=_narrowest_lane(narrow))
             pieces.append(piece)
             roads.append(piece)
             by_id[piece.id] = piece
@@ -3969,11 +3994,75 @@ _AREA_CW_REACH_M = 15.0
 # bays measured on the map may be this share of P.lane.parking_min (NL: CROW parallel bays 1.8-2.0 m; TUeCampus
 # De Zaale west of Atlas: a 9.9 m rijbaan with cars along both kerbs)
 _AREA_BAY_MIN = 0.9
+# a parking strip the map draws beside a measured canyon carriageway (_building_cross_section) is a parking lane from
+# this width: Eindhoven's parkeervlak strips are 1.70-1.78 m (Spinnerstraat, Zoutmanstraat), a car parks there with its
+# mirrors over the kerb (coupled-carla parking.kerb_fit)
+_AREA_STRIP_MIN_M = 1.5
+# a measured carriageway wider than its lanes parks along one kerb from this leftover (a car 1.8 m wide with its mirrors
+# over the kerb: parking.kerb_fit), two kerbs from 2 x P.lane.parking_min
+_AREA_STRIP_PARK_M = 1.7
 # a kerb along which the map draws parkeervlak at this share of the samples has bays; without them only streets up to
 # this speed (km/h) count (a 30 km/h zone parks in the rijbaan; faster roads draw their bays)
 _AREA_PARK_SHARE = 0.3
 _AREA_SLOW_KMH = 30.0
 _NO_PARKING = ("no", "no_parking", "no_stopping", "no_standing", "fire_lane", "separate", "none")
+
+
+def _area_cross_samples(line2d: LineString, areas: _AreaIndex) -> list[tuple[float, float, float, float, float]]:
+    """Per sample along the road, the street-surface map across it: (carriageway width, parking strip on the left,
+    on the right, cycle strip on the left, on the right). The run of carriageway and parking areas is the one of
+    _area_carriageway_runs; the carriageway is its carriageway pieces (NL: rijbaan), the parking strips what the
+    run has beyond them (parkeervlak along the kerb), the cycle strips the map's cycle path pieces that touch the
+    run's edges (gaps <= 0.3 m; NL: a fietspad between the rijbaan and the pavement), 0 where there is none."""
+    L = line2d.length
+    out: list[tuple[float, float, float, float, float]] = []
+    for s in np.arange(_AREA_CW_STEP_M, L - _AREA_CW_STEP_M + 1e-9, _AREA_CW_STEP_M):
+        p = line2d.interpolate(float(s))
+        h = _heading_along(line2d, float(s))
+        ox, oy = -math.sin(h), math.cos(h)
+        R = _AREA_CW_REACH_M
+        ray = LineString([(p.x - ox * R, p.y - oy * R), (p.x + ox * R, p.y + oy * R)])
+        cw: list[tuple[float, float, str]] = []
+        cyc: list[tuple[float, float]] = []
+        for k in areas.tree.query(ray):
+            kind = areas.kinds[int(k)]
+            if kind not in ("carriageway", "parking", "cycle"):
+                continue
+            inter = areas.polys[int(k)].intersection(ray)
+            for piece in getattr(inter, "geoms", [inter]):
+                if isinstance(piece, LineString) and piece.length >= 0.2:
+                    ts = sorted((x - p.x) * ox + (y - p.y) * oy for x, y in (piece.coords[0], piece.coords[-1]))
+                    if kind == "cycle":
+                        cyc.append((ts[0], ts[1]))
+                    else:
+                        cw.append((ts[0], ts[1], kind))
+        cw.sort()
+        runs: list[list] = []
+        for a, b, kind in cw:
+            if runs and a <= runs[-1][1] + 0.3:
+                runs[-1][1] = max(runs[-1][1], b)
+                runs[-1][2].append((a, b, kind))
+            else:
+                runs.append([a, b, [(a, b, kind)]])
+        if not runs:
+            continue
+        run = min(runs, key=lambda u: 0.0 if u[0] <= 0.0 <= u[1] else min(abs(u[0]), abs(u[1])))
+        if not (run[0] - 1.5 <= 0.0 <= run[1] + 1.5):
+            continue
+        rij = [(a, b) for a, b, kind in run[2] if kind == "carriageway"]
+        if not rij:
+            continue
+        c_lo, c_hi = min(a for a, _b in rij), max(b for _a, b in rij)
+        cyc.sort()
+        lo, hi = run[0], run[1]
+        for a, b in cyc:                       # outward from the run's left edge (t grows)
+            if a <= hi + 0.3 and b > hi:
+                hi = b
+        for a, b in sorted(cyc, key=lambda u: -u[1]):   # outward from its right edge (t falls)
+            if b >= lo - 0.3 and a < lo:
+                lo = a
+        out.append((c_hi - c_lo, run[1] - c_hi, c_lo - run[0], hi - run[1], run[0] - lo))
+    return out
 
 
 def _area_carriageway_runs(line2d: LineString, areas: _AreaIndex) -> list[tuple[float, float, bool, bool]]:
@@ -4017,6 +4106,83 @@ def _area_carriageway_runs(line2d: LineString, areas: _AreaIndex) -> list[tuple[
         park_r = any(k == "parking" and a <= run[0] + 0.3 for a, b, k in run[2])
         out.append((run[1], run[0], park_l, park_r))
     return out
+
+
+# a carriageway measured on the street-surface map sets a road's width (_area_carriageway_width) only when its samples
+# agree to this interquartile range and it is at least this wide (narrower: a misread, the map's piece of a crossing)
+_AREA_MEASURE_IQR_M = 1.0
+_AREA_MEASURE_MIN_M = 2.0
+# outside the canyons, a map's carriageway narrower than the twin's lanes by more than this narrows them
+_AREA_CW_NARROW_M = 0.5
+# a street canyon narrower than this between its faces is a building drawn over the road (a garage, a passage), not a
+# narrow street (_building_cross_section keeps the normal cross-section there)
+_NARROW_MIN_STREET_M = 2.0
+
+
+def _area_carriageway_width(line2d: LineString, areas: Optional[_AreaIndex]
+                            ) -> Optional[tuple[float, float, float, float, float]]:
+    """The street-surface map's cross-section of the road: (carriageway width, parking strip on its left, on its
+    right, cycle strip on its left, on its right), medians of _area_cross_samples. None without a map, with too few samples on it (_AREA_CW_SHARE), when
+    the carriageway samples spread (> _AREA_MEASURE_IQR_M: a junction mouth, a lay-by) or it is narrower than
+    _AREA_MEASURE_MIN_M."""
+    if areas is None:
+        return None
+    n_samples = max(1, int((line2d.length - 2 * _AREA_CW_STEP_M) / _AREA_CW_STEP_M) + 1)
+    rows = _area_cross_samples(line2d, areas)
+    if len(rows) < max(3, _AREA_CW_SHARE * n_samples):
+        return None
+    arr = np.array(rows)
+    q1, q3 = np.percentile(arr[:, 0], [25, 75])
+    if q3 - q1 > _AREA_MEASURE_IQR_M:
+        return None
+    w = float(np.median(arr[:, 0]))
+    if w < _AREA_MEASURE_MIN_M:
+        return None
+    return (w,) + tuple(float(np.median(arr[:, i])) for i in range(1, 5))
+
+
+def _street_area_narrow(road: Road, way_tags: dict[str, str], areas: Optional[_AreaIndex]) -> bool:
+    """Outside the canyons: a carriageway the street-surface map draws narrower than the twin's (driving, parking and
+    shoulder lanes) by more than _AREA_CW_NARROW_M narrows to it: shoulders go first, then the driving lanes, down to
+    _lane_floor (a narrow minor street: P.lane.narrow_floor; Delft's two-way residential streets have BGT rijbanen of
+    3.2-3.7 m where the twin had 7 m of lanes). Not on roads with biking lanes (a cycle strip on the carriageway may
+    be drawn as a cycle path of its own, outside the measured run), oneway halves of divided roads, aisles and
+    driveways (the caller skips those). The carriageway moves onto the map's (at most _AREA_CW_SHIFT_M). Tags the
+    road (``carriageway_source`` street_area, ``narrow_street`` street_area); True when it narrowed."""
+    if areas is None or road.junction_id or road.highway not in profiles.get().lane.drivable_classes:
+        return False
+    drive = [l for l in road.lanes if l.type == "driving"]
+    if not drive or any(l.type == "biking" for l in road.lanes):
+        return False
+    xy = [(x, y) for x, y, *_ in road.reference_line.coords]
+    line2d = LineString(xy)
+    m = _area_carriageway_width(line2d, areas)
+    if m is None or m[3] > 0.5 or m[4] > 0.5:      # a cycle path along it: its strip may be inside the twin's lanes
+        return False
+    w_map = m[0] + m[1] + m[2]                     # rijbaan and the parkeervlakken along it
+    core = ("driving", "parking", "shoulder")
+    w_twin = road.width_left(core) + road.width_right(core)
+    if w_map > w_twin - _AREA_CW_NARROW_M:
+        return False
+    runs = _area_carriageway_runs(line2d, areas)
+    centre = float(np.median([(tl + tr) / 2.0 for tl, tr, _pl, _pr in runs]))
+    n = len(drive)
+    floor = _lane_floor(road.highway)
+    parked = sum(l.width for l in road.lanes if l.type == "parking")
+    lane_w = max(floor, min(max(l.width for l in drive), (w_map - parked) / n))
+    if lane_w >= max(l.width for l in drive) - 1e-3 and not any(l.type == "shoulder" for l in road.lanes):
+        return False
+    for l in drive:
+        l.width = round(lane_w, 3)
+    road.lanes = _renumber([l for l in road.lanes_left() if l.type != "shoulder"],
+                           [l for l in road.lanes_right() if l.type != "shoulder"])
+    delta = centre - (road.width_left(core) - road.width_right(core)) / 2.0
+    if abs(delta) > 1e-3 and abs(delta) <= _AREA_CW_SHIFT_M:
+        road.reference_line = _line3d(_dedupe(_offset_polyline(xy, delta)))
+    road.tags.update({"carriageway_source": "street_area", "street_area_carriageway_m": round(w_map, 2),
+                      "narrow_street": "street_area", "width_source": "street_area",
+                      "carriageway_m": round(road.width_left(core) + road.width_right(core), 2)})
+    return True
 
 
 def _street_area_carriageway(road: Road, way_tags: dict[str, str], areas: Optional[_AreaIndex]) -> int:
@@ -4376,6 +4542,16 @@ def _building_cross_section(road: Road, way_tags: dict[str, str], faces: tuple[f
     oneway = bool(road.tags.get("oneway_road"))
     no_sidewalk = str(way_tags.get("sidewalk", "")).lower() in ("no", "none")
 
+    # carriageway: keep biking + tagged parking lanes, drop shoulders, widen the driving lanes
+    keep_left = [l for l in road.lanes_left() if l.type in ("biking", "parking")]
+    keep_right = [l for l in road.lanes_right() if l.type in ("biking", "parking")]
+    # sides along which OSM maps a cycle track as a way of its own: their leftover is that track, not parking
+    track = _cycle_track_sides(road, line2d, faces, cw)
+    fixed = sum(l.width for l in keep_left + keep_right)
+    n = len(drive)
+    lane_floor = _lane_floor(road.highway)
+    sw_floor = P.sidewalk.min_width
+
     # sidewalks along the faces
     sep = _separate_sides(road.tags)
     sw: dict[str, float] = {}
@@ -4391,15 +4567,56 @@ def _building_cross_section(road: Road, way_tags: dict[str, str], faces: tuple[f
             est = P.sidewalk.canyon_fraction * width
             sw_src[side] = "fraction"
         sw[side] = 0.0 if no_sidewalk else min(P.sidewalk.max_width, max(P.sidewalk.min_width, est))
-    carriage = width - sw["left"] - sw["right"]
 
-    # carriageway: keep biking + tagged parking lanes, drop shoulders, widen the driving lanes
-    keep_left = [l for l in road.lanes_left() if l.type in ("biking", "parking")]
-    keep_right = [l for l in road.lanes_right() if l.type in ("biking", "parking")]
-    # sides along which OSM maps a cycle track as a way of its own: their leftover is that track, not parking
-    track = _cycle_track_sides(road, line2d, faces, cw)
-    fixed = sum(l.width for l in keep_left + keep_right)
-    n = len(drive)
+    # the real width: the street-surface map's carriageway (NL: BGT rijbaan + parkeervlak) measured kerb to kerb
+    # sets the carriageway, the sidewalks are what lies between it and the faces (_area_carriageway_width); without
+    # a map, a narrow minor street whose normal cross-section (class lanes, sidewalks at P.sidewalk.min_width) does
+    # not fit between the faces narrows its sidewalks to P.sidewalk.narrow_min and its lanes towards
+    # P.lane.narrow_floor, and with less room than that it is one shared surface without raised sidewalks
+    normal_floor = max(P.lane.min_width, float(cls.lane_width))
+    narrow_mode = ""
+    # (faces closer than _NARROW_MIN_STREET_M: a building over the road, whose map carriageway sets nothing here)
+    measured = _area_carriageway_width(line2d, areas) if width >= _NARROW_MIN_STREET_M else None
+    measured_cap = None
+    if measured is not None:
+        w_map = measured[0]
+        p_side, c_side = {"left": measured[1], "right": measured[2]}, {"left": measured[3], "right": measured[4]}
+        strip_w = {k: p_side[k] + c_side[k] for k in ("left", "right")}
+        w_cw = min(width, w_map + strip_w["left"] + strip_w["right"])
+        room = (width - w_cw) / 2.0
+        # the driving lanes take the map's carriageway less the tagged parking and cycle lanes on it (a side without
+        # the map's parking or cycle strip: that lane is on the carriageway); the strips beside it are the leftover
+        # lanes (parking, or biking where _kerb_cycle_sides finds the map's cycle path)
+        in_cw = sum(l.width for side, lanes in (("left", keep_left), ("right", keep_right)) for l in lanes
+                    if (l.type == "parking" and p_side[side] < _AREA_STRIP_MIN_M)
+                    or (l.type == "biking" and c_side[side] <= 0.5))
+        measured_cap = max(lane_floor, (w_map - in_cw) / n)
+        for side in sw:
+            if not no_sidewalk:
+                sw[side] = min(P.sidewalk.max_width, room) if room >= P.sidewalk.measured_min else 0.0
+                sw_src[side] = "street_area"
+        sw_floor = min(sw_floor, P.sidewalk.measured_min)
+        narrow_mode = "street_area"
+    elif (road.highway in P.lane.narrow_classes and n <= 2 and width >= _NARROW_MIN_STREET_M
+          and not any(l.type == "parking" for l in keep_left + keep_right)):
+        # (a narrow street has one or two lanes and no parking lanes; a face distance under _NARROW_MIN_STREET_M is
+        # a building drawn over the road, not a street width: NYC West 41st Street, the US class-default parking)
+        sides = sum(1 for v in sw.values() if v > 0)
+        if width < normal_floor * n + fixed + P.sidewalk.min_width * sides - 1e-9:
+            nmin = min(P.sidewalk.narrow_min, P.sidewalk.min_width)
+            if (width - fixed - nmin * sides) / n >= lane_floor - 1e-9:
+                sw_floor = nmin
+                narrow_mode = "narrow"
+            else:
+                for side in sw:
+                    sw[side] = 0.0
+                    sw_src[side] = "shared"
+                narrow_mode = "shared"
+    carriage = width - sw["left"] - sw["right"]
+    if measured is not None and any(v > 0 for v in sw.values()):
+        # the map's carriageway, not more: room beyond P.sidewalk.max_width stays between the pavement and the face
+        carriage = min(carriage, w_cw)
+
     # a class whose untagged kerbs have parking in this region (P.lane.kerb_parking): the driving lanes stay at
     # the class width and the leftover becomes parking, before the sidewalks widen (below)
     kerb_norm = (road.highway in P.lane.kerb_parking
@@ -4408,28 +4625,36 @@ def _building_cross_section(road: Road, way_tags: dict[str, str], faces: tuple[f
     cap = P.lane.canyon_max_width
     if kerb_norm:
         cap = min(cap, max(P.lane.min_width, float(cls.lane_width)))
+    if measured_cap is not None:
+        cap = min(cap, measured_cap)
     lane_w = min(cap, (carriage - fixed) / n)
     # driving lanes get at least their class width before the sidewalks: a footway drawn
-    # close to the face must not squeeze the carriageway
-    floor = max(P.lane.min_width, float(cls.lane_width))
+    # close to the face must not squeeze the carriageway (a narrow street: as wide as the room left beside the
+    # narrowed sidewalks, down to the narrow floor; a measured carriageway: down to the floor)
+    floor = normal_floor
+    if narrow_mode == "narrow":
+        sides = sum(1 for v in sw.values() if v > 0)
+        floor = max(lane_floor, min(normal_floor, (width - fixed - sw_floor * sides) / n))
+    elif narrow_mode:
+        floor = lane_floor
     tagged_w = parse_length(way_tags.get("width"))
     if tagged_w and road.highway in ("living_street", "pedestrian", "service"):
         # a level living street keeps its tagged carriageway (Barcelona superblock axes)
-        cap = max(P.lane.min_width, (tagged_w - fixed) / n)
+        cap = max(lane_floor, (tagged_w - fixed) / n)
         lane_w, floor = min(lane_w, cap), min(floor, cap)
     if lane_w < floor:
         need = (floor - lane_w) * n
-        excess = {k: max(0.0, v - P.sidewalk.min_width) for k, v in sw.items()}
+        excess = {k: max(0.0, v - sw_floor) for k, v in sw.items()}
         avail = sum(excess.values())
         give = min(need, avail)
         if give > 0:
             for k in sw:
                 sw[k] -= give * excess[k] / avail
             carriage += give
-        lane_w = max(P.lane.min_width, min(floor, (carriage - fixed) / n))
+        lane_w = max(lane_floor if narrow_mode else P.lane.min_width, min(floor, (carriage - fixed) / n))
     rem = max(0.0, carriage - fixed - lane_w * n)
     kerb_side = "right" if P.drives_on == "right" else "left"
-    if kerb_norm and road.highway not in ("living_street", "pedestrian") and not no_sidewalk:
+    if kerb_norm and road.highway not in ("living_street", "pedestrian") and not no_sidewalk and measured is None:
         # the sidewalks give width down to P.sidewalk.min_width for one parking lane (a two-way street: on the kerb
         # side of its traffic) or, with room for both, two: Salamanca's 10-12 m canyons had 3.3-3.8 m lanes,
         # 2.2-2.6 m sidewalks and no parking lane, where the real street has cars along one or both kerbs. Only an
@@ -4440,7 +4665,7 @@ def _building_cross_section(road: Road, way_tags: dict[str, str], faces: tuple[f
         for k in ((1,) if oneway else (2, 1)):
             if rem + avail >= k * P.lane.parking_min - 1e-9:
                 need = max(0.0, k * P.lane.parking_min - rem)
-                if need > 0:
+                if need > 1e-9 and avail > 0:
                     for side in sw:
                         sw[side] -= need * excess[side] / avail
                     rem = k * P.lane.parking_min       # exactly (the test below must not miss it by a rounding)
@@ -4450,7 +4675,40 @@ def _building_cross_section(road: Road, way_tags: dict[str, str], faces: tuple[f
     tagged_parking = (any(k.startswith("parking") for k in way_tags)
                       or any(l.type == "parking" for l in keep_left + keep_right))
     new_park: list[str] = []
-    if (not tagged_parking and rem >= P.lane.parking_min
+    park_ws: dict[str, float] = {}       # per side, when the street-surface map gave the strips beside the lanes
+    if measured is not None:
+        # the map's strips beside its carriageway (parkeervlak, fietspad) are the leftover lanes, on their own sides
+        # and at their own widths; a side whose tagged cycle lane is the map's cycle path widens that lane to it
+        if not tagged_parking and road.highway not in ("living_street", "pedestrian"):
+            for side, lanes in (("left", keep_left), ("right", keep_right)):
+                bike_w = sum(l.width for l in lanes if l.type == "biking") if c_side[side] > 0.5 else 0.0
+                eff = strip_w[side] - bike_w
+                if eff >= _AREA_STRIP_MIN_M or (bike_w > 0 and eff > 0.1):
+                    park_ws[side] = eff
+            tot = sum(park_ws.values())
+            if tot > rem + 1e-9:           # the lanes at their floor took part of the strips
+                park_ws = {k: v * rem / tot for k, v in park_ws.items()} if rem > 0 else {}
+            park_ws = {k: round(v, 3) for k, v in park_ws.items() if v > 0.1}
+            rem -= sum(park_ws.values())
+            # a carriageway wider than its lanes (and strips) parks along its kerbs, as the class default does
+            # without a map (Eindhoven's one-way Spinnerstraat: a 6.5 m rijbaan, one 3.5 m lane)
+            # (one kerb: from _AREA_STRIP_PARK_M, the driving lanes giving width down to P.lane.min_width for it:
+            # Koekoeklaan, a 5.0 m rijbaan, 3.3 + 1.7 m)
+            free = [k for k in ("left", "right") if k not in park_ws]
+            borrow = max(0.0, lane_w - max(lane_floor, P.lane.min_width)) * n
+            extra = []
+            if len(free) == 2 and rem >= 2 * P.lane.parking_min - 1e-9:
+                extra = free
+            elif free and (oneway or (kerb_norm and kerb_side in free)) and rem + borrow >= _AREA_STRIP_PARK_M - 1e-9:
+                extra = [kerb_side if kerb_side in free else free[0]]
+                take = min(borrow, max(0.0, _AREA_STRIP_PARK_M - rem))
+                lane_w -= take / n
+                rem += take
+            for k in extra:
+                park_ws[k] = round(min(P.lane.parking_max, rem / len(extra)), 3)
+            rem -= sum(park_ws[k] for k in extra)
+            new_park = [k for k in ("left", "right") if k in park_ws]
+    elif (not tagged_parking and rem >= P.lane.parking_min
             and road.highway not in ("living_street", "pedestrian")):  # level streets: no bays
         if rem >= 2 * P.lane.parking_min:
             new_park = ["left", "right"]
@@ -4459,7 +4717,9 @@ def _building_cross_section(road: Road, way_tags: dict[str, str], faces: tuple[f
         elif kerb_norm:
             new_park = [kerb_side]
     park_w = 0.0
-    if new_park:
+    if park_ws:
+        pass
+    elif new_park:
         park_w = min(P.lane.parking_max, rem / len(new_park))
         rem -= park_w * len(new_park)
     else:
@@ -4474,6 +4734,8 @@ def _building_cross_section(road: Road, way_tags: dict[str, str], faces: tuple[f
     area_cycle = _kerb_cycle_sides(line2d, faces, areas, [k for k in new_park if k not in track])
     if rem > 0 and not no_sidewalk:  # the rest widens the sidewalks (up to P.sidewalk.max_width;
         for k in sw:                  # beyond that the space to the face stays unassigned)
+            if sw[k] <= 0:            # a shared street / a side the map gives no pavement: none appears
+                continue
             add = min(rem / 2.0, max(0.0, P.sidewalk.max_width - sw[k]))
             sw[k] += add
             rem -= add
@@ -4491,13 +4753,14 @@ def _building_cross_section(road: Road, way_tags: dict[str, str], faces: tuple[f
                 out.append(_clone_lane(l, width=lane_w))
         keep = [_clone_lane(l) for l in (keep_left if side == "left" else keep_right)]
         bikes = [l for l in keep if l.type == "biking"]
-        park_lane = Lane(id=0, type="parking", width=park_w,
+        pw = park_ws.get(side, park_w)
+        park_lane = Lane(id=0, type="parking", width=pw,
                          direction="forward" if (oneway or side == "right") else "backward",
                          tags={"width_source": "buildings", **({"parking_source": "kerb_norm"} if kerb_norm else {})})
         if side in new_park and side in area_cycle and bikes:
             # the street's own biking lane and the map's cycle path are one: the lane takes the leftover width
             out.extend(keep)
-            bikes[-1].width += park_w
+            bikes[-1].width += pw
             bikes[-1].tags.update({"cycle_source": "street_area", "cycle_area_share": area_cycle[side],
                                    "width_source": "buildings"})
             return out + sidewalk(side)
@@ -4507,14 +4770,14 @@ def _building_cross_section(road: Road, way_tags: dict[str, str], faces: tuple[f
             return out + [park_lane] + keep + sidewalk(side)
         out.extend(keep)
         if side in new_park and side in area_cycle:
-            out.append(Lane(id=0, type="biking", width=park_w,
+            out.append(Lane(id=0, type="biking", width=pw,
                             direction="forward" if (oneway or side == "right") else "backward",
                             marking=Marking("solid", P.marking.lane_color),
                             tags={"width_source": "buildings", "cycleway": "track", "cycle_source": "street_area",
                                   "cycle_area_share": area_cycle[side]}))
         elif side in new_park and side in track:
             # the leftover between the carriageway and the pavement is the separately mapped cycle track
-            out.append(Lane(id=0, type="biking", width=park_w,
+            out.append(Lane(id=0, type="biking", width=pw,
                             direction="forward" if (oneway or side == "right") else "backward",
                             marking=Marking("solid", P.marking.lane_color),
                             tags={"width_source": "buildings", "cycleway": "track", "cycle_source": "separate_way",
@@ -4553,7 +4816,11 @@ def _building_cross_section(road: Road, way_tags: dict[str, str], faces: tuple[f
         if l.type == "sidewalk":
             face = (fl - delta) if l.id > 0 else (fr + delta)
             edge = (road.width_left() + verge_w["left"]) if l.id > 0 else (road.width_right() + verge_w["right"])
-            l.width = round(min(P.sidewalk.max_width, max(P.sidewalk.min_width, face - edge)), 2)
+            l.width = round(min(P.sidewalk.max_width, max(sw_floor, face - edge)), 2)
+    if narrow_mode:
+        road.tags["narrow_street"] = narrow_mode
+    if measured is not None:
+        road.tags.update({"carriageway_source": "street_area", "street_area_carriageway_m": round(measured[0], 2)})
     road.tags.update({
         "cross_section_source": "buildings", "street_width_m": round(width, 2),
         "face_left_m": round(fl - delta, 2), "face_right_m": round(fr + delta, 2),

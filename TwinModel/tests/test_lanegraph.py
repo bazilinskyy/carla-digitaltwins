@@ -537,11 +537,15 @@ def test_canyon_cross_section_from_building_faces(model):
     main = [r for r in _by_name(model, "Passeig de Gr") if "lateral" not in r.name]
     # 6 tagged lanes at the eu_dense 3.5 m urban lane width (was 19.5 with 3.25 m lanes)
     assert main and all(abs(r.width_left() + r.width_right() - 21.0) < 1e-6 for r in main)
-    # never a driving lane narrower than MIN_LANE_WIDTH anywhere
+    # never a driving lane narrower than its class's floor anywhere: MIN_LANE_WIDTH, or for a narrow minor street
+    # whose real width (OSM width, the faces) asks for less, P.lane.narrow_floor (floor79)
+    from twinmodel.lanegraph import _lane_floor
     for r in model.roads:
         for l in r.lanes:
             if l.type == "driving":
-                assert l.width >= MIN_LANE_WIDTH - 1e-9, (r.id, l.id, l.width)
+                assert l.width >= _lane_floor(r.highway) - 1e-9, (r.id, l.id, l.width)
+                if l.width < MIN_LANE_WIDTH - 1e-9 and r.junction_id is None:
+                    assert "width" in r.tags or r.tags.get("narrow_street"), (r.id, l.width)
     assert st["parking_lanes"] >= 1
     for r in model.roads:
         for l in r.lanes:

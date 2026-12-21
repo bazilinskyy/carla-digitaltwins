@@ -82,6 +82,18 @@ driving lanes narrow to 3.0 m at most to fit a bay (`LaneRules.area_lane_floor`)
 keeps its width outside them, and the carriageway is moved onto the BGT's (up to 2.5 m). TUeCampus: 13 roads, EhvCentre
 25, AmsterdamDam 1 (2026-12-12). Twins get it at their next build (a re-bake).
 
+Road widths follow the real width (round 79): a narrow minor street (residential, living street, service,
+unclassified, pedestrian) may have lanes down to 2.25 m (two cars pass at walking pace on 4.5 m, CROW) where its real
+width says so; through roads and tapers keep the profile's 3.3 m floor, and the US profiles keep 10 ft everywhere.
+The real width comes from, in this order: the official street-surface map measured kerb to kerb (NL: the BGT rijbaan,
+with its parkeervlak and fietspad strips as parking and cycle lanes; in a street canyon the pavements are what is left
+to the facades), the building faces (pavements narrow to 1.0 m first; narrower still, one shared surface without
+raised pavements, as in Delft's historic alleys), and OSM `width`. Delft's narrow streets had 2 x 3.3 m lanes and two
+1.5 m pavements (9.6 m) between facades 2.6-4.3 m apart; now canyon cross-sections wider than their facades fall from
+22 % to 1 % of DelftCentre's canyon length, and the twins' carriageways match the BGT (median difference by length
++0.70 -> +0.01 m in Delft). Details: TwinModel/DESIGN.md, "Region profiles"; baked twins change at their next
+re-export and rebake.
+
 The stage ends by parsing the result with `carla.Map` and writing `report.json`; a non-zero exit means the OpenDRIVE did not validate.
 
 ### 2. Export the bake input
