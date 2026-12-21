@@ -299,38 +299,57 @@ class GroundHeights:
         self.verts = {}
         self.n = 0
         self.n_tris = 0
+        self.n_sec = 0
         index = gl.need_index(need) if need is not None else None
         near = None
         if need is not None:
             near = {(kx + i, ky + j) for kx, ky in need for i in (-1, 0, 1) for j in (-1, 0, 1)}
         for a, comp, mesh in ground:
             tf = comp.get_world_transform()
+            for verts, tris in self._sections(mesh):
+                self._add(tf, verts, tris, index, near)
+                self.n_sec += 1
+
+    @staticmethod
+    def _sections(mesh):
+        """(vertices, triangle indices) of every section of LOD 0 (the twins' ground tiles have one section each in
+        round 79; a tile with more materials would otherwise lose the ground of all but the first)."""
+        try:
+            n = int(mesh.get_num_sections(0))
+        except Exception:  # noqa: BLE001
+            n = 1
+        out = []
+        for s in range(max(n, 1)):
             try:
-                sec = unreal.ProceduralMeshLibrary.get_section_from_static_mesh(mesh, 0, 0)
+                sec = unreal.ProceduralMeshLibrary.get_section_from_static_mesh(mesh, 0, s)
             except Exception as exc:  # noqa: BLE001
-                _log("%s: no vertices (%s)" % (mesh.get_name(), exc))
+                _log("%s section %d: no vertices (%s)" % (mesh.get_name(), s, exc))
                 continue
-            verts, tris = sec[0], sec[1]
-            w = [tf.transform_location(v) for v in verts]
-            for p in w:
-                k = self._key(p.x, p.y)
-                if near is None or k in near:
-                    self.verts.setdefault(k, []).append((p.x, p.y, p.z))
-            self.n += len(w)
-            for i in range(0, len(tris) - 2, 3):
-                t = (w[tris[i]], w[tris[i + 1]], w[tris[i + 2]])
-                tri = tuple((p.x, p.y, p.z) for p in t)
-                x0, x1 = min(q[0] for q in tri), max(q[0] for q in tri)
-                y0, y1 = min(q[1] for q in tri), max(q[1] for q in tri)
-                kx0, kx1 = int(math.floor(x0 / self.B)), int(math.floor(x1 / self.B))
-                ky0, ky1 = int(math.floor(y0 / self.B)), int(math.floor(y1 / self.B))
-                if index is None:
-                    keys = ((kx, ky) for kx in range(kx0, kx1 + 1) for ky in range(ky0, ky1 + 1))
-                else:
-                    keys = gl.box_keys(kx0, kx1, ky0, ky1, index)
-                for k in keys:
-                    self.tris.setdefault(k, []).append(tri)
-                self.n_tris += 1
+            if sec[0] and sec[1]:
+                out.append((sec[0], sec[1]))
+        return out
+
+    def _add(self, tf, verts, tris, index, near):
+        w = [tf.transform_location(v) for v in verts]
+        for p in w:
+            k = self._key(p.x, p.y)
+            if near is None or k in near:
+                self.verts.setdefault(k, []).append((p.x, p.y, p.z))
+        self.n += len(w)
+        for i in range(0, len(tris) - 2, 3):
+            t = (w[tris[i]], w[tris[i + 1]], w[tris[i + 2]])
+            tri = tuple((p.x, p.y, p.z) for p in t)
+            x0, x1 = min(q[0] for q in tri), max(q[0] for q in tri)
+            y0, y1 = min(q[1] for q in tri), max(q[1] for q in tri)
+            kx0, kx1 = int(math.floor(x0 / self.B)), int(math.floor(x1 / self.B))
+            ky0, ky1 = int(math.floor(y0 / self.B)), int(math.floor(y1 / self.B))
+            if index is None:
+                keys = ((kx, ky) for kx in range(kx0, kx1 + 1) for ky in range(ky0, ky1 + 1))
+            else:
+                keys = gl.box_keys(kx0, kx1, ky0, ky1, index)
+            for k in keys:
+                self.tris.setdefault(k, []).append(tri)
+            self.n_tris += 1
 
     @classmethod
     def _key_of(cls, x, y):
@@ -407,7 +426,7 @@ def plant(name, points_file):
                 for pts in data["tiles"].values() for x, y in pts}
         heights = GroundHeights(ground, need)
         _log("%s: no trace hit the ground at %d probe points (seen %s): heights from the tiles' %d triangles "
-             "(%d vertices)" % (name, len(probe), SEEN, heights.n_tris, heights.n))
+             "(%d vertices, %d sections)" % (name, len(probe), SEEN, heights.n_tris, heights.n, heights.n_sec))
     cells = {}
     per = [[] for _ in fts]
     n_pts = n_miss = 0
