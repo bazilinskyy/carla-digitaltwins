@@ -1,4 +1,4 @@
-"""Grass blades on a twin's lawns (realism rounds 77-78, look77): CARLA's own grass tufts planted as foliage in a
+"""Grass blades on a twin's lawns (realism rounds 77-79, look77, grass79): CARLA's own grass tufts planted as foliage in a
 baked level at the points tools/grass_scatter.py found on its lawn masks.
 
     UnrealEditor-Cmd <uproject> -run=pythonscript -script="<abs>/ue/twin_grass.py --points FILE Name"
@@ -7,16 +7,17 @@ baked level at the points tools/grass_scatter.py found on its lawn masks.
     UnrealEditor-Cmd <uproject> -run=pythonscript -script="<abs>/ue/twin_grass.py --info"         # mesh sizes only
 
 The texture alone (twin_lawn.py's look) is flat: no silhouettes against a kerb, no parallax, a green carpet up
-close. Foliage instances (hierarchical instanced Nanite meshes) of /Game/Carla/Static/Vegetation/Grass/SM_Grass*:
-grass_look.pick keeps the squattest usable meshes, grass_look.scales sizes each to a mown lawn's 6-14 cm (lower
-where the lawn is dry) with several tufts per point where one is too small for the scatter's cell, random turn,
-tilted to the ground's normal, no collision, no shadows, culled beyond CULL_CM (fading from START_CM), so the cost
-stays bounded whatever the lawn's area (the participant view's frame rate: coupled-carla tools/frame_budget.py).
-Their colour comes from the place: material instances of the mesh's own material (MI_TwinGrass_<bucket>_<mat>)
-with grass_look.colours for the level's lawn dryness (twin_materials.lawn_dryness from the OpenDRIVE geoReference),
-shared by every level of that bucket, as are the foliage types (/Game/Carla/Static/Lawn/TwinGrass/
-FT_TwinGrass_<bucket>_<k>). The heights come from one downward trace per metre cell that hits the level's own ground
-tiles (actors *_ground_*): a point whose cell hits anything else first (a bridge, a roof) gets none.
+close. Foliage instances (hierarchical instanced Nanite meshes) of CARLA's grass meshes: grass_look.pick takes a
+carpet of SM_SmallGrass patches and a few longer single tufts (never meshes with seed heads), grass_look.scales sizes
+each to a mown lawn's 5-9 cm, random turn, tilted to the ground's normal, no collision, no shadows, culled beyond
+CULL_CM (fading from START_CM), so the cost stays bounded whatever the lawn's area (the participant view's frame
+rate: coupled-carla tools/frame_budget.py). Their colour is the level's lawn's: a plain two-sided foliage master
+(blade_master, /Game/Carla/Static/Lawn/TwinGrass/Materials/M_TwinGrassBlade[_Masked]) with the mesh's own albedo and
+normal maps and grass_look.blade_colours' gains from the level's lawn master (level_lawn); the material instances
+and foliage types are the level's own (/Game/Carla/Static/Lawn/Twins/<Name>/Grass). The heights come from the
+level's own ground meshes (GroundHeights: grass_look.is_ground_mesh, the ground plates, the groundplane slab and the
+verges, the top one where they overlap), one per metre cell; a point over no ground mesh gets none (its lawn is not
+drawn there either: the lawn masks show only on the ground meshes).
 The instances live in the level (its InstancedFoliageActors: in a World Partition level one per grid cell, external
 actors under Content/__ExternalActors__/.../<Name>), so a rebake of the level drops them: run this again after one.
 """
@@ -33,7 +34,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import grass_look as gl  # noqa: E402
 
-FT_DIR = "/Game/Carla/Static/Lawn/TwinGrass"
+FT_DIR = "/Game/Carla/Static/Lawn/TwinGrass"            # round 78's shared foliage types (removed on replant)
+LEVEL_DIR_FMT = "/Game/Carla/Static/Lawn/Twins/%s/Grass"   # round 79: the level's own
 MESH_DIR = "/Game/Carla/Static/Vegetation/Grass"
 START_CM, CULL_CM = 2200, 3500
 EAL = unreal.EditorAssetLibrary
@@ -46,7 +48,7 @@ def _log(msg):
 
 
 def mesh_info():
-    """{name: (mesh, height cm, widest cm, triangles)} of the candidate meshes there are."""
+    """{name: (mesh, height cm, widest cm, triangles, material names)} of the candidate meshes there are."""
     out = {}
     for m in gl.CANDIDATES:
         p = "%s/%s" % (MESH_DIR, m)
@@ -59,7 +61,11 @@ def mesh_info():
             tris = mesh.get_num_triangles(0)
         except Exception:  # noqa: BLE001
             tris = 0
-        out[m] = (mesh, float(d.z), float(max(d.x, d.y)), int(tris))
+        mats = []
+        for sm in mesh.get_editor_property("static_materials"):
+            mi = sm.get_editor_property("material_interface")
+            mats.append(mi.get_name() if mi else "")
+        out[m] = (mesh, float(d.z), float(max(d.x, d.y)), int(tris), tuple(mats))
     return out
 
 
@@ -83,8 +89,7 @@ def info():
                 except Exception:  # noqa: BLE001
                     pass
                 _log("  %s: %s" % (x.get_name(), vals))
-    info_ = {n: (h, f, t) for n, (_, h, f, t) in mesh_info().items()}
-    _log("picked: %s" % gl.pick(info_))
+    _log("picked (carpet, tufts): %s" % (gl.pick({n: e[1:] for n, e in mesh_info().items()}),))
 
 
 def level_dryness(name):
@@ -110,6 +115,32 @@ def level_dryness(name):
     return tm.lawn_dryness(*ll) if ll else tm.DRYNESS_DEFAULT
 
 
+def level_lawn(name):
+    """{scalar: value} of the level's lawn master that set its grass colour (grass_look.LAWN_KEYS: Lawn Value,
+    Lawn Saturation, Grass B Share, Lawn Dryness), each its default (twin_materials.LOOK_SCALARS) where the master
+    lacks it; Lawn Dryness as level_dryness says."""
+    import twin_materials as tm
+    out = {k: float(tm.LOOK_SCALARS.get(k, v)) for k, v in gl.LAWN_DEFAULTS.items()}
+    master = "%s/%s" % (tm.LAWN_DIR_FMT % name, tm.LAWN_MASTER)
+    if EAL.does_asset_exist(master):
+        m = EAL.load_asset(master)
+        try:        # a parameter the master lacks reads as 0.0: only those it has
+            have = {str(n) for n in MEL.get_scalar_parameter_names(m)}
+        except Exception:  # noqa: BLE001
+            have = set()
+        for k in gl.LAWN_DEFAULTS:
+            if have and k not in have:
+                continue
+            try:
+                v = float(MEL.get_material_default_scalar_parameter_value(m, k))
+            except Exception:  # noqa: BLE001
+                continue
+            if have or v:
+                out[k] = v
+    out["Lawn Dryness"] = level_dryness(name)
+    return out
+
+
 def _lc(c):
     return unreal.LinearColor(c[0], c[1], c[2], c[3] if len(c) > 3 else 1.0)
 
@@ -119,91 +150,215 @@ def _vec(mi, name):
     return (c.r, c.g, c.b, c.a)
 
 
-def grass_material(src, dryness):
-    """MI_TwinGrass_<bucket>_<src> (a child of the mesh's own material instance src) coloured for this dryness."""
+BLADE_MASTER = "M_TwinGrassBlade"
+BLADE_VERSION = "79.2"
+
+
+def blade_master(masked):
+    """M_TwinGrassBlade[_Masked] in FT_DIR/Materials (built when missing or of another BLADE_VERSION): two-sided
+    foliage, BaseColor = Albedo x lerp(Gain A, Gain B, per-instance random) x (1 +- Variation), Albedo's alpha as the
+    opacity mask in the masked one (the tuft atlases), the mesh's normal map, no wind (a mown lawn does not sway)."""
     d = "%s/Materials" % FT_DIR
     EAL.make_directory(d)
-    name = "MI_TwinGrass_%s_%s" % (gl.bucket(dryness), src.get_name())
+    name = BLADE_MASTER + ("_Masked" if masked else "")
+    path = "%s/%s" % (d, name)
+    if EAL.does_asset_exist(path):
+        mat = EAL.load_asset(path)
+        if EAL.get_metadata_tag(mat, "TwinGrassVersion") == BLADE_VERSION:
+            return mat
+        MEL.delete_all_material_expressions(mat)
+    else:
+        mat = unreal.AssetToolsHelpers.get_asset_tools().create_asset(name, d, unreal.Material,
+                                                                      unreal.MaterialFactoryNew())
+    for prop, val in (("blend_mode", unreal.BlendMode.BLEND_MASKED if masked else unreal.BlendMode.BLEND_OPAQUE),
+                      ("two_sided", True), ("shading_model", unreal.MaterialShadingModel.MSM_TWO_SIDED_FOLIAGE),
+                      ("used_with_instanced_static_meshes", True), ("used_with_nanite", True),
+                      ("used_with_static_lighting", True)):
+        try:
+            mat.set_editor_property(prop, val)
+        except Exception as exc:  # noqa: BLE001
+            _log("%s %s: %s" % (name, prop, exc))
+
+    def node(cls, x, y, **props):
+        n = MEL.create_material_expression(mat, cls, x, y)
+        for k, v in props.items():
+            n.set_editor_property(k, v)
+        return n
+
+    def link(a, a_out, b, b_in):
+        if not MEL.connect_material_expressions(a, a_out, b, b_in):
+            raise RuntimeError("%s: cannot connect %s.%s -> %s.%s" % (name, a.get_name(), a_out, b.get_name(), b_in))
+
+    def vec(pname, v, y):
+        return node(unreal.MaterialExpressionVectorParameter, -900, y, parameter_name=pname,
+                    default_value=unreal.LinearColor(v[0], v[1], v[2], 1.0))
+
+    def scalar(pname, v, y):
+        return node(unreal.MaterialExpressionScalarParameter, -900, y, parameter_name=pname, default_value=float(v))
+
+    def binop(cls, a, b, x, y, a_out=""):
+        n = node(cls, x, y)
+        link(a, a_out, n, "A")
+        link(b, "", n, "B")
+        return n
+
+    alb = node(unreal.MaterialExpressionTextureSampleParameter2D, -900, -300, parameter_name="Albedo",
+               texture=_engine_asset("/Engine/EngineResources/DefaultTexture", "/Engine/EngineMaterials/DefaultDiffuse"))
+    nrm = node(unreal.MaterialExpressionTextureSampleParameter2D, -900, 400, parameter_name="Normal",
+               sampler_type=unreal.MaterialSamplerType.SAMPLERTYPE_NORMAL,
+               texture=_engine_asset("/Engine/EngineMaterials/FlatNormal", "/Engine/EngineMaterials/DefaultNormal"))
+    rnd = node(unreal.MaterialExpressionPerInstanceRandom, -900, 0)
+    gain = node(unreal.MaterialExpressionLinearInterpolate, -600, 0)
+    link(vec("Gain A", (0.5, 0.33, 0.4), 50), "", gain, "A")
+    link(vec("Gain B", (0.55, 0.33, 0.32), 150), "", gain, "B")
+    link(rnd, "", gain, "Alpha")
+    # brightness: 1 + Variation * (2 * frac(7.13 * r) - 1), not tied to the A/B choice
+    r2 = node(unreal.MaterialExpressionFrac, -600, 250)
+    link(binop(unreal.MaterialExpressionMultiply, rnd,
+               node(unreal.MaterialExpressionConstant, -800, 300, r=7.13), -700, 250), "", r2, "")
+    sym = node(unreal.MaterialExpressionLinearInterpolate, -450, 250, const_a=-1.0, const_b=1.0)
+    link(r2, "", sym, "Alpha")
+    bright = node(unreal.MaterialExpressionAdd, -300, 250, const_a=1.0)
+    link(binop(unreal.MaterialExpressionMultiply, sym, scalar("Variation", 0.15, 330), -380, 300), "", bright, "B")
+    base = binop(unreal.MaterialExpressionMultiply, alb, gain, -300, -200, a_out="RGB")
+    base = binop(unreal.MaterialExpressionMultiply, base, bright, -150, -100)
+    sss = binop(unreal.MaterialExpressionMultiply, base, scalar("Subsurface", 0.6, 500), -150, 500)
+    outs = [(base, "", "MP_BASE_COLOR"), (sss, "", "MP_SUBSURFACE_COLOR"), (nrm, "RGB", "MP_NORMAL"),
+            (scalar("Roughness", 0.85, 600), "", "MP_ROUGHNESS"), (scalar("Specular", 0.25, 700), "", "MP_SPECULAR")]
+    if masked:
+        outs.append((alb, "A", "MP_OPACITY_MASK"))
+    for n, out, prop in outs:
+        if not MEL.connect_material_property(n, out, getattr(unreal.MaterialProperty, prop)):
+            raise RuntimeError("%s: cannot connect %s" % (name, prop))
+    MEL.recompile_material(mat)
+    EAL.set_metadata_tag(mat, "TwinGrassVersion", BLADE_VERSION)
+    EAL.save_asset(path, only_if_is_dirty=False)
+    _log("%s: built (%d expressions)" % (path, MEL.get_num_material_expressions(mat)))
+    return mat
+
+
+def _engine_asset(*paths):
+    for p in paths:
+        if EAL.does_asset_exist(p):
+            return EAL.load_asset(p)
+    return None
+
+
+_MADE = {}
+
+
+def _tex(src, pname):
+    try:
+        return MEL.get_material_instance_texture_parameter_value(src, pname)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def grass_material(src, level, lawn, tag):
+    """MI_TwinGrass_<level>_<tag>_<src> in the level's grass folder: a blade material (blade_master) with src's own
+    albedo and normal maps (CARLA's M_VegetationMaster parameters "Albedo", "Normal") and the gains that give the
+    level's lawn colour (grass_look.blade_colours); src itself where it has no albedo map (another master)."""
+    key = (level, tag, src.get_name())
+    if key in _MADE:                    # meshes that share a material share its blade material
+        return _MADE[key]
+    alb = _tex(src, "Albedo")
+    if alb is None:
+        _log("%s: no Albedo map: kept as it is" % src.get_name())
+        return src
+    tm_ = gl.TEX_MEANS.get(alb.get_name())
+    masked = alb.get_name() not in gl.TEX_MEANS or alb.get_name() == "T_grass_d"
+    d = LEVEL_DIR_FMT % level
+    name = "MI_TwinGrass_%s_%s_%s" % (level, tag, src.get_name())
     path = "%s/%s" % (d, name)
     if EAL.does_asset_exist(path):
         mi = EAL.load_asset(path)
     else:
         mi = unreal.AssetToolsHelpers.get_asset_tools().create_asset(
             name, d, unreal.MaterialInstanceConstant, unreal.MaterialInstanceConstantFactoryNew())
-    MEL.set_material_instance_parent(mi, src)
-    try:
-        albedo = _vec(src, "AlbedoTint")
-        var = [_vec(src, n) for n in VAR]
-        tint, vs, amount = gl.colours(dryness, albedo, var)
-        MEL.set_material_instance_vector_parameter_value(mi, "AlbedoTint", _lc(tint))
-        for n, c in zip(VAR, vs):
-            MEL.set_material_instance_vector_parameter_value(mi, n, _lc(c))
-        MEL.set_material_instance_scalar_parameter_value(mi, "Random Color Variation Amount", amount)
-        try:
-            MEL.set_material_instance_static_switch_parameter_value(mi, "ColorVariations", True)
-        except Exception as exc:  # noqa: BLE001
-            _log("%s: ColorVariations switch: %s" % (name, exc))
-        MEL.update_material_instance(mi)
-    except Exception as exc:  # noqa: BLE001  (another master: keep its colours)
-        _log("%s: colours not set (%s)" % (name, exc))
+    MEL.set_material_instance_parent(mi, blade_master(masked))
+    ga, gb, var = gl.blade_colours(lawn, tm_, tuft=(tag == "Tuft"))
+    MEL.set_material_instance_texture_parameter_value(mi, "Albedo", alb)
+    nrm = _tex(src, "Normal")
+    if nrm is not None:
+        MEL.set_material_instance_texture_parameter_value(mi, "Normal", nrm)
+    MEL.set_material_instance_vector_parameter_value(mi, "Gain A", unreal.LinearColor(ga[0], ga[1], ga[2], 1.0))
+    MEL.set_material_instance_vector_parameter_value(mi, "Gain B", unreal.LinearColor(gb[0], gb[1], gb[2], 1.0))
+    MEL.set_material_instance_scalar_parameter_value(mi, "Variation", var)
+    MEL.update_material_instance(mi)
     EAL.save_asset(path, only_if_is_dirty=False)
+    _log("%s: %s (texture mean %s) gains %s / %s" % (name, alb.get_name(), tm_, [round(x, 3) for x in ga],
+                                                    [round(x, 3) for x in gb]))
+    _MADE[key] = mi
     return mi
 
 
-def foliage_types(dryness, info_):
-    """[(foliage type, height cm, widest cm)] for this dryness's bucket: one FoliageType_InstancedStaticMesh per
-    picked mesh with the culling, no collision or shadow, and the place's materials."""
-    EAL.make_directory(FT_DIR)
+def _foliage_type(name, path_dir, mesh, mats):
     tools = unreal.AssetToolsHelpers.get_asset_tools()
-    names = gl.pick({n: (h, f, t) for n, (_, h, f, t) in info_.items()})
-    if not names:
+    path = "%s/%s" % (path_dir, name)
+    if EAL.does_asset_exist(path):
+        ft = EAL.load_asset(path)
+    else:
+        factory = getattr(unreal, "FoliageType_InstancedStaticMeshFactory", None)
+        ft = tools.create_asset(name, path_dir, unreal.FoliageType_InstancedStaticMesh, factory() if factory else None)
+    ft.set_editor_property("mesh", mesh)
+    try:
+        ft.set_editor_property("override_materials", mats)
+    except Exception as exc:  # noqa: BLE001
+        _log("foliage type materials: %s" % exc)
+    cull = unreal.Int32Interval()
+    cull.min, cull.max = START_CM, CULL_CM
+    ft.set_editor_property("cull_distance", cull)
+    for prop, val in (("cast_shadow", False), ("collision_with_world", False), ("align_to_normal", True),
+                      ("receives_decals", False)):
+        try:
+            ft.set_editor_property(prop, val)
+        except Exception as exc:  # noqa: BLE001
+            _log("foliage type %s: %s" % (prop, exc))
+    try:
+        bi = ft.get_editor_property("body_instance")
+        bi.set_editor_property("collision_profile_name", "NoCollision")
+        ft.set_editor_property("body_instance", bi)
+    except Exception as exc:  # noqa: BLE001
+        _log("foliage type collision: %s" % exc)
+    EAL.save_asset(path, only_if_is_dirty=False)
+    return ft
+
+
+def foliage_types(level, lawn, info_):
+    """([(foliage type, height cm, widest cm)] of the carpet, the same of the tufts) for this level: one
+    FoliageType_InstancedStaticMesh per picked mesh with the culling, no collision or shadow, and the level's blade
+    materials (coloured from its lawn master, grass_look.blade_colours), in LEVEL_DIR_FMT % level (the level's lawn
+    folder: a copy of Carla/Static/Lawn/Twins/<Name> takes them along)."""
+    d = LEVEL_DIR_FMT % level
+    EAL.make_directory(d)
+    carpet, tufts = gl.pick({n: e[1:] for n, e in info_.items()})
+    if not carpet:
         raise RuntimeError("no usable grass meshes in " + MESH_DIR)
-    out = []
-    for k, mname in enumerate(names):
-        mesh, h, foot, _ = info_[mname]
-        name = "FT_TwinGrass_%s_%d" % (gl.bucket(dryness), k)
-        path = "%s/%s" % (FT_DIR, name)
-        if EAL.does_asset_exist(path):
-            ft = EAL.load_asset(path)
-        else:
-            factory = getattr(unreal, "FoliageType_InstancedStaticMeshFactory", None)
-            ft = tools.create_asset(name, FT_DIR, unreal.FoliageType_InstancedStaticMesh, factory() if factory else None)
-        ft.set_editor_property("mesh", mesh)
-        mats = []
-        for s in mesh.get_editor_property("static_materials"):
-            src = s.get_editor_property("material_interface")
-            mats.append(grass_material(src, dryness) if isinstance(src, unreal.MaterialInstance) else src)
-        try:
-            ft.set_editor_property("override_materials", mats)
-        except Exception as exc:  # noqa: BLE001
-            _log("foliage type materials: %s" % exc)
-        cull = unreal.Int32Interval()
-        cull.min, cull.max = START_CM, CULL_CM
-        ft.set_editor_property("cull_distance", cull)
-        for prop, val in (("cast_shadow", False), ("collision_with_world", False), ("align_to_normal", True),
-                          ("receives_decals", False)):
-            try:
-                ft.set_editor_property(prop, val)
-            except Exception as exc:  # noqa: BLE001
-                _log("foliage type %s: %s" % (prop, exc))
-        try:
-            bi = ft.get_editor_property("body_instance")
-            bi.set_editor_property("collision_profile_name", "NoCollision")
-            ft.set_editor_property("body_instance", bi)
-        except Exception as exc:  # noqa: BLE001
-            _log("foliage type collision: %s" % exc)
-        EAL.save_asset(path, only_if_is_dirty=False)
-        out.append((ft, h, foot))
-    _log("bucket %s (dryness %.2f): %s" % (gl.bucket(dryness), dryness, ", ".join(names)))
+    out = ([], [])
+    for group, (names, tag) in enumerate(((carpet, "Carpet"), (tufts, "Tuft"))):
+        for k, mname in enumerate(names):
+            mesh, h, foot = info_[mname][:3]
+            mats = []
+            for sm in mesh.get_editor_property("static_materials"):
+                src = sm.get_editor_property("material_interface")
+                mats.append(grass_material(src, level, lawn, tag) if isinstance(src, unreal.MaterialInstance) else src)
+            ft = _foliage_type("FT_TwinGrass_%s_%s%d" % (level, tag, k), d, mesh, mats)
+            out[group].append((ft, h, foot))
+    _log("%s: carpet %s, tufts %s (lawn %s)" % (level, ", ".join(carpet), ", ".join(tufts) or "-",
+                                                 {k: round(v, 3) for k, v in lawn.items()}))
     return out
 
 
-def all_foliage_types():
+def all_foliage_types(level=None):
+    """The foliage types twin_grass made: round 78's shared ones (FT_DIR) and the level's own."""
     out = []
-    for p in EAL.list_assets(FT_DIR, recursive=False):
-        a = EAL.load_asset(p)
-        if isinstance(a, unreal.FoliageType):
-            out.append(a)
+    for d in [FT_DIR] + ([LEVEL_DIR_FMT % level] if level else []):
+        if not EAL.does_directory_exist(d):
+            continue
+        for p in EAL.list_assets(d, recursive=False):
+            a = EAL.load_asset(p)
+            if isinstance(a, unreal.FoliageType):
+                out.append(a)
     return out
 
 
@@ -262,7 +417,7 @@ def _ground_hit(world, x, y):
         if actor is None:
             continue
         names = _names(actor, comp)
-        if any("_ground_" in n for n in names):
+        if any(gl.is_ground_mesh(n) for n in names):
             return t[5], t[7]      # impact point, impact normal
         if len(SEEN) < 12:
             SEEN[names[-1]] = SEEN.get(names[-1], 0) + 1
@@ -278,36 +433,35 @@ def _ground_actors():
                 mesh = comp.get_editor_property("static_mesh")
             except Exception:  # noqa: BLE001
                 mesh = None
-            if mesh is not None and "_ground_" in mesh.get_name():
+            if mesh is not None and gl.is_ground_mesh(mesh.get_name()):
                 out.append((a, comp, mesh))
     return out
 
 
 class GroundHeights:
-    """The ground tiles' own surface from their meshes (a commandlet's line traces can miss the tiles of a World
-    Partition level: SalamancaPlaza 2026-12-13, 0 hits in 35,289 traces). Each triangle in world cm goes into the
-    B-sized buckets its box touches; the height at a point is the plane of the triangle that holds it (barycentric),
-    the normal that triangle's. Only where no triangle holds the point (a gap between tiles) the inverse-distance
-    mean of the nearest vertices within 3 buckets (round 77 used only that: the tiles' vertices lie about 9 m apart,
-    so 57,002 of SalamancaPlaza's 108,076 points got no height)."""
+    """The ground meshes' own surface (grass_look.is_ground_mesh: ground plates and the groundplane slab; a
+    commandlet's line traces miss the tiles of a World Partition level: SalamancaPlaza 2026-12-13, 0 hits in 35,289
+    traces). Each triangle in world cm goes into the B-sized buckets its box touches; the height at a point is the
+    plane of the topmost triangle that holds it (barycentric), the normal that triangle's. A point no triangle holds
+    tries CRACK_CM around it (a seam between tiles), else it gets none: until round 79 it took the mean of ground
+    vertices up to ~10 m away, which on the slab (0.35 m under the plates) left blades in the air."""
     B = 500.0
+    CRACK_CM = 30.0
 
     def __init__(self, ground, need=None):
-        """need: the (kx, ky) buckets that will be asked for (the grass cells'); only those keep triangles and
-        vertices (with their neighbours, for the gap fallback). None keeps everything."""
+        """need: the (kx, ky) buckets that will be asked for (the grass cells'); only those (and their neighbours,
+        for the crack look-ups) keep triangles. None keeps everything."""
         self.tris = {}
-        self.verts = {}
         self.n = 0
         self.n_tris = 0
         self.n_sec = 0
-        index = gl.need_index(need) if need is not None else None
-        near = None
+        index = None
         if need is not None:
-            near = {(kx + i, ky + j) for kx, ky in need for i in (-1, 0, 1) for j in (-1, 0, 1)}
+            index = gl.need_index({(kx + i, ky + j) for kx, ky in need for i in (-1, 0, 1) for j in (-1, 0, 1)})
         for a, comp, mesh in ground:
             tf = comp.get_world_transform()
             for verts, tris in self._sections(mesh):
-                self._add(tf, verts, tris, index, near)
+                self._add(tf, verts, tris, index)
                 self.n_sec += 1
 
     @staticmethod
@@ -329,12 +483,8 @@ class GroundHeights:
                 out.append((sec[0], sec[1]))
         return out
 
-    def _add(self, tf, verts, tris, index, near):
+    def _add(self, tf, verts, tris, index):
         w = [tf.transform_location(v) for v in verts]
-        for p in w:
-            k = self._key(p.x, p.y)
-            if near is None or k in near:
-                self.verts.setdefault(k, []).append((p.x, p.y, p.z))
         self.n += len(w)
         for i in range(0, len(tris) - 2, 3):
             t = (w[tris[i]], w[tris[i + 1]], w[tris[i + 2]])
@@ -377,28 +527,28 @@ class GroundHeights:
         ln = math.sqrt(nx * nx + ny * ny + nz * nz) or 1.0
         return z, (nx / ln, ny / ln, nz / ln)
 
-    def at(self, x, y):
+    def _top(self, x, y):
         best = None
         for tri in self.tris.get(self._key(x, y), ()):
             got = self._bary(tri, x, y)
-            if got is not None and (best is None or got[0] > best[0]):     # the top where tiles overlap
+            if got is not None and (best is None or got[0] > best[0]):     # the top where meshes overlap
                 best = got
-        if best is not None:
-            z, (nx, ny, nz) = best
-            return unreal.Vector(x, y, z), unreal.Vector(nx, ny, max(nz, 0.3))
-        kx, ky = self._key(x, y)
-        near = []
-        for i in (-1, 0, 1):
-            for j in (-1, 0, 1):
-                for v in self.verts.get((kx + i, ky + j), ()):
-                    near.append(((v[0] - x) ** 2 + (v[1] - y) ** 2, v))
-        if not near:
+        return best
+
+    def at(self, x, y):
+        best = self._top(x, y)
+        if best is None:
+            c = self.CRACK_CM
+            for dx, dy in ((c, 0.0), (-c, 0.0), (0.0, c), (0.0, -c), (c, c), (-c, -c), (c, -c), (-c, c)):
+                best = self._top(x + dx, y + dy)
+                if best is not None:
+                    z, (nx, ny, nz) = best      # that triangle's plane, carried back to the point
+                    best = (z + (nx * dx + ny * dy) / max(nz, 0.3), (nx, ny, nz))
+                    break
+        if best is None:
             return None
-        near.sort(key=lambda t: t[0])
-        near = near[:4]
-        ws = [1.0 / (d + 1.0) for d, _ in near]
-        z = sum(w * v[2] for w, (_, v) in zip(ws, near)) / sum(ws)
-        return unreal.Vector(x, y, z), unreal.Vector(0.0, 0.0, 1.0)
+        z, (nx, ny, nz) = best
+        return unreal.Vector(x, y, z), unreal.Vector(nx, ny, max(nz, 0.3))
 
 
 def plant(name, points_file):
@@ -410,25 +560,32 @@ def plant(name, points_file):
         _log("%s: no grass points" % name)
         return
     world, level = _world(name, ((min(xs) - 1000, min(ys) - 1000, -100000), (max(xs) + 1000, max(ys) + 1000, 300000)))
-    dry = level_dryness(name)
-    fts = foliage_types(dry, mesh_info())
-    for ft in all_foliage_types():
+    lawn = level_lawn(name)
+    dry = lawn["Lawn Dryness"]
+    carpet, tufts = foliage_types(name, lawn, mesh_info())
+    for ft in all_foliage_types(name):
         unreal.InstancedFoliageActor.remove_all_instances(world, ft)
     lo, hi = gl.heights(dry)
     ground = _ground_actors()
     _log("%s: %d ground tile components loaded%s" % (name, len(ground), (
         " (first %s: collision %s)" % (ground[0][2].get_name(), ground[0][1].get_collision_enabled())) if ground else ""))
     heights = None
-    probe = [(p[0], p[1]) for pts in data["tiles"].values() for p in pts[:5]][:40]
-    if probe and not any(_ground_hit(world, x, y) for x, y in probe):
+    if ground:      # the meshes' own surface: deterministic, and a tree crown or a canopy over a lawn does not hide it
         need = {GroundHeights._key_of(int(math.floor(x / 100.0)) * 100.0 + 50.0,
                                       int(math.floor(y / 100.0)) * 100.0 + 50.0)
                 for pts in data["tiles"].values() for x, y in pts}
         heights = GroundHeights(ground, need)
-        _log("%s: no trace hit the ground at %d probe points (seen %s): heights from the tiles' %d triangles "
-             "(%d vertices, %d sections)" % (name, len(probe), SEEN, heights.n_tris, heights.n, heights.n_sec))
+        kinds = {}
+        for _, _, mesh in ground:
+            k = "groundplane" if "_groundplane_" in mesh.get_name() else "ground"
+            kinds[k] = kinds.get(k, 0) + 1
+        _log("%s: heights from the ground meshes' %d triangles (%d vertices, %d sections; meshes %s)" % (
+            name, heights.n_tris, heights.n, heights.n_sec, kinds))
+    else:
+        _log("%s: no ground meshes loaded: heights from line traces" % name)
     cells = {}
-    per = [[] for _ in fts]
+    per_c = [[] for _ in carpet]
+    per_t = [[] for _ in tufts]
     n_pts = n_miss = 0
     for tag, pts in sorted(data["tiles"].items()):
         for x, y in pts:
@@ -443,44 +600,71 @@ def plant(name, points_file):
                 continue
             p, nrm = hit
             rnd = random.Random(x * 73856093 ^ y * 19349663)
-            k = rnd.randrange(len(fts))
-            ft, h, foot = fts[k]
-            sxy, sz, n = gl.scales(h, foot, rnd.uniform(lo, hi), spacing)
-            for i in range(n):
-                jx = x + (rnd.uniform(-0.5, 0.5) * spacing * 100.0 if i else 0.0)
-                jy = y + (rnd.uniform(-0.5, 0.5) * spacing * 100.0 if i else 0.0)
+
+            def put(out, jx, jy, sxy, sz):
                 # the height at the point from the cell's plane (normal), not the cell centre's
                 dz = -(nrm.x * (jx - p.x) + nrm.y * (jy - p.y)) / max(nrm.z, 0.3)
                 rot = unreal.Rotator(0.0, 0.0, rnd.uniform(0.0, 360.0))     # roll, pitch, yaw
-                per[k].append(unreal.Transform(unreal.Vector(jx, jy, p.z + dz - 1.0), rot,
-                                               unreal.Vector(sxy, sxy, sz)))
-    total = 0
-    for (ft, _, _), tr in zip(fts, per):
+                out.append(unreal.Transform(unreal.Vector(jx, jy, p.z + dz - 1.0), rot, unreal.Vector(sxy, sxy, sz)))
+
+            k = rnd.randrange(len(carpet))
+            ft, h, foot = carpet[k]
+            sxy, sz, n = gl.scales(h, foot, rnd.uniform(lo, hi), spacing)
+            for i in range(n):
+                put(per_c[k], x + (rnd.uniform(-0.5, 0.5) * spacing * 100.0 if i else 0.0),
+                    y + (rnd.uniform(-0.5, 0.5) * spacing * 100.0 if i else 0.0), sxy, sz)
+            if tufts and rnd.random() < gl.TUFT_SHARE:          # a longer tuft between mowings
+                j = rnd.randrange(len(tufts))
+                ft, h, foot = tufts[j]
+                st = rnd.uniform(*gl.TUFT_H_CM) / h
+                put(per_t[j], x + rnd.uniform(-0.5, 0.5) * spacing * 100.0,
+                    y + rnd.uniform(-0.5, 0.5) * spacing * 100.0, st, st)
+    total = n_tuft = 0
+    for (ft, _, _), tr in list(zip(carpet, per_c)) + list(zip(tufts, per_t)):
         if tr:
             unreal.InstancedFoliageActor.add_instances(world, ft, tr)
             total += len(tr)
+    n_tuft = sum(len(t) for t in per_t)
     if n_miss:
         _log("%s: first hits that were not ground: %s" % (name, SEEN))
+    if n_miss > 0.05 * max(n_pts, 1):
+        unreal.log_warning("[twin_grass] %s: %.0f %% of the points have no ground mesh under them: the level's ground "
+                           "differs from the export the points came from (its lawn is drawn only on its ground meshes, "
+                           "so nothing visible is lost; regenerate the points from the level's own export)"
+                           % (name, 100.0 * n_miss / n_pts))
     _save()
     _log("%s: %d grass tufts planted at %d of %d points (%d cells traced, %d points not over the ground; "
-         "heights %.0f-%.0f cm)" % (name, total, n_pts - n_miss, n_pts, len(cells), n_miss, lo, hi))
+         "carpet %.0f-%.0f cm, %d longer tufts)" % (name, total, n_pts - n_miss, n_pts, len(cells), n_miss, lo, hi,
+                                                     n_tuft))
 
 
 def remove(name):
     world, level = _world(name, ((-1e7, -1e7, -1e6), (1e7, 1e7, 1e6)))
-    for ft in all_foliage_types():
+    for ft in all_foliage_types(name):
         unreal.InstancedFoliageActor.remove_all_instances(world, ft)
     _save()
     _log("%s: grass removed" % name)
 
 
+def apply_look(path):
+    """--look FILE: {grass_look constant: value} for a trial (lists become tuples)."""
+    for k, v in json.load(open(path)).items():
+        if not hasattr(gl, k):
+            raise SystemExit("--look: grass_look has no %s" % k)
+        setattr(gl, k, tuple(v) if isinstance(v, list) else v)
+        _log("look %s = %s" % (k, getattr(gl, k)))
+
+
 def main(argv):
+    if "--look" in argv:
+        apply_look(argv[argv.index("--look") + 1])
     if "--info" in argv:
         info()
         return
     pts = argv[argv.index("--points") + 1] if "--points" in argv else None
     pdir = argv[argv.index("--points-dir") + 1] if "--points-dir" in argv else None
-    names = [a for a in argv if not a.startswith("-") and a not in (pts, pdir)]
+    look = argv[argv.index("--look") + 1] if "--look" in argv else None
+    names = [a for a in argv if not a.startswith("-") and a not in (pts, pdir, look)]
     for name in names:
         if "--off" in argv:
             remove(name)

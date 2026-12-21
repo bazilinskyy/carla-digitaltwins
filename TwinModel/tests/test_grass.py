@@ -6,14 +6,22 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "ue"))
 import grass_look as gl  # noqa: E402
 
 
-def test_pick_keeps_squat_usable_meshes():
-    info = {"SM_Grass04_A": (20.0, 40.0, 2000), "SM_GrassCluster02_A": (50.0, 150.0, 20000),
-            "SM_GrassCluster01_A": (60.0, 900.0, 3000000), "SM_SmallGrassv2": (2.0, 30.0, 500),
-            "SM_Grass05_A": (70.0, 35.0, 4000)}
-    got = gl.pick(info)
-    assert got[0] == "SM_GrassCluster02_A"
-    assert "SM_GrassCluster01_A" not in got and "SM_SmallGrassv2" not in got
-    assert set(got) == {"SM_GrassCluster02_A", "SM_Grass04_A", "SM_Grass05_A"}
+def test_pick_lawn_carpet_and_tufts_never_seed_heads():
+    info = {"SM_SmallGrassv2": (11.2, 101.6, 1160, ("MI_Grass01_v1",)),
+            "SM_SmallGrassv3": (11.2, 101.6, 1160, ("MI_Grass01_v2",)),
+            "SM_Grass02_B": (17.9, 20.1, 64, ("MI_Grass",)), "SM_Grass03_A": (14.0, 18.5, 64, ("MI_Grass",)),
+            "SM_Grass03_B": (10.0, 19.0, 65, ("MI_GrassSeeds05",)),
+            "SM_GrassCluster03_A": (92.0, 289.7, 14090, ("MI_Grass05", "MI_GrassSeeds05"))}
+    carpet, tufts = gl.pick(info)
+    assert carpet == ["SM_SmallGrassv2", "SM_SmallGrassv3"]
+    assert tufts == ["SM_Grass02_B", "SM_Grass03_A"]
+    # round 78 picked the meadow clusters (squattest): seed heads are out whatever their shape
+    del info["SM_SmallGrassv2"], info["SM_SmallGrassv3"]
+    carpet, _ = gl.pick(info)
+    assert "SM_GrassCluster03_A" not in carpet and "SM_Grass03_B" not in carpet
+    assert carpet and set(carpet) <= {"SM_Grass02_B", "SM_Grass03_A"}
+    # old 3-tuples (no material names) still work
+    assert gl.pick({"SM_Grass04_A": (20.0, 40.0, 2000)})[0] == ["SM_Grass04_A"]
 
 
 def test_lawn_height_and_cover():
@@ -21,23 +29,34 @@ def test_lawn_height_and_cover():
     assert (lo, hi) == gl.H_CM
     dlo, dhi = gl.heights(0.45)
     assert dhi < hi
+    assert hi <= 10.0                             # mown: the carpet stays under 10 cm
     sxy, sz, n = gl.scales(60.0, 60.0, 10.0, 0.5)
     assert abs(sz * 60.0 - 10.0) < 1e-6           # mown height
     assert sxy <= sz * gl.SQUAT_MAX + 1e-9 and sxy >= sz
     assert 1 <= n <= gl.PER_POINT_MAX
-    # a wide cluster covers its cell with one tuft
-    assert gl.scales(40.0, 200.0, 10.0, 0.5)[2] == 1
+    # a SmallGrass patch (11 cm, 1 m across) covers a 0.5 m cell alone
+    assert gl.scales(11.2, 101.6, 7.0, 0.5)[2] == 1
+    assert gl.TUFT_H_CM[0] >= hi and 0 < gl.TUFT_SHARE < 0.2
 
 
-def test_dry_lawns_turn_straw_temperate_stay_green():
-    albedo = (0.8, 1.0, 0.6, 1.0)
-    var = [(0.3, 0.5, 0.1, 1.0)] * 3
-    t, (v1, v2, v3), amount = gl.colours(0.45, albedo, var)
-    assert v1[0] / v1[1] > 1.1 and v1[2] < v1[1]        # straw: red over green, little blue
-    assert amount > gl.colours(0.12, albedo, var)[2]
-    t2, (w1, _, _), _ = gl.colours(0.12, albedo, var)
-    assert w1[1] > w1[0]                                  # a Dutch lawn's first variation stays green
-    assert v3 == var[2]
+def test_blades_take_the_lawns_colour_never_orange():
+    tex = gl.TEX_MEANS["T_SmallGrass_d"]
+    lawn = gl.lawn_albedo()
+    ga, gb, var = gl.blade_colours(None, tex)
+    mean_a = [g * t for g, t in zip(ga, tex)]
+    assert all(abs(a - b) < 1e-9 for a, b in zip(mean_a, lawn))          # the blades' mean is the lawn's
+    mean_b = [g * t for g, t in zip(gb, tex)]
+    for c in (mean_a, mean_b):
+        assert c[1] > c[0] > c[2]                                        # green, the olive one too: no orange
+    assert 0 < var < 0.3
+    # a dry lawn's second colour leans to straw, a temperate one's stays green
+    _, gbd, _ = gl.blade_colours({"Lawn Dryness": 0.45}, tex)
+    dry_b = [g * t for g, t in zip(gbd, tex)]
+    assert dry_b[0] / dry_b[1] > mean_b[0] / mean_b[1]
+    # tufts are a touch paler than the carpet, and an unknown texture still gets a gain
+    ta, _, _ = gl.blade_colours(None, tex, tuft=True)
+    assert ta[1] > ga[1]
+    assert all(g > 0 for g in gl.blade_colours(None, None)[0])
     assert gl.bucket(0.45) == "D45" and gl.bucket(0.12) == "D10"
 
 
@@ -50,3 +69,39 @@ def test_box_keys_only_needed_buckets():
     huge = gl.box_keys(-10 ** 6, 10 ** 6, -10 ** 6, 10 ** 6, idx)
     assert sorted(huge) == sorted([(0, 0), (0, 1), (2, 5), (3, -1), (900, 900)])
     assert gl.box_keys(3, 3, -1, -1, idx) == [(3, -1)]
+
+
+def test_ground_meshes_include_the_slab_not_the_far_ring():
+    assert gl.is_ground_mesh("EhvCentre_L0_ground_1_0")
+    assert gl.is_ground_mesh("EhvCentre_L0_ground_1_0_cy")
+    assert gl.is_ground_mesh("EhvCentre_L0_groundplane_m4_m4")       # gardens, parks: round 78 skipped them
+    assert gl.is_ground_mesh("TUeCampus_L0_groundplane_0_1_cy")
+    assert gl.is_ground_mesh("NycMidtown_L0_verge_1_1")              # street grass strips: round 78 skipped them
+    assert not gl.is_ground_mesh("NycMidtown_FR_ground_n1_0")
+    assert not gl.is_ground_mesh("EhvCentre_L0_sidewalk_1_0")
+    assert not gl.is_ground_mesh("EhvCentre_L0_waterbed_m4_1")
+
+
+def test_lawn_kinds_agree_with_the_scatter():
+    from tools import grass_scatter as gs
+    assert tuple(gs.GROUND_KINDS) == tuple(gl.GROUND_KINDS)
+
+
+def test_lawn_albedo_is_the_masters_green():
+    c = gl.lawn_albedo()
+    assert c[1] > c[0] > c[2] > 0                                   # yellow-green, never orange
+    assert 0.05 < 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2] < 0.1
+    d = gl.lawn_albedo({"Lawn Dryness": 0.45})
+    assert d[0] / d[1] > c[0] / c[1]                                 # a dry lawn is yellower
+    v = gl.lawn_albedo({"Lawn Value": 0.36})
+    assert abs(v[1] - c[1] / 2) < 1e-9
+    assert gl.lawn_albedo({"Grass B Share": 0.0})[1] > c[1]         # Grass001 is the darker grass
+
+
+def test_lawn_constants_match_the_export():
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    from twinmodel.export import lawn
+    import twin_materials as tm
+    assert tuple(gl.BASE_TINT) == tuple(lawn.BASE_TINT) and gl.GAMMA == lawn.GAMMA
+    for k, v in gl.LAWN_DEFAULTS.items():
+        assert tm.LOOK_SCALARS[k] == v, k
