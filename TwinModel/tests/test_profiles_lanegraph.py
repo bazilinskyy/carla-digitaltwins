@@ -36,10 +36,16 @@ CARRIAGEWAY = ("driving", "parking", "biking", "shoulder")
 #   legs), so the laterals of Passeig de Gracia no longer saw-tooth at the OSM jog nodes;
 #   trimmed lines simplified at 3 cm instead of 10 cm. Lane widths/links unchanged except where
 #   a rounded line changed a taper split; junctions and connections unchanged.
+# - 9026303da422... / (195, 15, 129): 2026-12-21 floor79, road widths follow the real width — narrow minor
+#   streets (LaneRules.narrow_classes) go below min_width down to narrow_floor 2.25 m where OSM ``width`` or the
+#   building faces say so: the Passeig de Gracia laterals and Consell de Cent (width=3) get 3.0 m lanes, Diputacio
+#   (lanes=2, width=6) 2 x 3.0 m, Passatge dels Camps Elisis (4.96 m between the faces) is a shared surface of
+#   2 x 2.48 m without sidewalks. The extra road is a taper piece at the new width; junctions and connections
+#   unchanged.
 # EU_DENSE must reproduce the pin exactly: a different value means the default build changed
 # behaviour, not just its plumbing.
-EU_DENSE_CHECKSUM = "00e2ee5d40096ff29c0b42056938fc59cce7eb2fb549850b9186035d8bea7cd8"
-EU_DENSE_COUNTS = (194, 15, 129)  # roads (incl. connecting), junctions, connections
+EU_DENSE_CHECKSUM = "9026303da422973f2efa52ac0c20a39d69bdedfdb300f8d40f36b5f563a200d4"
+EU_DENSE_COUNTS = (195, 15, 129)  # roads (incl. connecting), junctions, connections
 
 
 def _digest(model) -> tuple[str, tuple[int, int, int]]:

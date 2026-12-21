@@ -642,6 +642,32 @@ epsilons) stay in the modules.
   code with and without the rule): EhvCentre parking lanes 10.83 -> 14.66 km (120 -> 171 roads), HelsinkiSenate
   7.39 -> 7.98 km, SalamancaPlaza 5.34 km unchanged (its untagged streets are narrow canyons or not canyons). A level built before this keeps its network: the
   rule reaches it only through a fresh build and bake (coupled-carla's map folder for it is then made anew).
+- Road widths follow the real width (floor79, 2026-12-21, Pavlo "do all": reality first). `LaneRules.min_width`
+  (3.3 m EU: an ambulance or fire truck) stays the floor of through roads and of every taper; a narrow minor street
+  (`LaneRules.narrow_classes`: residential, living_street, service, unclassified, pedestrian; empty in the US
+  profiles, which keep 10 ft) goes down to `LaneRules.narrow_floor` (2.25 m: CROW, two cars pass at walking pace on
+  4.5 m) where its real width says so (`lanegraph._lane_floor`):
+  - the official street-surface map (NL: BGT wegdeel) measured across the road, kerb to kerb
+    (`_area_cross_samples` / `_area_carriageway_width`: the rijbaan as the union of its carriageway pieces, the
+    parkeervlak and fietspad strips beside it per side, medians along the road; refused when the samples spread over
+    1 m or the carriageway is under 2 m). In a street canyon it sets the carriageway, its strips become parking lanes
+    (from 1.5 m: Eindhoven's 1.70-1.78 m bays) or the widened cycle lane, a rijbaan wider than its lanes parks along
+    a kerb (from 1.7 m), and the pavements are what lies between it and the faces (`narrow_street=street_area`,
+    `street_area_carriageway_m`). Outside the canyons a map carriageway more than 0.5 m narrower than the twin's
+    narrows it (`_street_area_narrow`; shoulders first, then the lanes; not with a cycle lane on the map);
+  - without a map, the building faces: when the class lanes and `sidewalk.min_width` pavements do not fit, the
+    pavements narrow to `sidewalk.narrow_min` (1.0 m) and the lanes take the rest down to the floor
+    (`narrow_street=narrow`); with less room the street is one shared surface without raised pavements
+    (`narrow_street=shared`; Delft's Vijverstraat, Singelstraat). Faces under 2 m apart are a building over the road;
+  - OSM `width` on a minor way (`lanes_for_way`).
+  Width reconciliation (7h) and tapers go below `min_width` only to follow a narrow neighbour. Measured on fresh lane
+  graphs of nine twins (round 79): canyon cross-sections wider than their facades + 0.5 m DelftCentre 22 % -> 1 %
+  of canyon length, AmsterdamDam 19 -> 0 %, EhvCentre 9 -> 1 %, ShibuyaCrossing 11 -> 2 %, Salamanca 9 -> 4 %,
+  ZurichHB 4 -> 1 %, NycMidtown unchanged; twin carriageway minus BGT (median by length) DelftCentre +0.70 -> +0.01 m
+  (minor two-way streets +2.86 -> +0.01 m), EhvCentre +0.39 -> 0.00, AmsterdamDam +0.29 -> 0.00. DelftCentre's
+  drivable area 128,000 -> 112,000 m2, its pavements 66,500 -> 76,800 m2; CARLA's checks unchanged (lane coverage
+  1.0, no unreachable or terminal lanes). `tests/test_narrow_streets.py`. A baked level changes only through a
+  re-export and rebake.
 - `ParkingAisleRules` (see "Parking lots and their aisles"): `include`, two-way / one-way aisle
   width, minimum length, aisle speed limit, `include_driveways` + `driveway_width`,
   `lot_enclosure_fraction` + `inferred_lot_max_area` (lots OSM did not draw). US: 24 ft

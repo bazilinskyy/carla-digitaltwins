@@ -86,6 +86,16 @@ class LaneRules:
     # _street_area_carriageway) wider than the twin's lanes holds parking bays; to fit a bay on both sides the driving
     # lanes narrow down to this (a 30 km/h street with cars along both kerbs has ~3 m lanes, below the taper floor)
     area_lane_floor: float = 3.0
+    # narrow minor streets (floor79, Pavlo 2026-12-21 "do all": road widths follow the real width): a street of one of
+    # these classes whose real width (building faces, an official street-surface map's carriageway, OSM ``width``) is
+    # below the normal cross-section keeps lanes down to ``narrow_floor`` instead of ``min_width``. 2.25 m per lane:
+    # two passenger cars (1.8 m, 2.0-2.1 m with mirrors) pass at walking pace on 4.5 m (CROW ASVV's narrow two-way
+    # access street); Delft's historic centre had 2 x 3.3 m lanes plus 2 x 1.5 m sidewalks (9.6 m) between facades
+    # 2.6-4.3 m apart, and its BGT rijbanen of two-way residential streets are 3.2-3.7 m. ``min_width`` stays the
+    # floor of every other class (CARLA's ambulance / fire truck on through roads, the taper floor)
+    narrow_floor: float = 2.25
+    narrow_classes: frozenset[str] = frozenset({"residential", "living_street", "service", "unclassified",
+                                                "pedestrian"})
 
     def for_class(self, highway: str) -> ClassDefaults:
         return self.classes.get(highway, self.fallback)
@@ -105,6 +115,12 @@ class SidewalkRules:
     search_m: float            # sidewalk=separate: look for footway=sidewalk ways this far out
     parallel_deg: float
     sample_m: float
+    # a narrow minor street (LaneRules.narrow_classes) between building faces: its sidewalks may shrink to this before
+    # the lanes go below their normal floor; with less room than lanes at LaneRules.narrow_floor plus these, the
+    # street is one shared surface without raised sidewalks (a woonerf, a historic alley). A sidewalk measured on an
+    # official street-surface map is kept down to ``measured_min``
+    narrow_min: float = 1.0
+    measured_min: float = 0.5
 
 
 @dataclass(frozen=True)
@@ -566,6 +582,9 @@ US_URBAN = StreetProfile(
         # taper floor 9 ft -> 10 ft on 2026-09-01: 2.74 m left a 2.3 m ambulance no margin;
         # the 10-12 ft class defaults themselves are MUTCD/NACTO standard and stay
         min_width=10 * FT, max_width=12 * FT, canyon_max_width=12 * FT, bike_width=5 * FT,
+        # no narrow-street regime (floor79): US public streets keep the 10 ft floor (AASHTO / NACTO); the narrow
+        # back alleys are service ways the profiles leave out (service_min_length) or keep at their class width
+        narrow_classes=frozenset(),
         parking_width={"parallel": 8 * FT, "diagonal": 17 * FT, "perpendicular": 18 * FT},
         parking_min=7 * FT, parking_max=8 * FT, drivable_classes=_DRIVABLE, service_min_length=30.0),
     sidewalk=SidewalkRules(min_width=4 * FT, max_width=16 * FT, canyon_fraction=0.20, z=6 * IN,

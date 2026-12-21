@@ -54,8 +54,9 @@ def test_cycle_paths_next_to_the_pavement_take_the_leftover():
     bikes = _of(r, "biking")
     assert _of(r, "parking") == [] and len(bikes) == 2 and r.tags["cycle_track_area"] == "both"
     assert all(l.tags["cycle_source"] == "street_area" and l.tags["cycleway"] == "track" for l in bikes)
-    # the widths stay as they were: the leftover lanes only change their type
-    assert [round(l.width, 3) for l in r.lanes] == [round(l.width, 3) for l in plain.lanes]
+    # the widths are the map's (floor79): pavement 5 m, cycle path 2 m, a 6 m carriageway of two 3 m lanes
+    assert [round(l.width, 3) for l in r.lanes] == [5.0, 2.0, 3.0, 3.0, 2.0, 5.0]
+    assert r.tags["carriageway_source"] == "street_area" and r.tags["street_area_carriageway_m"] == 6.0
     for side in (r.lanes_left(), r.lanes_right()):
         assert [l.type for l in side][-2:] == ["biking", "sidewalk"]
     assert m.metadata["lanegraph"]["canyon_cycle_areas"] == 2
@@ -95,7 +96,10 @@ def test_a_cycle_path_across_the_street_or_beyond_the_faces_is_none():
              (box(-2.0, -10.0, 2.0, 10.0), "cycle"),                  # a crossing
              _band(14.0, 17.0, "cycle"), _band(-17.0, -14.0, "cycle")]  # behind the buildings
     r, _ = _street_with(areas)
-    assert _of(r, "biking") == [] and len(_of(r, "parking")) == 2
+    # no cycle path along the street; and the map draws no parking strip beside its 6 m carriageway, so none
+    # (floor79: before, the canyon's estimated leftover became two parking lanes)
+    assert _of(r, "biking") == [] and _of(r, "parking") == []
+    assert abs(r.width_left(("driving",)) + r.width_right(("driving",)) - 6.0) < 1e-6
 
 
 def test_a_tagged_cycle_lane_and_the_map_cycle_path_are_one_lane():
@@ -105,7 +109,7 @@ def test_a_tagged_cycle_lane_and_the_map_cycle_path_are_one_lane():
     right = r.lanes_right()
     assert [l.type for l in right] == ["driving", "biking", "sidewalk"]
     assert right[1].tags["cycle_source"] == "street_area"
-    assert right[1].width > profiles.NL_URBAN.lane.bike_width + profiles.NL_URBAN.lane.parking_min - 1e-6
+    assert abs(right[1].width - 2.0) < 1e-6       # the map's 2 m fietspad (floor79: widths from the map)
     assert [l.id > 0 for l in _of(r, "parking")] == [True]
 
 
