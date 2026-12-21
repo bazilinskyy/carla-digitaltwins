@@ -968,6 +968,132 @@ def _apply_median(lanes: list[Lane], gap: float) -> float:
     return w
 
 
+# --------------------------------------------------------------------------- side-by-side roads
+# Two one-way roads between the same two junctions that run beside each other in opposite directions: the two
+# carriageways of a street split around an island for a block (Eindhoven, Pastoor Petersstraat between Vestdijk and
+# the next corner: 2 lanes west, 1 lane east, at most 7 m apart, meeting at one node). Without
+# the divided-carriageway model (EU_DENSE and the profiles made from it switch it off) each got the class's sidewalks
+# on both sides, so each road's full band covered the other's lanes along its whole length, and the band-overlap cut
+# (7f), which read that overlap at the far junction as an overlap at this one, ground both down to 1 m stubs lying on
+# top of each other in opposite directions (junction 2121 of the EhvCentre twin: 7 of 8 SUMO collisions in
+# twin_drones). The facing side of each such road loses its kerb furniture (sidewalk, verge, parking: what lies
+# between the two carriageways is an island, not a pavement on top of the other road's lanes); where the two ways are
+# closer than their lanes are wide (always near the node where they meet), both move apart by half the overlap, so
+# the carriageways touch and none lies on the other; 7f then cuts the pair against each other's carriageway only.
+# Independently of the pair, 7f cuts an arm only for overlaps in the half of the road next to the junction it is
+# working on when the other road ends at the same two junctions.
+
+_CARRIAGE_TYPES = ("driving", "parking", "biking", "shoulder")
+_SIDE_FURNITURE = ("sidewalk", "verge", "parking", "none")
+SIDE_BY_SIDE_FRACTION = 0.5    # of a road's length that must run beside the other road
+SIDE_BY_SIDE_PARALLEL_DEG = 25.0
+
+
+# same-direction pairs (a slip road beside its street) are left alone: moving them apart re-cut the third road at
+# their junction in Salamanca (a 7.8 m arm became a 1 m sliver)
+SIDE_BY_SIDE_OPPOSITE_ONLY = True
+
+
+def _opposite(a: Road, b: Road) -> bool:
+    """Whether the driving lanes of the two roads run in opposite directions (by the roads' middles)."""
+    def travel(r: Road) -> Optional[float]:
+        line = _line2d(r.reference_line)
+        fwd = any(l.type == "driving" and l.id < 0 for l in r.lanes)
+        bwd = any(l.type == "driving" and l.id > 0 for l in r.lanes)
+        if fwd == bwd:
+            return None     # two-way (or no driving lane): no single direction
+        h = _heading_along(line, line.length / 2.0)
+        return h if fwd else _wrap(h + math.pi)
+    ha, hb = travel(a), travel(b)
+    return ha is not None and hb is not None and abs(_wrap(ha - hb)) > math.pi / 2.0
+
+
+def _carriage_centre(road: Road, s: float) -> Point:
+    t = (road.width_left(_CARRIAGE_TYPES) - road.width_right(_CARRIAGE_TYPES)) / 2.0
+    return point_on_road(road, s, t)
+
+
+def _facing_side(a: Road, b: Road, step: float = 2.0) -> Optional[str]:
+    """``"left"`` / ``"right"``: the side of ``a`` (in its s direction) that faces ``b`` when the two run beside each
+    other (parallel or anti-parallel, close enough that a's full band reaches b's carriageway) over at least
+    SIDE_BY_SIDE_FRACTION of a's length; None otherwise."""
+    la, lb = _line2d(a.reference_line), _line2d(b.reference_line)
+    if la.length < 1e-6 or lb.length < 1e-6:
+        return None
+    full = tuple(t for t in _ALL_LANE_TYPES if t != "median")
+    reach = ((a.width_left(full) + a.width_right(full)) + (b.width_left(_CARRIAGE_TYPES) + b.width_right(_CARRIAGE_TYPES))) / 2.0
+    n = max(3, int(la.length / step) + 1)
+    rad = math.radians(SIDE_BY_SIDE_PARALLEL_DEG)
+    hits, votes = 0, 0.0
+    for i in range(n):
+        s = la.length * i / (n - 1)
+        pa = _carriage_centre(a, s)
+        sb = lb.project(pa)
+        pb = _carriage_centre(b, sb)
+        ha, hb = _heading_along(la, s), _heading_along(lb, sb)
+        dh = abs(_wrap(ha - hb))
+        if min(dh, math.pi - dh) > rad:
+            continue
+        off = -(pb.x - pa.x) * math.sin(ha) + (pb.y - pa.y) * math.cos(ha)
+        if abs(off) >= reach:
+            continue
+        hits += 1
+        votes += off
+    if hits < SIDE_BY_SIDE_FRACTION * n or votes == 0.0:
+        return None
+    return "left" if votes > 0 else "right"
+
+
+def _facing_edge(road: Road, side: str) -> float:
+    """t of the carriageway edge on ``side`` (left positive)."""
+    return road.width_left(_CARRIAGE_TYPES) if side == "left" else -road.width_right(_CARRIAGE_TYPES)
+
+
+def _pushed_apart(line_a: LineString, a: Road, side_a: str, line_b: LineString, b: Road, side_b: str,
+                  step: float = 1.0) -> list[tuple[float, float]]:
+    """``line_a`` (a's reference line) moved sideways, away from b, by half of the overlap of the two carriageways
+    wherever they overlap (OSM's two ways of a split street closer than their lanes are wide: the ways meet at
+    one node, so near it they always are). With b moved the same way by its half, the facing carriageway edges
+    meet and no lane lies on another; where the carriageways are apart nothing moves."""
+    sa = 1.0 if side_a == "left" else -1.0
+    ea = _facing_edge(a, side_a)
+    edge_b = LineString(_offset_polyline([c[:2] for c in line_b.coords], _facing_edge(b, side_b)))
+    coords = _resample([c[:2] for c in line_a.coords], step)
+    la = LineString(coords)
+    rad = math.radians(SIDE_BY_SIDE_PARALLEL_DEG)
+    out = []
+    for x, y in coords:
+        s = la.project(Point(x, y))
+        h = _heading_along(la, s)
+        q = edge_b.interpolate(edge_b.project(Point(x, y)))
+        hb = _heading_along(edge_b, edge_b.project(q))
+        dh = abs(_wrap(h - hb))
+        push = 0.0
+        if min(dh, math.pi - dh) <= rad:
+            off = -(q.x - x) * math.sin(h) + (q.y - y) * math.cos(h)
+            gap = sa * (off - ea)          # b's facing edge beyond a's: > 0 apart, < 0 overlapping
+            if gap < 0.0:
+                push = -gap / 2.0
+        # away from b = towards -sa (left normal is (-sin h, cos h))
+        out.append((x + sa * push * math.sin(h), y - sa * push * math.cos(h)))
+    return out
+
+
+def _drop_side_furniture(road: Road, side: str) -> int:
+    """Drop the outer kerb furniture (_SIDE_FURNITURE, from the outer edge in, up to the first carriageway lane) on
+    ``side`` of ``road``; returns how many lanes went."""
+    left = sorted((l for l in road.lanes if l.id > 0), key=lambda l: l.id)      # inner -> outer
+    right = sorted((l for l in road.lanes if l.id < 0), key=lambda l: -l.id)    # inner -> outer
+    tgt = left if side == "left" else right
+    n0 = len(tgt)
+    while tgt and tgt[-1].type in _SIDE_FURNITURE:
+        tgt.pop()
+    if len(tgt) == n0:
+        return 0
+    road.lanes[:] = _renumber(left, right)
+    return n0 - len(tgt)
+
+
 # --------------------------------------------------------------------------- selection / clipping
 
 def osm_layer(tags: dict[str, str]) -> int:
@@ -2192,6 +2318,56 @@ def build_lanegraph(osm: OsmData, frame: LocalFrame, bbox: tuple[float, float, f
         key = a.tags.get("dual_carriageway")
         return bool(key) and b.tags.get("dual_carriageway") == key
 
+    # 7e-ter. side-by-side roads between the same two junctions (see _facing_side): the side facing the other road
+    #     loses its kerb furniture, and 7f cuts the pair against each other's carriageway only
+    side_partners: dict[str, set[str]] = defaultdict(set)
+    n_side_furniture = 0
+    n_side_pushed = 0
+    by_ends: dict[frozenset, list[Road]] = defaultdict(list)
+    for r in roads:
+        cs, ce = road_end_cluster[r.id]["start"], road_end_cluster[r.id]["end"]
+        if cs is not None and ce is not None and cs is not ce and cs.kind != "gore" and ce.kind != "gore":
+            by_ends[frozenset((cs.id, ce.id))].append(r)
+    for group in by_ends.values():
+        for i, ra in enumerate(group):
+            for rb in group[i + 1:]:
+                if same_arterial(ra, rb):
+                    continue
+                if (_road_band(ra, full=True).intersection(_road_band(rb, full=False)).area <= P.junction.band_overlap_m2
+                        and _road_band(rb, full=True).intersection(_road_band(ra, full=False)).area
+                        <= P.junction.band_overlap_m2):
+                    continue
+                if SIDE_BY_SIDE_OPPOSITE_ONLY and not _opposite(ra, rb):
+                    continue
+                sa, sb = _facing_side(ra, rb), _facing_side(rb, ra)
+                if sa is None or sb is None:
+                    continue
+                side_partners[ra.id].add(rb.id)
+                side_partners[rb.id].add(ra.id)
+                n_side_furniture += _drop_side_furniture(ra, sa) + _drop_side_furniture(rb, sb)
+                # carriageways closer than their lanes are wide: both move apart by half the overlap (from the
+                # untrimmed lines, so a later re-cut keeps it), then both are re-cut at their junctions
+                na = _pushed_apart(orig_line[ra.id], ra, sa, orig_line[rb.id], rb, sb)
+                nb = _pushed_apart(orig_line[rb.id], rb, sb, orig_line[ra.id], ra, sa)
+                for r, new in ((ra, na), (rb, nb)):
+                    old = orig_line[r.id]
+                    orig_line[r.id] = LineString(new)
+                    if not retrim(r):
+                        orig_line[r.id] = old
+                        retrim(r)
+                    else:
+                        n_side_pushed += 1
+                log.info("%s and %s run side by side between %s: kerb furniture between them dropped",
+                         ra.id, rb.id, "/".join(sorted(c.id for c in (road_end_cluster[ra.id]["start"],
+                                                                      road_end_cluster[ra.id]["end"]))))
+    stats["side_by_side_pairs"] = sum(len(v) for v in side_partners.values()) // 2
+    stats["side_by_side_lanes_dropped"] = n_side_furniture
+    stats["side_by_side_roads_moved"] = n_side_pushed
+
+    def ends_of(r: Road) -> frozenset:
+        return frozenset(c.id if c is not None else None
+                         for c in (road_end_cluster[r.id]["start"], road_end_cluster[r.id]["end"]))
+
     def band_overlap_pass() -> list[tuple[_Cluster, _Cluster]]:
         """Shorten arms whose full band covers a neighbour's carriageway. Returns the junction
         pairs that could not be separated without leaving a sliver between them."""
@@ -2213,11 +2389,22 @@ def build_lanegraph(osm: OsmData, frame: LocalFrame, bbox: tuple[float, float, f
                     for rb, _eb in arms:
                         if rb is r or same_arterial(r, rb):
                             continue
-                        ov = band.intersection(carriage[rb.id])
+                        # side-by-side roads (7e-ter): only their carriageways may not overlap
+                        own = carriage[r.id] if rb.id in side_partners.get(r.id, ()) else band
+                        ov = own.intersection(carriage[rb.id])
                         if ov.is_empty or ov.area <= P.junction.band_overlap_m2:
                             continue
                         ss = [line2d.project(Point(x, y)) for x, y in _ring_coords(ov)]
+                        if None not in ends_of(r) and ends_of(rb) == ends_of(r):
+                            # a road between the same two junctions: what overlaps at the far end is the far
+                            # junction's to cut; read here it ground both roads down to 1 m from the wrong end
+                            half = line2d.length / 2.0
+                            ss = [s for s in ss if (s <= half if end == "start" else s >= half)]
+                            if not ss:
+                                continue
                         reach = (max(ss) if end == "start" else min(ss))
+                        log.debug("7f %s: %s (%s, %.1f m) overlaps %s's carriageway to s=%.1f",
+                                  c.id, r.id, end, line2d.length, rb.id, reach)
                         s_cut = reach if s_cut is None else (max(s_cut, reach) if end == "start" else min(s_cut, reach))
                     if s_cut is None:
                         continue
