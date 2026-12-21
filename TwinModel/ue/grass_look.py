@@ -89,3 +89,29 @@ def colours(dryness, albedo, var):
 def bucket(dryness):
     """The name part of the foliage types and materials shared by levels of about this dryness."""
     return "D%02d" % int(round(min(1.0, max(0.0, dryness)) * 20) * 5)
+
+
+def need_index(keys):
+    """{kx: sorted [ky]} of the height buckets that hold grass points (for box_keys)."""
+    out = {}
+    for kx, ky in keys:
+        out.setdefault(kx, []).append(ky)
+    return {kx: sorted(set(v)) for kx, v in out.items()}
+
+
+def box_keys(kx0, kx1, ky0, ky1, index):
+    """The needed buckets (index from need_index) within a triangle's bucket box, inclusive. A far-ring ground
+    triangle spans kilometres: walking every bucket of its box (round 78: millions per triangle) ran the planting
+    commandlets into their 90 min timeout and AmsterdamDam into a MemoryError; this costs one look-up per box column
+    plus the needed buckets inside."""
+    from bisect import bisect_left, bisect_right
+    out = []
+    if kx1 - kx0 + 1 <= len(index):
+        cols = (kx for kx in range(kx0, kx1 + 1) if kx in index)
+    else:
+        cols = (kx for kx in index if kx0 <= kx <= kx1)
+    for kx in cols:
+        kys = index[kx]
+        for ky in kys[bisect_left(kys, ky0):bisect_right(kys, ky1)]:
+            out.append((kx, ky))
+    return out

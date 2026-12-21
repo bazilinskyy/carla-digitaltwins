@@ -292,11 +292,17 @@ class GroundHeights:
     so 57,002 of SalamancaPlaza's 108,076 points got no height)."""
     B = 500.0
 
-    def __init__(self, ground):
+    def __init__(self, ground, need=None):
+        """need: the (kx, ky) buckets that will be asked for (the grass cells'); only those keep triangles and
+        vertices (with their neighbours, for the gap fallback). None keeps everything."""
         self.tris = {}
         self.verts = {}
         self.n = 0
         self.n_tris = 0
+        index = gl.need_index(need) if need is not None else None
+        near = None
+        if need is not None:
+            near = {(kx + i, ky + j) for kx, ky in need for i in (-1, 0, 1) for j in (-1, 0, 1)}
         for a, comp, mesh in ground:
             tf = comp.get_world_transform()
             try:
@@ -307,20 +313,31 @@ class GroundHeights:
             verts, tris = sec[0], sec[1]
             w = [tf.transform_location(v) for v in verts]
             for p in w:
-                self.verts.setdefault(self._key(p.x, p.y), []).append((p.x, p.y, p.z))
+                k = self._key(p.x, p.y)
+                if near is None or k in near:
+                    self.verts.setdefault(k, []).append((p.x, p.y, p.z))
             self.n += len(w)
             for i in range(0, len(tris) - 2, 3):
                 t = (w[tris[i]], w[tris[i + 1]], w[tris[i + 2]])
                 tri = tuple((p.x, p.y, p.z) for p in t)
                 x0, x1 = min(q[0] for q in tri), max(q[0] for q in tri)
                 y0, y1 = min(q[1] for q in tri), max(q[1] for q in tri)
-                for kx in range(int(math.floor(x0 / self.B)), int(math.floor(x1 / self.B)) + 1):
-                    for ky in range(int(math.floor(y0 / self.B)), int(math.floor(y1 / self.B)) + 1):
-                        self.tris.setdefault((kx, ky), []).append(tri)
+                kx0, kx1 = int(math.floor(x0 / self.B)), int(math.floor(x1 / self.B))
+                ky0, ky1 = int(math.floor(y0 / self.B)), int(math.floor(y1 / self.B))
+                if index is None:
+                    keys = ((kx, ky) for kx in range(kx0, kx1 + 1) for ky in range(ky0, ky1 + 1))
+                else:
+                    keys = gl.box_keys(kx0, kx1, ky0, ky1, index)
+                for k in keys:
+                    self.tris.setdefault(k, []).append(tri)
                 self.n_tris += 1
 
+    @classmethod
+    def _key_of(cls, x, y):
+        return int(math.floor(x / cls.B)), int(math.floor(y / cls.B))
+
     def _key(self, x, y):
-        return int(math.floor(x / self.B)), int(math.floor(y / self.B))
+        return self._key_of(x, y)
 
     @staticmethod
     def _bary(tri, x, y):
@@ -385,7 +402,10 @@ def plant(name, points_file):
     heights = None
     probe = [(p[0], p[1]) for pts in data["tiles"].values() for p in pts[:5]][:40]
     if probe and not any(_ground_hit(world, x, y) for x, y in probe):
-        heights = GroundHeights(ground)
+        need = {GroundHeights._key_of(int(math.floor(x / 100.0)) * 100.0 + 50.0,
+                                      int(math.floor(y / 100.0)) * 100.0 + 50.0)
+                for pts in data["tiles"].values() for x, y in pts}
+        heights = GroundHeights(ground, need)
         _log("%s: no trace hit the ground at %d probe points (seen %s): heights from the tiles' %d triangles "
              "(%d vertices)" % (name, len(probe), SEEN, heights.n_tris, heights.n))
     cells = {}

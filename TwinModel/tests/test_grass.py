@@ -39,3 +39,14 @@ def test_dry_lawns_turn_straw_temperate_stay_green():
     assert w1[1] > w1[0]                                  # a Dutch lawn's first variation stays green
     assert v3 == var[2]
     assert gl.bucket(0.45) == "D45" and gl.bucket(0.12) == "D10"
+
+
+def test_box_keys_only_needed_buckets():
+    idx = gl.need_index([(0, 0), (0, 1), (2, 5), (3, -1), (900, 900), (0, 1)])
+    assert idx[0] == [0, 1]
+    assert sorted(gl.box_keys(0, 2, 0, 5, idx)) == [(0, 0), (0, 1), (2, 5)]
+    assert gl.box_keys(1, 1, 0, 10, idx) == []
+    # a far-ring triangle kilometres across: only the needed buckets, without walking its whole box
+    huge = gl.box_keys(-10 ** 6, 10 ** 6, -10 ** 6, 10 ** 6, idx)
+    assert sorted(huge) == sorted([(0, 0), (0, 1), (2, 5), (3, -1), (900, 900)])
+    assert gl.box_keys(3, 3, -1, -1, idx) == [(3, -1)]
