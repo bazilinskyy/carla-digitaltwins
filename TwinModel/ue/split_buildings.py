@@ -72,6 +72,29 @@ def mesh_actors(paths):
     return out
 
 
+BBOX_TOL_CM = 5.0
+
+
+def same_geometry(mesh, n, o):
+    """Why the level's tile mesh is not the export's ``o`` (None: the same). Unreal drops degenerate triangles
+    (zero area, or corners closer than its weld threshold), so the level has at most the export's triangles and at
+    least about its solid ones (buildingcells.solid_triangles); the bounds agree to BBOX_TOL_CM."""
+    raw, solid = o.get("triangles"), o.get("triangles_solid", o.get("triangles"))
+    if raw is None:
+        return None
+    if n > raw or n < solid - max(2, 0.02 * raw):
+        return "triangles %d not in [%d, %d]" % (n, solid - max(2, int(0.02 * raw)), raw)
+    bb = o.get("bbox_ue")
+    if bb:
+        box = mesh.get_bounding_box()
+        got = [box.min.x, box.min.y, box.min.z, box.max.x, box.max.y, box.max.z]
+        want = list(bb["min"]) + list(bb["max"])
+        d = max(abs(a - b) for a, b in zip(got, want))
+        if d > BBOX_TOL_CM:
+            return "bounds differ by %.1f cm" % d
+    return None
+
+
 def main(argv):
     ap = argparse.ArgumentParser()
     ap.add_argument("--manifest", required=True, help="split manifest (tools/split_buildings.py)")
@@ -121,9 +144,10 @@ def main(argv):
             n = int(mesh.get_num_triangles(0))
         except Exception:
             n = -1
-        want = (originals.get(parent) or {}).get("triangles")
-        if want is not None and n != int(want):
-            rep["mismatch"].append([parent, n, want])
+        o = originals.get(parent) or {}
+        why = same_geometry(mesh, n, o)
+        if why:
+            rep["mismatch"].append([parent, n, o.get("triangles"), why])
         mat = mesh.get_material(0)
         if mat is None:
             rep["warnings"].append("%s: no material in slot 0" % parent)
@@ -136,7 +160,7 @@ def main(argv):
         % (len(old_paths), len(rep["missing"]), len(rep["mismatch"]), rep["cells"], tris_old,
            rep["triangles_cells"]))
     if rep["mismatch"][:5]:
-        log("differ (asset, level, export): %s" % rep["mismatch"][:5])
+        log("differ (asset, level, export, why): %s" % rep["mismatch"][:5])
     if (rep["mismatch"] or rep["missing"]) and not args.force:
         log("the split export is not the level's: nothing changed (--force to go on)")
         return finish(3)

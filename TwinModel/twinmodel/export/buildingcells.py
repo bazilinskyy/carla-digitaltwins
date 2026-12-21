@@ -31,6 +31,7 @@ BUILDING_KINDS = ("building", "building_3dbag", "roof")
 NAME_RE = re.compile(r"^(?P<head>.+_L0_(?:building|roof)_m?\d+_m?\d+)(?P<tail>(?:_.*)?)$")
 CELL_TAIL_RE = re.compile(r"^_c\d\d(?:_|$)")
 NEAREST_MAX_M = 8.0     # a piece farther than this from every footprint goes to the cell of its own centre
+ZERO_AREA_CM2 = 1e-6    # Unreal's mesh build drops triangles of no area (the level's triangle counts lack them)
 
 
 def cell_m_default() -> float:
@@ -135,6 +136,15 @@ def cells_of(xy: np.ndarray, tile, tile_m: float, n_cells: int) -> np.ndarray:
     return np.column_stack([i, j])
 
 
+def solid_triangles(pos: np.ndarray, faces: np.ndarray) -> int:
+    """Triangles with an area (what Unreal keeps of a mesh; pos in model metres)."""
+    if not len(faces):
+        return 0
+    t = np.asarray(pos, dtype=np.float64)[faces] * 100.0
+    a = 0.5 * np.linalg.norm(np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0]), axis=1)
+    return int((a > ZERO_AREA_CM2).sum())
+
+
 def split_mesh(pos: np.ndarray, faces: np.ndarray, tile, tile_m: float, n_cells: int,
                centres: Optional[Centres] = None) -> dict:
     """{(i, j): face indices} of a tile mesh (model metres): each connected piece by its building's centre."""
@@ -215,7 +225,7 @@ def split_export(ue_dir, cell_m: Optional[float] = None, *, keep_precell: bool =
             raise RuntimeError("split of %s lost triangles" % a["asset"])
         new_assets.extend(children)
         rec["split"][a["asset"]] = [c["asset"] for c in children]
-        rec["originals"].append(a)
+        rec["originals"].append(dict(a, triangles_solid=solid_triangles(pos, faces)))
         if keep_precell:
             precell.mkdir(parents=True, exist_ok=True)
             shutil.move(str(src), str(precell / src.name))

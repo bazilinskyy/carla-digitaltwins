@@ -87,6 +87,7 @@ def test_split_keeps_each_building_whole_in_the_cell_of_its_centre(tmp_path):
     assert not (ue / "meshes" / "T_L0_building_0_0_jp_office_2.glb").exists()
     assert (ue / "meshes" / "precell" / "T_L0_building_0_0_jp_office_2.glb").exists()
     assert man["stats"]["building_cells"] == {"cell_m": 62.5, "split": 1, "assets": 3}
+    assert man["building_cells"]["originals"][0]["triangles_solid"] == n_tri
     assert [a["asset"] for a in man["assets"]][0] == "T_L0_drivable_0_0"        # other assets untouched
     # again: nothing left to split
     assert bc.split_export(ue, 62.5, log=lambda *a: None)["assets_split"] == 0
@@ -117,3 +118,9 @@ def test_tool_copy_leaves_the_export_as_it_was(tmp_path):
     assert (ue / "meshes" / "T_L0_building_0_0_jp_office_2.glb").exists()
     man = json.loads((tmp_path / "new" / "ue" / "manifest.json").read_text())
     assert len([a for a in man["assets"] if a.get("split_from")]) == 2
+
+
+def test_solid_triangles_leave_out_the_ones_of_no_area():
+    pos = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [2, 0, 0]], float)
+    faces = np.array([[0, 1, 2], [0, 1, 3], [1, 1, 2]])           # one real, one flat on a line, one with a twice-used corner
+    assert bc.solid_triangles(pos, faces) == 1
