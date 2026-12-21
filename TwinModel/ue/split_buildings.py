@@ -106,6 +106,9 @@ def main(argv):
     ap.add_argument("--dry-run", action="store_true", help="checks only: assets, triangles, actors")
     ap.add_argument("--keep-old", action="store_true", help="leave the tile mesh assets in the content")
     ap.add_argument("--force", action="store_true", help="go on when a tile mesh's triangles differ")
+    ap.add_argument("--skip-mismatch", action="store_true",
+                    help="leave the tile meshes that differ from the export as they are (edited in place since the "
+                         "bake) and swap the rest")
     ap.add_argument("--delete-unused", action="store_true",
                     help="only delete the tile mesh assets no saved package uses any more (after a swap)")
     args = ap.parse_args(argv)
@@ -163,6 +166,13 @@ def main(argv):
            rep["triangles_cells"]))
     if rep["mismatch"][:5]:
         log("differ (asset, level, export, why): %s" % rep["mismatch"][:5])
+    if rep["mismatch"] and args.skip_mismatch:
+        for m in rep["mismatch"]:
+            old_paths.pop(m[0], None)
+            mats.pop(m[0], None)
+        rep["skipped"] = [m[0] for m in rep["mismatch"]]
+        log("left as they are (they differ from the export): %d tile meshes" % len(rep["skipped"]))
+        rep["mismatch"] = []
     if (rep["mismatch"] or rep["missing"]) and not args.force:
         log("the split export is not the level's: nothing changed (--force to go on)")
         return finish(3)
