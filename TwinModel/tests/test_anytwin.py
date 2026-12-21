@@ -621,7 +621,8 @@ def test_twin_runs_the_steps_and_writes_credits(monkeypatch, tmp_path, capsys):
     assert args.func(args) == 0
     steps = [c[c.index("-m") + 2] if "-m" in c else Path(c[1]).name for c in ran]
     assert steps == ["build", "bake-export", "real_buildings.py", "ground_photo.py", "road_clearance.py",
-                     "landmarks.py", "surface_gaps.py", "road_paving.py", "cycle_paths.py", "far_ring.py"]
+                     "landmarks.py", "surface_gaps.py", "road_paving.py", "cycle_paths.py", "split_buildings.py",
+                     "far_ring.py"]
     assert "--country" in ran[-1] and "ES" in ran[-1]
     text = capsys.readouterr().out
     assert "[twin] done build: terrain ign_wcs 790-810 m, photo ign_es" in text
@@ -638,7 +639,7 @@ def test_twin_runs_the_steps_and_writes_credits(monkeypatch, tmp_path, capsys):
     ran.clear()
     assert args.func(args) == 0
     assert [Path(c[1]).name for c in ran] == ["road_clearance.py", "landmarks.py", "surface_gaps.py", "road_paving.py",
-                                              "cycle_paths.py"]
+                                              "cycle_paths.py", "split_buildings.py"]
     # --bake: ue/bake_city.py bakes the level block by block (and the ring in its finish editor), without a watchdog
     # around it (it watches each editor itself); the twin sums its state up in bake_report.json
     monkeypatch.setattr(twin, "toolchain", lambda a: {"carla_python": "/c/venv/bin/python"})
