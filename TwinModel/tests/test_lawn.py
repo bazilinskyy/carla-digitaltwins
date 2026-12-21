@@ -478,3 +478,51 @@ def test_measured_dryness_lowers_a_dry_climate_only():
     assert lawn.place_dryness(0.12, s2 * 20, n2 * 20) == 0.12
     assert lawn.place_dryness(0.45, s, 100) == 0.45              # too few pixels measured: the climate
     assert lawn.place_dryness(None, s, n) is None
+
+
+def test_grass_points_only_where_the_level_has_lawn_ground(tmp_path):
+    """Round 79: points only over the export's ground / groundplane meshes and under no road or pavement mesh (the
+    masks cover whole tiles: past the slab's apron and under pavements there is no lawn to stand on)."""
+    import json as _json
+    import numpy as np
+    from PIL import Image
+    from tools import grass_scatter as gs
+    from twinmodel.export.ue import write_glb
+    ue = tmp_path / "ue"
+    (ue / "meshes").mkdir(parents=True)
+    (ue / "textures").mkdir()
+
+    def quad(name, x0, y0, x1, y1, z=0.0):
+        v = np.array([[x0, y0, z], [x1, y0, z], [x1, y1, z], [x0, y1, z]], float)
+        bb = write_glb(ue / f"meshes/{name}.glb", name, v, np.tile([0, 0, 1.0], (4, 1)), v[:, :2].copy(),
+                       np.array([[0, 1, 2], [0, 2, 3]]), "M")
+        return bb
+
+    assets = []
+    for name, kind, layer, box in (("T_L0_groundplane_0_0", "groundplane", 0, (0, 0, 60, 100)),   # west 60 m
+                                   ("T_L0_sidewalk_0_0", "sidewalk", 0, (20, 0, 30, 100)),         # a pavement
+                                   ("T_L1_drivable_0_0", "drivable", 1, (40, 0, 50, 100)),         # a deck above
+                                   ("T_FR_ground_0_0", "ground", 0, (60, 0, 100, 100))):           # far ring only
+        assets.append({"file": f"meshes/{name}.glb", "asset": name, "kind": kind, "layer": layer,
+                       "bbox_ue": quad(name, *box)})
+    a = np.zeros((200, 200, 4), np.uint8)
+    a[..., 3] = 255                                                   # the whole tile is lawn (0.5 m pixels)
+    Image.fromarray(a).save(ue / "textures/T_T_ground_0_0_l.png")
+    man = {"name": "T", "tile_m": 100.0, "assets": assets,
+           "textures": {"ground_0_0": {"lawn": "textures/T_T_ground_0_0_l.png"}}}
+    (ue / "manifest.json").write_text(_json.dumps(man))
+    res = gs.scatter(ue, spacing=1.0, band=100.0, edge=0.5, max_points=0)
+    pts = np.array([p for v in res["tiles"].values() for p in v], float)
+    x = pts[:, 0] / 100.0
+    assert len(pts) > 0 and (x < 60).all()                            # nothing past the slab (far ring: no)
+    assert not ((x > 20.0) & (x < 30.0)).any()                        # nothing under the pavement
+    assert ((x > 41) & (x < 49)).any()                                # the lawn under a deck keeps its points
+    assert 0.45 < res["lawn_on_ground"] < 0.55                        # 50 of 100 m: slab minus pavement
+    # --masks: a replaced mask (no lawn) wins over the export's
+    alt = tmp_path / "alt"
+    alt.mkdir()
+    Image.fromarray(np.zeros((200, 200, 4), np.uint8)).save(alt / "T_T_ground_0_0_l.png")
+    res2 = gs.scatter(ue, spacing=1.0, band=100.0, edge=0.5, max_points=0, masks_dir=alt)
+    assert res2["points"] == 0 and res2["masks_replaced"] == 1
+    # round 78's behaviour on request
+    assert gs.scatter(ue, spacing=1.0, band=100.0, edge=0.5, max_points=0, surfaces=False)["points"] > len(pts)
