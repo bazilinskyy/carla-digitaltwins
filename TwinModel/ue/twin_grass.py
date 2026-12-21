@@ -151,13 +151,15 @@ def _vec(mi, name):
 
 
 BLADE_MASTER = "M_TwinGrassBlade"
-BLADE_VERSION = "79.2"
+BLADE_VERSION = "79.3"
 
 
-def blade_master(masked):
+def blade_master(masked, albedo, normal):
     """M_TwinGrassBlade[_Masked] in FT_DIR/Materials (built when missing or of another BLADE_VERSION): two-sided
     foliage, BaseColor = Albedo x lerp(Gain A, Gain B, per-instance random) x (1 +- Variation), Albedo's alpha as the
-    opacity mask in the masked one (the tuft atlases), the mesh's normal map, no wind (a mown lawn does not sway)."""
+    opacity mask in the masked one (the tuft atlases), the mesh's normal map, no wind (a mown lawn does not sway).
+    albedo, normal: the textures its parameters default to (a sample parameter without one does not compile: round
+    79's first trial rendered the default material; engine textures are not in a commandlet's asset registry)."""
     d = "%s/Materials" % FT_DIR
     EAL.make_directory(d)
     name = BLADE_MASTER + ("_Masked" if masked else "")
@@ -202,11 +204,15 @@ def blade_master(masked):
         link(b, "", n, "B")
         return n
 
-    alb = node(unreal.MaterialExpressionTextureSampleParameter2D, -900, -300, parameter_name="Albedo",
-               texture=_engine_asset("/Engine/EngineResources/DefaultTexture", "/Engine/EngineMaterials/DefaultDiffuse"))
-    nrm = node(unreal.MaterialExpressionTextureSampleParameter2D, -900, 400, parameter_name="Normal",
-               sampler_type=unreal.MaterialSamplerType.SAMPLERTYPE_NORMAL,
-               texture=_engine_asset("/Engine/EngineMaterials/FlatNormal", "/Engine/EngineMaterials/DefaultNormal"))
+    alb = node(unreal.MaterialExpressionTextureSampleParameter2D, -900, -300, parameter_name="Albedo", texture=albedo)
+    try:        # the texture's own sampler type (Color, or Masks for a linear atlas)
+        alb.set_editor_property("sampler_type", unreal.MaterialExpressionTextureBase.get_sampler_type_for_texture(albedo))
+    except Exception:  # noqa: BLE001
+        pass
+    nrm = None
+    if normal is not None:
+        nrm = node(unreal.MaterialExpressionTextureSampleParameter2D, -900, 400, parameter_name="Normal",
+                   sampler_type=unreal.MaterialSamplerType.SAMPLERTYPE_NORMAL, texture=normal)
     rnd = node(unreal.MaterialExpressionPerInstanceRandom, -900, 0)
     gain = node(unreal.MaterialExpressionLinearInterpolate, -600, 0)
     link(vec("Gain A", (0.5, 0.33, 0.4), 50), "", gain, "A")
@@ -223,25 +229,27 @@ def blade_master(masked):
     base = binop(unreal.MaterialExpressionMultiply, alb, gain, -300, -200, a_out="RGB")
     base = binop(unreal.MaterialExpressionMultiply, base, bright, -150, -100)
     sss = binop(unreal.MaterialExpressionMultiply, base, scalar("Subsurface", 0.6, 500), -150, 500)
-    outs = [(base, "", "MP_BASE_COLOR"), (sss, "", "MP_SUBSURFACE_COLOR"), (nrm, "RGB", "MP_NORMAL"),
+    outs = [(base, "", "MP_BASE_COLOR"), (sss, "", "MP_SUBSURFACE_COLOR"),
             (scalar("Roughness", 0.85, 600), "", "MP_ROUGHNESS"), (scalar("Specular", 0.25, 700), "", "MP_SPECULAR")]
+    if nrm is not None:
+        outs.append((nrm, "RGB", "MP_NORMAL"))
     if masked:
         outs.append((alb, "A", "MP_OPACITY_MASK"))
     for n, out, prop in outs:
         if not MEL.connect_material_property(n, out, getattr(unreal.MaterialProperty, prop)):
             raise RuntimeError("%s: cannot connect %s" % (name, prop))
     MEL.recompile_material(mat)
+    errs = []
+    try:
+        errs = list(MEL.get_material_compile_errors(mat) or [])   # not in every engine version
+    except Exception:  # noqa: BLE001
+        pass
+    if errs:
+        raise RuntimeError("%s does not compile: %s" % (name, "; ".join(str(e) for e in errs[:3])))
     EAL.set_metadata_tag(mat, "TwinGrassVersion", BLADE_VERSION)
     EAL.save_asset(path, only_if_is_dirty=False)
     _log("%s: built (%d expressions)" % (path, MEL.get_num_material_expressions(mat)))
     return mat
-
-
-def _engine_asset(*paths):
-    for p in paths:
-        if EAL.does_asset_exist(p):
-            return EAL.load_asset(p)
-    return None
 
 
 _MADE = {}
@@ -275,10 +283,10 @@ def grass_material(src, level, lawn, tag):
     else:
         mi = unreal.AssetToolsHelpers.get_asset_tools().create_asset(
             name, d, unreal.MaterialInstanceConstant, unreal.MaterialInstanceConstantFactoryNew())
-    MEL.set_material_instance_parent(mi, blade_master(masked))
+    nrm = _tex(src, "Normal")
+    MEL.set_material_instance_parent(mi, blade_master(masked, alb, nrm))
     ga, gb, var = gl.blade_colours(lawn, tm_, tuft=(tag == "Tuft"))
     MEL.set_material_instance_texture_parameter_value(mi, "Albedo", alb)
-    nrm = _tex(src, "Normal")
     if nrm is not None:
         MEL.set_material_instance_texture_parameter_value(mi, "Normal", nrm)
     MEL.set_material_instance_vector_parameter_value(mi, "Gain A", unreal.LinearColor(ga[0], ga[1], ga[2], 1.0))

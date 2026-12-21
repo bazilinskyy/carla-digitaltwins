@@ -44,7 +44,7 @@ def test_blades_take_the_lawns_colour_never_orange():
     lawn = gl.lawn_albedo()
     ga, gb, var = gl.blade_colours(None, tex)
     mean_a = [g * t for g, t in zip(ga, tex)]
-    assert all(abs(a - b) < 1e-9 for a, b in zip(mean_a, lawn))          # the blades' mean is the lawn's
+    assert all(abs(a - b * gl.BLADE_GAIN) < 1e-9 for a, b in zip(mean_a, lawn))   # the lawn's colour
     mean_b = [g * t for g, t in zip(gb, tex)]
     for c in (mean_a, mean_b):
         assert c[1] > c[0] > c[2]                                        # green, the olive one too: no orange

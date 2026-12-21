@@ -124,7 +124,8 @@ def lawn_albedo(lawn=None):
 TEX_MEANS = {"T_SmallGrass_d": (0.1013, 0.2752, 0.0505), "T_grass_d": (0.1548, 0.1512, 0.0364),
              "T_Grass_01_d": (0.3128, 0.326, 0.1246)}
 TEX_MEAN_DEFAULT = (0.2, 0.25, 0.08)
-BLADE_GAIN = 1.0                     # the blades' mean albedo / the lawn's (1: the same grass)
+BLADE_GAIN = 1.3                     # the blades' mean albedo / the lawn's: upright blades catch less sun than the flat lawn;
+                                     # 1.3 renders them within 10 % of the lawn's brightness at its hue (TU/e trial, 2026-12-21)
 BLADE_VAR = 0.15                     # instance brightness spread (+-)
 OLIVE_SHIFT = (1.12, 1.0, 0.8)       # the second colour: a little more olive (a lawn is never one green)
 OLIVE_DRY = (1.3, 1.05, 0.55)        # ... towards straw on a dry lawn (twin_lawn's dry-patch multiplier)
