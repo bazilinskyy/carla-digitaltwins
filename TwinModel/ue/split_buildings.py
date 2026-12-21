@@ -106,6 +106,8 @@ def main(argv):
     ap.add_argument("--dry-run", action="store_true", help="checks only: assets, triangles, actors")
     ap.add_argument("--keep-old", action="store_true", help="leave the tile mesh assets in the content")
     ap.add_argument("--force", action="store_true", help="go on when a tile mesh's triangles differ")
+    ap.add_argument("--delete-unused", action="store_true",
+                    help="only delete the tile mesh assets no saved package uses any more (after a swap)")
     args = ap.parse_args(argv)
     t0 = time.time()
     with open(args.manifest) as f:
@@ -175,6 +177,11 @@ def main(argv):
         % (rep["actors_loaded"], rep["tile_actors"], len(no_actor)))
     if args.dry_run:
         return finish(0)
+    if args.delete_unused:
+        if rep["tile_actors"]:
+            log("--delete-unused: the level still uses %d tile meshes: nothing deleted" % len(acts))
+            return finish(4)
+        return delete_unused(args, old_paths, rep, finish, 0)
     # 3. the cell meshes, each with its tile mesh's material
     todo = [c for p in old_paths for c in children[p]]
     paths = B.import_meshes(dict(man, assets=todo), args.mesh_root, args.name, replace=True)
@@ -231,12 +238,26 @@ def main(argv):
     ok = B.save_all()
     rep["level_saved"] = bool(ok)
     log("saved level: %s" % ok)
-    # 5. the tile mesh assets, now unused
+    return delete_unused(args, old_paths, rep, finish, 0 if ok else 6)
+
+
+def package_on_disk(pkg):
+    """Whether a /Game/... package still has its file (the asset registry still lists the external actor packages
+    of actors destroyed and saved in this session)."""
+    pkg = str(pkg)
+    if not pkg.startswith("/Game/"):
+        return True
+    base = os.path.join(unreal.Paths.convert_relative_path_to_full(unreal.Paths.project_content_dir()), pkg[6:])
+    return any(os.path.exists(base + ext) for ext in (".uasset", ".umap"))
+
+
+def delete_unused(args, old_paths, rep, finish, rc):
+    """5. the tile mesh assets, now unused."""
     deleted, kept = 0, []
     if not args.keep_old:
         for parent, opath in sorted(old_paths.items()):
             refs = [r for r in (unreal.EditorAssetLibrary.find_package_referencers_for_asset(opath, False) or [])
-                    if not str(r).startswith(opath)]
+                    if not str(r).startswith(opath) and package_on_disk(r)]
             if refs:
                 kept.append([parent, [str(r) for r in refs[:3]]])
                 continue
@@ -246,7 +267,7 @@ def main(argv):
                 kept.append([parent, "delete failed"])
     rep["tile_assets_deleted"], rep["tile_assets_kept"] = deleted, kept
     log("deleted %d tile mesh assets; kept %d%s" % (deleted, len(kept), (": %s" % kept[:3]) if kept else ""))
-    return finish(0 if ok else 6)
+    return finish(rc)
 
 
 def run():
