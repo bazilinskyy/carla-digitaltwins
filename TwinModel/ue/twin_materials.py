@@ -150,10 +150,11 @@ TEXTURED_SCALARS = {"Scale X": 1.0, "Scale Y": 1.0}
 # content (Carla/Static/*/Twins/<Name>, e.g. bake42's backup and the package jobs' level copies) takes it along.
 LAWN_DIR_FMT = "/Game/Carla/Static/Lawn/Twins/%s"
 LAWN_MASTER = "M_TwinLawn"
-LAWN_VERSION = "4"            # bump when the graph changes: the bake rebuilds a master with another version
+LAWN_VERSION = "5"            # bump when the graph changes: the bake rebuilds a master with another version
                               # (2: paving detail in the photo part, PAVING_SHARED; 2026-12-07)
                               # (3: asphalt where the tile's Ground Surface says so, ASPHALT_SHARED; 2026-12-08)
                               # (4: the lawn look of round 77, LOOK_SHARED; 2026-12-12)
+                              # (5: small holes deep in a lawn are grass whatever the photo's brightness; 2026-12-13)
 LAWN_TEXTURE_PARAM = "Lawn Mask Tint"
 LAWN_SHARED = {  # manifest lawn_material slot -> (texture object parameter, sRGB, compression, sampler type)
     "albedo": ("Grass Albedo", True, "TC_DEFAULT", "SAMPLERTYPE_COLOR"),

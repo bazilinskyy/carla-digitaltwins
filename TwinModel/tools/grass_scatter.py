@@ -26,6 +26,8 @@ MASK_MIN = 0.8
 EDGE_M = 0.4
 BAND_M = 14.0
 SPACING_M = 0.5
+MAX_POINTS = 400000     # per level: a campus of lawns (TU/e: 2.5 M at BAND_M) gets a narrower band instead
+BAND_MIN_M = 4.0
 
 
 def tile_points(mask: np.ndarray, tile_xy, tile_m: float, spacing=SPACING_M, band=BAND_M, edge=EDGE_M,
@@ -53,12 +55,13 @@ def tile_points(mask: np.ndarray, tile_xy, tile_m: float, spacing=SPACING_M, ban
     return np.stack([mx * 100.0, -my * 100.0], -1).astype(np.float32)
 
 
-def scatter(ue_dir: Path, spacing=SPACING_M, band=BAND_M, edge=EDGE_M) -> dict:
+def scatter(ue_dir: Path, spacing=SPACING_M, band=BAND_M, edge=EDGE_M, max_points=MAX_POINTS) -> dict:
+    """Points of every lawn tile; over max_points the band narrows (to BAND_MIN_M), then the spacing widens, so the
+    level's foliage stays bounded (the blades matter up close: farther in, the lawn texture is enough)."""
     from PIL import Image
     man = json.loads((ue_dir / "manifest.json").read_text())
     tile_m = float(man["tile_m"])
-    tiles = {}
-    total = 0
+    masks = []
     for key, entry in sorted(man.get("textures", {}).items()):
         if not (key.startswith("ground_") and entry.get("lawn")):
             continue
@@ -66,13 +69,22 @@ def scatter(ue_dir: Path, spacing=SPACING_M, band=BAND_M, edge=EDGE_M) -> dict:
         if not p.exists():
             continue
         tx, ty = (int(v) for v in key[len("ground_"):].split("_"))
-        a = np.asarray(Image.open(p).convert("RGBA"))[..., 3].astype(np.float32) / 255.0
-        pts = tile_points(a, (tx, ty), tile_m, spacing, band, edge, seed=(tx * 7919 + ty * 104729) & 0xFFFFFFFF)
-        if len(pts):
-            tiles[key] = np.round(pts).astype(int).tolist()
-            total += len(pts)
-    return {"name": man["name"], "tile_m": tile_m, "spacing_m": spacing, "band_m": band, "edge_m": edge,
-            "points": total, "tiles": tiles}
+        masks.append((key, tx, ty, np.asarray(Image.open(p).convert("RGBA"))[..., 3].astype(np.float32) / 255.0))
+    while True:
+        tiles, total = {}, 0
+        for key, tx, ty, a in masks:
+            pts = tile_points(a, (tx, ty), tile_m, spacing, band, edge, seed=(tx * 7919 + ty * 104729) & 0xFFFFFFFF)
+            if len(pts):
+                tiles[key] = np.round(pts).astype(int).tolist()
+                total += len(pts)
+        if not max_points or total <= max_points:
+            break
+        if band > BAND_MIN_M:
+            band = max(BAND_MIN_M, band * 0.75)
+        else:
+            spacing *= 1.2
+    return {"name": man["name"], "tile_m": tile_m, "spacing_m": round(spacing, 3), "band_m": round(band, 2),
+            "edge_m": edge, "points": total, "tiles": tiles}
 
 
 def main(argv=None):
@@ -82,10 +94,12 @@ def main(argv=None):
     ap.add_argument("--spacing", type=float, default=SPACING_M)
     ap.add_argument("--band", type=float, default=BAND_M)
     ap.add_argument("--edge", type=float, default=EDGE_M)
+    ap.add_argument("--max-points", type=int, default=MAX_POINTS, help="0: no limit")
     a = ap.parse_args(argv)
-    res = scatter(Path(a.ue_dir), a.spacing, a.band, a.edge)
+    res = scatter(Path(a.ue_dir), a.spacing, a.band, a.edge, a.max_points)
     Path(a.out).write_text(json.dumps(res, separators=(",", ":")))
-    print("%s: %d grass points on %d tiles" % (res["name"], res["points"], len(res["tiles"])))
+    print("%s: %d grass points on %d tiles (band %.1f m, spacing %.2f m)" % (
+        res["name"], res["points"], len(res["tiles"]), res["band_m"], res["spacing_m"]))
 
 
 if __name__ == "__main__":

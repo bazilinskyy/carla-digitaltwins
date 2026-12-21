@@ -234,7 +234,7 @@ def test_lawn_master_draws_the_paving_detail_when_the_export_has_it():
     import twin_materials as tm
     assert set(tm.PAVING_SHARED) == {"clinker_d", "clinker_n", "pavers_d", "pavers_n"}
     assert not set(tm.PAVING_SHARED) & set(tm.LAWN_SHARED)       # optional: an older export bakes without it
-    assert tm.LAWN_VERSION == "4"      # 3: asphalt (round 73), 4: the lawn look (round 77)
+    assert tm.LAWN_VERSION == "5"      # 3: asphalt (round 73), 4: the lawn look (round 77), 5: holes filled
     assert 0 < tm.PAVING_SCALARS["Paving Detail"] <= 1
     lawn_src = (UE / "twin_lawn.py").read_text()
     for pname, *_ in tm.PAVING_SHARED.values():
@@ -460,3 +460,21 @@ def test_grass_points_stay_off_lawn_edges_and_inside_the_band():
     inner = (col > 125) & (col < 375) & (row > 125) & (row < 375)   # deeper than the 10 m band
     assert not inner.any()
     assert len(gs.tile_points(np.zeros((64, 64), np.float32), (0, 0), 250.0)) == 0
+
+
+def test_measured_dryness_lowers_a_dry_climate_only():
+    # a watered green lawn in a dry-summer place: the photo's dryness wins; a brown one keeps the climate's guess
+    g = np.zeros((40, 40, 3), np.float32)
+    g[...] = (80, 110, 60)                                     # r/g 0.73: green
+    m = np.ones((40, 40), np.float32)
+    s, n = lawn.measured_dryness(g, m)
+    assert n == 1600 and s == 0.0
+    assert lawn.place_dryness(0.45, s * 20, n * 20) == 0.12      # floor: the temperate default
+    brown = g.copy()
+    brown[...] = (120, 112, 70)                                # r/g 1.07: straw
+    s2, n2 = lawn.measured_dryness(brown, m)
+    assert s2 / n2 == 1.0
+    assert lawn.place_dryness(0.45, s2 * 20, n2 * 20) == 0.45    # never raised
+    assert lawn.place_dryness(0.12, s2 * 20, n2 * 20) == 0.12
+    assert lawn.place_dryness(0.45, s, 100) == 0.45              # too few pixels measured: the climate
+    assert lawn.place_dryness(None, s, n) is None

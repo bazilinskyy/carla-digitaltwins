@@ -13,9 +13,12 @@ Step 2 imports DIR's maps into the level's lawn folder (T_Lawn_albedo_b, _normal
 maps already there (grass, macro, paving and asphalt when the level has them), keeps the old master's grass tile and
 paving scalars, sets Lawn Dryness from the level's place (the OpenDRIVE geoReference in
 Content/Carla/Maps/Twins/<Name>/OpenDrive/<Name>.xodr; twin_materials.lawn_dryness) and rebuilds the graph (version
-tag 4). Levels without a lawn master are skipped (logged). Files that change per level:
+tag 5). Levels without a lawn master are skipped (logged). Files that change per level:
 Content/Carla/Static/Lawn/Twins/<Name>/M_TwinLawn.uasset and four new T_Lawn_*_b / *_wear_* textures beside it.
 Without names: every level under /Game/Carla/Static/Lawn/Twins. Scalars may be overridden: --set Lawn_Value=0.7 (underscores for spaces).
+Lawn Dryness is the climate's guess lowered to what the level's aerial photo measures when look.json has "levels"
+(tools/lawn_dryness.py EXPORT/ue --look DIR, round 78: Salamanca 0.45 -> 0.14); ue/twin_grass.py colours the blades
+from the master's value, so plant after this.
 """
 import json
 import os
@@ -110,6 +113,9 @@ def in_editor(d, names, off=False, overrides=None):
             scalars.update({k: float(v) for k, v in (entry.get("look_scalars") or {}).items()})
             ll = level_lat_lon(name)
             scalars["Lawn Dryness"] = tm.lawn_dryness(*ll) if ll else tm.DRYNESS_DEFAULT
+            meas = ((entry.get("levels") or {}).get(name) or {}).get("Lawn Dryness")
+            if meas is not None:        # tools/lawn_dryness.py: what the level's aerial photo measures (round 78)
+                scalars["Lawn Dryness"] = min(scalars["Lawn Dryness"], float(meas))
             scalars.update(overrides or {})
         twin_lawn.build_master(name, texs, scalars)
         done.append("%s (dryness %.2f)" % (name, scalars.get("Lawn Dryness", 0.0)) if not off else name)

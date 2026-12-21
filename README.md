@@ -306,7 +306,11 @@ from the mask). The lawn master (`ue/twin_lawn.py`, `LAWN_VERSION` 4) now has, w
 grass at 2.1 m, CC0; credited as `ambientcg_grass001` / `ambientcg_ground003`): a second grass mixed in by a
 9 m noise (no repeat at any distance), turned 90 degrees; a camera-distance blend from 10 m over 30 m to the far
 grass instead of the photo; dry patches (straw) by climate (`lawn_dryness` from the geo reference: 0.45 in
-Mediterranean climates such as Salamanca, 0.6 in deserts, 0.12 elsewhere); one value and saturation (0.72, 1.1);
+Mediterranean climates such as Salamanca, 0.6 in deserts, 0.12 elsewhere), lowered to what the place's own aerial
+photo shows (round 78: Salamanca's lawns are watered, green in the PNOA ortho, 0.14; `lawn.measured_dryness` over
+the lawn mask's green pixels, used once 20,000 pixels are measured, never raising the climate's value since the
+orthos' white balance differs; `tools/ground_photo.py` writes it into the manifest, `tools/lawn_dryness.py
+EXPORT/ue ... --look DIR` into a baked level's look.json for `twin_lawn_look.py`); one value and saturation (0.72, 1.1);
 the mask's own low mips as "lawn around here", so a hole or a partial mask inside a lawn is filled with grass where
 the photo is dark (shade) and worn ground where it is bright, and the lawn's edge is worn (bare soil, Ground003)
 over about a metre towards kerbs and paving; and a sharper mask edge (`Mask Sharpness` 2). All are scalars on
@@ -326,15 +330,28 @@ other draws are unchanged). New bakes get it. Baked levels: `ue/twin_facade_deta
 and variant, the region's look where bay and storey match), then in the editor `--textures DIR1,DIR2,...` imports
 them over the level's own assets.
 
-**Grass blades (2026-12-12, realism round 77).** A texture has no silhouette: `tools/grass_scatter.py EXPORT/ue
---out FILE` puts points (0.5 m jittered grid, seeded per tile) where the lawn mask is sure (>= 0.8), at least
-0.4 m from its edge and within 14 m of it (cameras stand on roads and paths; the inner part of a big park is never
-seen closer), and `ue/twin_grass.py --points FILE Name` plants CARLA's own grass clusters there as foliage
-(instanced, random turn and size, tilted to the ground, no collision or shadow, culled from 22 to 35 m), each at the
-height of the level's own ground tile under it (none where something else is above the ground); `--off` removes
-them, `--info` lists the meshes. The instances live in the level, so a rebake drops them: run it again after one.
-Points per twin: SalamancaPlaza 108 k, ShibuyaCrossing 9.6 k, AmsterdamDam 11 k, NycMidtown 28 k, ZurichHB 117 k,
-EhvCentre 1.0 M, TUeCampus 1.6 M.
+**Grass blades (2026-12-12/13, realism rounds 77-78).** A texture has no silhouette and up close reads as a flat
+green carpet (Pavlo, twin_salamanca): `tools/grass_scatter.py EXPORT/ue --out FILE` puts points (0.5 m jittered
+grid, seeded per tile) where the lawn mask is sure (>= 0.8), at least 0.4 m from its edge and within 14 m of it
+(cameras stand on roads and paths; the inner part of a big park is never seen closer); over `--max-points` (400 k)
+the band narrows to 4 m, then the spacing widens, so a campus of lawns stays bounded (TU/e: 336 k at a 4 m band).
+`ue/twin_grass.py --points FILE Name` plants CARLA's own grass tufts (`/Game/Carla/Static/Vegetation/Grass`, Nanite)
+there as foliage: `ue/grass_look.py` picks the squattest usable meshes and sizes each to a mown lawn (6-14 cm,
+5-12 cm where the lawn is dry), several tufts per point when one is too small for its cell, random turn, no
+collision or shadow, culled from 22 to 35 m; their colour follows the place (`lawn_dryness`: material instances of
+the tufts' own material with straw and olive per-instance colour variation in a dry-summer lawn, green in a
+temperate one; shared per dryness bucket, `MI_TwinGrass_D45_*`, `FT_TwinGrass_D45_*`). The tufts take the dryness of the level's `M_TwinLawn` (so plant after `twin_lawn_look.py`). Each tuft stands at the
+height of the level's own ground tile under it (a line trace, else the plane of the tile triangle under it, as a
+commandlet's traces miss a World Partition level's tiles: round 77 used the nearest vertices and left half of
+Salamanca's points out; none where something else is above the ground); `--off` removes
+them, `--info` lists the meshes and their colours. The instances live in the level (World Partition: one foliage
+actor per grid cell), so a rebake drops them: run it again after one.
+
+**Holes in a lawn (2026-12-13, `LAWN_VERSION` 5).** Pale specks the lawn mask left out (sun flecks and inpainted
+tree crowns in the aerial photo) showed as soft white blotches on TU/e's lawns: the round-77 fill took a hole as
+grass only where the photo is dark. Now a small hole deep inside a lawn (the mask's 4 m mip above 0.88 and its
+1 m mip above 0.7) is grass whatever the photo's brightness; a path keeps its photo, as its neighbourhood is not
+all lawn. Baked levels: `ue/twin_lawn_look.py --maps DIR` again rebuilds the masters in place.
 
 **Photo colour (2026-11-29).** An aerial photo is taken through a kilometre of air and lit by its own sun, and as
 albedo that showed: GSI's hazy Shibuya photo (black level 54/72/84, blue the highest) rendered the plaza pale
