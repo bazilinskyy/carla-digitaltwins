@@ -408,7 +408,7 @@ def twin(args) -> int:
         if not step("paving", pcmd, lambda: False, lambda: _paving_text(man_path)):
             say("note", "paving", "paved streets keep asphalt (coupled-carla lays its overlay slabs)")
         ycmd = [py, TOOLS / "cycle_paths.py", out / "ue", "--region", (iso2 or "").upper(), "--xodr", xodr,
-                "--xodr-out", xodr]
+                "--xodr-out", xodr] + (["--footway-tiles"] if getattr(args, "footway_tiles", False) else [])
         if not step("cycle", ycmd, lambda: False, lambda: _cycle_text(man_path)):
             say("note", "cycle", "cycle paths keep the surface they lie on (coupled-carla lays red strips in NL)")
         # after every step that writes building meshes per tile (clearance's cut faces, detail): cells (shade79)
@@ -711,6 +711,8 @@ def add_parser(sub):
                    help="driving-lane samples a building may still block after the clearance cut (default 0)")
     t.add_argument("--clearance-max-walk", type=int, default=0,
                    help="sidewalk-lane samples a building may still block after the clearance cut (default 0)")
+    t.add_argument("--footway-tiles", action="store_true",
+                   help="the cycle step also lays BGT footway tiles (tools/cycle_paths.py --footway-tiles; NL only)")
     t.add_argument("--bake", action="store_true", help="bake the level (needs the CARLA 1.0 editor)")
     t.add_argument("--carla-root", help="CARLA ue58-dev source tree, built with the editor")
     t.add_argument("--engine", help="its UE 5.8 engine root (holds Engine/Binaries)")
