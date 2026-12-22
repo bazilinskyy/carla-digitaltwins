@@ -67,7 +67,9 @@ TUE_CAMPUS = {
     # "277" had become Onze Lieve Vrouwestraat and was bent into a 455 m line across the campus).
     "dezaale_passage": {"type": "passage", "road_at": [-283.95, -34.95], "to_at": [-259.75, -34.86], "max_m": 40.0,
                         "z": 16.2575,
-                        "drop": {"layer": -1, "box": [-285.5, -278.5, -43.0, -26.0]},
+                        # the sunk layer's ramps at both ends (2026-12-13: with BGT parking bays De Zaale's east part is
+                        # split, and the ramp's last 2.7 m, x -259.8..-257.0, was left under the street)
+                        "drop": {"layer": -1, "box": [-285.5, -278.5, -43.0, -26.0], "box_east": [-261.0, -256.5, -43.0, -26.0]},
                         "fill": {"x": [-282.4, -259.6], "axis_y": -34.9, "drive_half": 3.5, "walk_m": 2.0,
                                  "kerb_m": 0.15},
                         "clearance_m": 4.2, "soffit_under": "NL.IMBAG.Pand.0772100001010279"},
@@ -488,15 +490,33 @@ def coping(levels, mesh, height=0.9, thick=0.25, min_area=100.0):
 
 # --------------------------------------------------------------------------- passages
 
+DIVE_M = 0.5        # m: a passage's far road starting further than this from the passage height is still in the dive
+
+
+def _elevation_at(road, ds: float) -> float:
+    """The OpenDRIVE road's reference-line height at s = ds (its elevationProfile; 0 when it has none)."""
+    els = [e for e in road.findall("elevationProfile/elevation")]
+    if not els:
+        return 0.0
+    e = max((e for e in els if float(e.get("s")) <= ds + 1e-9), key=lambda e: float(e.get("s")), default=els[0])
+    t = ds - float(e.get("s"))
+    return sum(float(e.get(k)) * t ** i for i, k in enumerate("abcd"))
+
+
 def road_starting_at(roads, xy, tol: float = 2.0):
     """The OpenDRIVE road (XML element) whose reference line starts nearest to ``xy`` (OpenDRIVE x, y), within ``tol``
-    metres; ValueError when none does."""
-    best, dist = None, tol
+    metres; ValueError when none does. A road outside junctions wins over a junction's connecting road starting at the
+    same place (a connector out of the road's start shares its start point: 2026-12-13 the TU/e passage took the
+    connector j49c2 instead of De Zaale itself)."""
+    best, key = None, None
     for r in roads:
         g = r.find("planView").findall("geometry")[0]
         d = math.hypot(float(g.get("x")) - xy[0], float(g.get("y")) - xy[1])
-        if d <= dist:
-            best, dist = r, d
+        if d > tol:
+            continue
+        k = (r.get("junction", "-1") not in ("-1", ""), d)       # outside junctions first, then nearest
+        if key is None or k < key:
+            best, key = r, k
     if best is None:
         raise ValueError(f"no OpenDRIVE road starts within {tol} m of {list(xy)}")
     return best
@@ -526,6 +546,15 @@ def patch_xodr(src: Path, dst: Path, spec: dict = TUE_CAMPUS) -> list:
             raise ValueError(f"{lm}: roads {a.get('id')} -> {b.get('id')} would be joined by a {length:.0f} m line "
                              f"(max {s.get('max_m', 100.0)} m): wrong roads")
         ida, idb = a.get("id"), b.get("id")
+        # the far road may still be part of the sunk stretch (its start below the street: a ramp split off by a
+        # lane-section change, 2026-12-13): level it from z to the height it ends at
+        lb = float(b.get("length"))
+        if abs(_elevation_at(b, 0.0) - s["z"]) > DIVE_M and lb <= s.get("max_m", 100.0):
+            z_end = _elevation_at(b, lb)
+            ep_b = b.find("elevationProfile")
+            for e in list(ep_b):
+                ep_b.remove(e)
+            ET.SubElement(ep_b, "elevation", s="0", a=f"{s['z']:.6f}", b=f"{(z_end - s['z']) / lb:.9f}", c="0", d="0")
         pv = a.find("planView")
         for g in list(pv):
             pv.remove(g)
@@ -636,7 +665,7 @@ def _top_z(ue: Path, man: dict, x: float, y: float, kinds=("drivable", "crossing
 def passage(ue: Path, man: dict, s: dict) -> dict:
     """Pave a passage at street level (drivable lanes, raised sidewalks with kerbs) after dropping the wrongly
     sunk layer. Returns the clearance area (polygon, z of the opening's top)."""
-    dropped = _drop(ue, man, s["drop"]["layer"], s["drop"]["box"])
+    dropped = sum(_drop(ue, man, s["drop"]["layer"], s["drop"][k]) for k in ("box", "box_east") if k in s["drop"])
     fx0, fx1 = s["fill"]["x"]
     yc, hd, wk, kb, z = s["fill"]["axis_y"], s["fill"]["drive_half"], s["fill"]["walk_m"], s["fill"]["kerb_m"], s["z"]
     up = np.array([0, 0, 1.0])
