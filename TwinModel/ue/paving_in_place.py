@@ -373,6 +373,11 @@ def editor_run(args, script, sargs, logf, marker):
                                                           for s in sargs])
     cmd = [args.editor, winpath(args.uproject, args.win), "-run=pythonscript", "-script=" + script_line,
            "-unattended", "-nosplash", "-nullrhi", "-nosound", "-stdout", "-FullStdOutLogOutput"]
+    if not args.distance_fields:
+        # no mesh distance-field builds in the commandlet (zehv80, 2026-12-22: a tree whose DDC lacks a level's
+        # distance fields builds one per loaded mesh, and every import waits: 0.2 instead of 32 glb/s); they are
+        # built when the level is next run or cooked
+        cmd.append("-ini:Engine:[/Script/Engine.RendererSettings]:r.GenerateMeshDistanceFields=False")
     env = dict(os.environ, COUPLED_CARLA_MUTE="1", SDL_AUDIODRIVER="dummy")
     t0 = time.time()
     with open(logf, "w") as fh:
@@ -652,6 +657,7 @@ def main(argv=None):
         a.add_argument("--max-mismatch", type=float, default=0.02)
         a.add_argument("--bbox-cm", type=float, default=5.0)
         a.add_argument("--no-restore", action="store_true")
+        a.add_argument("--distance-fields", action="store_true", help="let the commandlets build mesh distance fields")
     a = sub.add_parser("mapdir")
     a.add_argument("--work", required=True)
     a.add_argument("--coupled-carla", required=True, help="a coupled-carla checkout (for coupledcarla.levelxodr)")
