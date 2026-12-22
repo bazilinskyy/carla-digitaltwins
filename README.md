@@ -345,7 +345,11 @@ height of the level's own ground tile under it (a line trace, else the plane of 
 commandlet's traces miss a World Partition level's tiles: round 77 used the nearest vertices and left half of
 Salamanca's points out; none where something else is above the ground); `--off` removes
 them, `--info` lists the meshes and their colours. The instances live in the level (World Partition: one foliage
-actor per grid cell), so a rebake drops them: run it again after one.
+actor per grid cell), so a rebake drops them: run it again after one. The points must come from an export with the same
+ground as the level: water bodies (the twin's water step) are cut out of the ground plates and the slab, and an older
+export without them put 43 % of ZurichHB's points in the Limmat and Sihl, where the planting finds no ground
+(green river water reads as lawn in the aerial photo; 2026-12-22). `twin_grass.py` warns when over 5 % of the
+points miss the level's ground; then re-export the twin from its `.twin` model and scatter again.
 
 **Holes in a lawn (2026-12-13, `LAWN_VERSION` 5).** Pale specks the lawn mask left out (sun flecks and inpainted
 tree crowns in the aerial photo) showed as soft white blotches on TU/e's lawns: the round-77 fill took a hole as
@@ -480,6 +484,12 @@ meshes):
   also paints the BGT's tiled footways (`voetpad`, open verharding) as 30 x 30 cm footway tiles (`tiles`); off by
   default, as over a whole city they replace the pavements' own paving (EhvCentre 1,895 polygons, 380,000 m2 of
   meshes, 11 min). `--no-edge-band` leaves the band out.
+  Each pass (red, band, tiles) cuts the meshes the pass before left, so the cuts keep every piece, however small:
+  until 2026-12-22 a cut piece under 0.02 m2 was dropped from both sides, and the band's re-cut of the small
+  triangles along the red's edge left rows of black slits along every edge band, sawtooth holes along the footway
+  tiles and dark cracks across them (floor79's A/B; EhvCentre 498 m2 of holes in the surface, now none). A side of
+  a cut below 0.02 m2 and 2 % of its triangle is not cut off: the triangle goes whole to the other side (no needle
+  triangles). road_paving.py shares the cut (EhvCentre's clinker streets had 6 m2 of such holes).
 - **far ring** (`tools/far_ring.py`): the real landscape around the twin out to the horizon (below).
 
 **TU/e campus landmarks** (TUeCampus, `tools/landmarks.py`), each from measured data plus published descriptions;
