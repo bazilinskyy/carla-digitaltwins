@@ -185,6 +185,12 @@ def phase_cycle(args):
                 log("block %d started (pid %d), %.1f GB available" % (k, running[k].pid, avail_gb()))
                 time.sleep(60)          # the OpenDRIVE read comes first: let it settle before the next
             time.sleep(15)
+            if avail_gb() < args.min_avail_gb / 2:      # never squeeze the machine's other jobs: stop all of ours
+                for q in running.values():
+                    q.terminate()
+                log("under %.1f GB available: every block stopped; run the cycle phase again later" % (
+                    args.min_avail_gb / 2))
+                return 3
             for k, p in list(running.items()):
                 rc = p.poll()
                 if rc is None:
