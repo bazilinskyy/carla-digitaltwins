@@ -124,3 +124,16 @@ def test_solid_triangles_leave_out_the_ones_of_no_area():
     pos = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [2, 0, 0]], float)
     faces = np.array([[0, 1, 2], [0, 1, 3], [1, 1, 2]])           # one real, one flat on a line, one with a twice-used corner
     assert bc.solid_triangles(pos, faces) == 1
+
+
+def test_in_place_swap_imports_the_cells_before_it_loads_the_level():
+    """ue/split_buildings.py (runs in the editor, not importable here): with a big level's actors loaded every glb
+    import is ~26x slower (EhvCity 2026-12-22: 64 h instead of 2.5 h), so the cell import comes before open_level."""
+    import ast
+    src = (Path(__file__).resolve().parents[1] / "ue" / "split_buildings.py").read_text()
+    main = next(n for n in ast.parse(src).body if isinstance(n, ast.FunctionDef) and n.name == "main")
+    calls = {}
+    for node in ast.walk(main):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            calls.setdefault(node.func.attr, []).append(node.lineno)
+    assert min(calls["import_meshes"]) < min(calls["open_level"]) < min(calls["spawn"])

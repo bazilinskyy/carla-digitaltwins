@@ -176,7 +176,25 @@ def main(argv):
     if (rep["mismatch"] or rep["missing"]) and not args.force:
         log("the split export is not the level's: nothing changed (--force to go on)")
         return finish(3)
-    # 2. the level's actors of those meshes
+    # 2. the cell meshes, each with its tile mesh's material, BEFORE the level is loaded: with a big level's actors
+    # loaded every import is ~26x slower (EhvCity, 27k actors, lin5080 2026-12-22: 0.25 instead of 6.5 glb/s, so
+    # 64 h instead of 2.5 h for its 58,059 cells)
+    if not args.dry_run and not args.delete_unused:
+        todo = [c for p in old_paths for c in children[p]]
+        paths = B.import_meshes(dict(man, assets=todo), args.mesh_root, args.name, replace=True)
+        if len(paths) != len(todo):
+            log("imported %d of %d cell meshes: nothing placed" % (len(paths), len(todo)))
+            return finish(4)
+        by_asset = {c["asset"]: c for c in todo}
+        for n, path in sorted(paths.items()):
+            c = by_asset[n]
+            mic = mats.get(c["split_from"])
+            mesh = B.load_asset(path)
+            if mic is not None:
+                B.finish_mesh(mesh, mic, c["kind"], nanite=not args.no_nanite)
+            unreal.EditorAssetLibrary.save_asset(path, only_if_is_dirty=False)
+        log("imported and finished %d cell meshes" % len(paths))
+    # 3. the level's actors of those meshes
     world = B.open_level("%s/%s/%s" % (args.map_root, args.name, args.name))
     rep["actors_loaded"] = load_all_actors()
     acts = mesh_actors(old_paths.values())
@@ -192,21 +210,6 @@ def main(argv):
             log("--delete-unused: the level still uses %d tile meshes: nothing deleted" % len(acts))
             return finish(4)
         return delete_unused(args, old_paths, rep, finish, 0)
-    # 3. the cell meshes, each with its tile mesh's material
-    todo = [c for p in old_paths for c in children[p]]
-    paths = B.import_meshes(dict(man, assets=todo), args.mesh_root, args.name, replace=True)
-    if len(paths) != len(todo):
-        log("imported %d of %d cell meshes: nothing placed" % (len(paths), len(todo)))
-        return finish(4)
-    by_asset = {c["asset"]: c for c in todo}
-    for n, path in sorted(paths.items()):
-        c = by_asset[n]
-        mic = mats.get(c["split_from"])
-        mesh = B.load_asset(path)
-        if mic is not None:
-            B.finish_mesh(mesh, mic, c["kind"], nanite=not args.no_nanite)
-        unreal.EditorAssetLibrary.save_asset(path, only_if_is_dirty=False)
-    log("imported and finished %d cell meshes" % len(paths))
     # 4. one actor per cell mesh where the tile's actor stood; the tile actors go
     eas = unreal.get_editor_subsystem(unreal.EditorActorSubsystem)
     placed, removed = 0, 0
