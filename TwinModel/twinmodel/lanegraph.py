@@ -3581,6 +3581,27 @@ def _turn_movements(model: TwinModel, junction_id: str) -> dict[tuple[str, int],
     return out
 
 
+def _pass_through(model: TwinModel, junction_id: str) -> bool:
+    """True when ``junction_id`` has no movements that meet: every connecting road goes straight on, each
+    approach road leads into one road only and no road is entered from two approaches (no turn, merge or
+    crossing). False for a junction without connecting roads (nothing known about it)."""
+    to_of: dict[str, set[str]] = defaultdict(set)
+    from_of: dict[str, set[str]] = defaultdict(set)
+    n = 0
+    for r in model.roads:
+        if r.junction_id != junction_id:
+            continue
+        pred, turn, to_road = r.predecessor, r.tags.get("turn"), r.tags.get("to_road")
+        if pred is None or pred.element != "road" or turn is None or to_road is None:
+            continue
+        if turn not in _THROUGH_TURNS:
+            return False
+        n += 1
+        to_of[pred.id].add(str(to_road))
+        from_of[str(to_road)].add(pred.id)
+    return n > 0 and all(len(v) == 1 for v in to_of.values()) and all(len(v) == 1 for v in from_of.values())
+
+
 def _dedicated_turn_lanes(moves: dict[tuple[str, int], set[str]], road_id: str,
                           lane_ids: Iterable[int], turns: Iterable[str]) -> list[int]:
     """The lanes of one approach whose only movements are in ``turns`` -- a *dedicated* turn
@@ -3728,6 +3749,15 @@ def _build_signals(model: TwinModel, osm: OsmData, node_xy: dict, clusters: list
     signalised: dict[str, _Cluster] = {}
     stage_roads: dict[str, list[tuple[str, set[str]]]] = {}
     by_ctl_id: dict[str, Controller] = {}
+    # each traffic_signals node's nearest junction: the one it belongs to (below, for pass-through junctions)
+    nearest_of: dict[int, str] = {}
+    if tl_pts is not None:
+        lit = [c for c in clusters if c.kind != "gore"]
+        for nid in tl_nodes:
+            p = Point(xy_of[nid])
+            best = min(lit, key=lambda c: p.distance(c.hull), default=None)
+            if best is not None:
+                nearest_of[nid] = best.id
     for c in clusters:
         if tl_pts is None:
             break
@@ -3735,6 +3765,15 @@ def _build_signals(model: TwinModel, osm: OsmData, node_xy: dict, clusters: list
             continue  # a freeway merge/diverge is never signalised (the ramp terminal beyond it is)
         near = [nid for nid in tl_nodes if Point(xy_of[nid]).distance(c.hull) <= P.junction.signal_search_m]
         if not near:
+            continue
+        if _pass_through(model, c.id) and not any(nearest_of.get(nid) == c.id for nid in near):
+            # A junction where every lane only goes straight on into its own road (a street split where its
+            # lane count, width or tags change, a dual carriageway's two halves meeting) has no movements to
+            # signal; one within reach of a signalised junction's stop-line nodes, all of them nearer that
+            # junction, got a second set of lights on its approaches 20-60 m before the real ones, which SUMO
+            # and CARLA run as a separate signal: cars cleared one light and met red at the next (2026-12-22,
+            # TUeCampus j69, 32 m before j66; hidden until real road widths stopped netconvert joining it away).
+            stats["pass_through_lights_skipped"] = stats.get("pass_through_lights_skipped", 0) + 1
             continue
         n_tl_junctions += 1
         approach_sigs: list[Signal] = []
