@@ -105,3 +105,42 @@ def test_lawn_constants_match_the_export():
     assert tuple(gl.BASE_TINT) == tuple(lawn.BASE_TINT) and gl.GAMMA == lawn.GAMMA
     for k, v in gl.LAWN_DEFAULTS.items():
         assert tm.LOOK_SCALARS[k] == v, k
+
+
+def test_lod_blades_only_in_the_main_view():
+    """grassfps80: ~1 M blades in the ray tracing scene, distance fields and Lumen's surface cache cost TU/e 50 -> 34 fps."""
+    ft = dict(gl.lod_props(kind="foliage_type"))
+    comp = dict(gl.lod_props(kind="component"))
+    for props in (ft, comp):
+        for k in ("cast_shadow", "affect_distance_field_lighting", "affect_dynamic_indirect_lighting",
+                  "visible_in_ray_tracing", "evaluate_world_position_offset"):
+            assert props[k] is False, k
+    assert ft["include_in_hlod"] is False and ft["visible_in_reflections"] is False
+    assert ft["enable_density_scaling"] is True and ft["enable_cull_distance_scaling"] is True    # scalability knobs
+    assert "enable_density_scaling" not in comp           # a foliage type's setting only
+    start, end = ft["cull_distance"]
+    assert (comp["instance_start_cull_distance"], comp["instance_end_cull_distance"]) == (start, end)
+    assert 0 < start <= end <= 5000             # bounded whatever the lawn's area
+    assert isinstance(start, int) and isinstance(end, int)
+
+
+def test_lod_props_trial_values_and_errors():
+    lod = dict(gl.LOD, ray_tracing=True, cull_start_cm=1000.0, cull_end_cm=2000.0)
+    comp = dict(gl.lod_props(lod))
+    assert comp["visible_in_ray_tracing"] is True and comp["visible_in_reflection_captures"] is True
+    assert comp["instance_end_cull_distance"] == 2000
+    assert "on: ray_tracing" in gl.lod_text(lod) and "culled 10-20 m" in gl.lod_text(lod)
+    import pytest
+    with pytest.raises(ValueError):
+        gl.lod_props(dict(gl.LOD, cull_start_cm=3000, cull_end_cm=2000))
+    with pytest.raises(ValueError):
+        gl.lod_props(kind="actor")
+
+
+def test_twin_grass_sets_lod_on_its_foliage_types():
+    """The plant code and the in-place script take the same settings (no second copy of the cull distances)."""
+    ue = Path(__file__).resolve().parent.parent / "ue"
+    plant = (ue / "twin_grass.py").read_text()
+    assert 'gl.lod_props(gl.LOD, "foliage_type")' in plant and "START_CM" not in plant
+    inplace = (ue / "twin_grass_lod.py").read_text()
+    assert 'gl.lod_props(lod, "foliage_type")' in inplace and 'gl.lod_props(lod, "component")' in inplace

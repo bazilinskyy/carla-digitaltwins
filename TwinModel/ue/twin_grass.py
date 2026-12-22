@@ -9,9 +9,11 @@ baked level at the points tools/grass_scatter.py found on its lawn masks.
 The texture alone (twin_lawn.py's look) is flat: no silhouettes against a kerb, no parallax, a green carpet up
 close. Foliage instances (hierarchical instanced Nanite meshes) of CARLA's grass meshes: grass_look.pick takes a
 carpet of SM_SmallGrass patches and a few longer single tufts (never meshes with seed heads), grass_look.scales sizes
-each to a mown lawn's 5-9 cm, random turn, tilted to the ground's normal, no collision, no shadows, culled beyond
-CULL_CM (fading from START_CM), so the cost stays bounded whatever the lawn's area (the participant view's frame
-rate: coupled-carla tools/frame_budget.py). Their colour is the level's lawn's: a plain two-sided foliage master
+each to a mown lawn's 5-9 cm, random turn, tilted to the ground's normal, no collision; grass_look.LOD sets what they
+take part in (the main view only: no shadows, ray tracing, distance fields, Lumen surface cache or world position
+offset) and where they are culled, so the cost stays bounded whatever the lawn's area (the participant view's frame
+rate: coupled-carla tools/frame_budget.py; ue/twin_grass_lod.py sets the same on levels planted before). Their colour
+is the level's lawn's: a plain two-sided foliage master
 (blade_master, /Game/Carla/Static/Lawn/TwinGrass/Materials/M_TwinGrassBlade[_Masked]) with the mesh's own albedo and
 normal maps and grass_look.blade_colours' gains from the level's lawn master (level_lawn); the material instances
 and foliage types are the level's own (/Game/Carla/Static/Lawn/Twins/<Name>/Grass). The heights come from the
@@ -37,7 +39,6 @@ import grass_look as gl  # noqa: E402
 FT_DIR = "/Game/Carla/Static/Lawn/TwinGrass"            # round 78's shared foliage types (removed on replant)
 LEVEL_DIR_FMT = "/Game/Carla/Static/Lawn/Twins/%s/Grass"   # round 79: the level's own
 MESH_DIR = "/Game/Carla/Static/Vegetation/Grass"
-START_CM, CULL_CM = 2200, 3500
 EAL = unreal.EditorAssetLibrary
 MEL = unreal.MaterialEditingLibrary
 VAR = ("Color Var Color 01", "Color Var Color 02", "Color Var Color 03")
@@ -313,11 +314,12 @@ def _foliage_type(name, path_dir, mesh, mats):
         ft.set_editor_property("override_materials", mats)
     except Exception as exc:  # noqa: BLE001
         _log("foliage type materials: %s" % exc)
-    cull = unreal.Int32Interval()
-    cull.min, cull.max = START_CM, CULL_CM
-    ft.set_editor_property("cull_distance", cull)
-    for prop, val in (("cast_shadow", False), ("collision_with_world", False), ("align_to_normal", True),
-                      ("receives_decals", False)):
+    props = [("collision_with_world", False), ("align_to_normal", True), ("receives_decals", False)]
+    for prop, val in props + gl.lod_props(gl.LOD, "foliage_type"):     # what the blades take part in, the culling
+        if prop == "cull_distance":
+            cull = unreal.Int32Interval()
+            cull.min, cull.max = val
+            val = cull
         try:
             ft.set_editor_property(prop, val)
         except Exception as exc:  # noqa: BLE001

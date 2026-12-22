@@ -350,6 +350,12 @@ ground as the level: water bodies (the twin's water step) are cut out of the gro
 export without them put 43 % of ZurichHB's points in the Limmat and Sihl, where the planting finds no ground
 (green river water reads as lawn in the aerial photo; 2026-12-22). `twin_grass.py` warns when over 5 % of the
 points miss the level's ground; then re-export the twin from its `.twin` model and scatter again.
+What the blades take part in is `grass_look.LOD` (grassfps80, 2026-12-22): the main view only, up to the cull
+distance, with no shadow, hardware ray tracing (Lumen, reflections), distance fields, Lumen surface cache, world
+position offset or HLOD, and with the scalability knobs on (`foliage.DensityScale`, `foliage.CullDistanceScale` thin
+or shorten them below Epic). A level planted before gets the same in place, without a replant (same instances):
+`UnrealEditor-Cmd <uproject> -run=pythonscript -script="<abs>/ue/twin_grass_lod.py Name ..."` (`--info` reports the
+grass components and their settings, `--lod FILE` a trial with other values).
 
 **Holes in a lawn (2026-12-13, `LAWN_VERSION` 5).** Pale specks the lawn mask left out (sun flecks and inpainted
 tree crowns in the aerial photo) showed as soft white blotches on TU/e's lawns: the round-77 fill took a hole as

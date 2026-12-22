@@ -36,6 +36,50 @@ TUFT_H_CM = (9.0, 15.0)              # the longer tufts a lawn has between mowin
 TUFT_SHARE = 0.08                    # of the scatter points that get one tuft besides the carpet
 SQUAT_MAX = 1.6                      # a patch's height is scaled down at most this much more than its width
 PER_POINT_MAX = 4                    # carpet patches at one scatter point, at most
+# What the blades take part in, and where they are culled (grassfps80, 2026-12-22). grass79's carpet is ~1 M instances
+# on TU/e (1,077,424) and EhvCentre (967,761). With the foliage types' defaults every instance was also in the hardware
+# ray tracing scene (Lumen HWRT, reflections), Lumen's surface cache and HLODs, and evaluated world position offset,
+# whatever its distance. A 5-9 cm blade adds nothing there that the lawn texture under it does not give, so the blades
+# take part only in the main view, up to cull_end_cm (Nanite instance draw distance; Nanite does not fade, so
+# cull_start_cm only matters for a non-Nanite fallback), with no shadow and no world position offset (the blade
+# material has no wind). density_scaling / cull_scaling let a lower scalability (foliage.DensityScale,
+# foliage.CullDistanceScale) thin or shorten the blades; at Epic both scales are 1 and nothing changes.
+LOD = {"cull_start_cm": 2200, "cull_end_cm": 3500, "shadow": False, "ray_tracing": False, "distance_field": False,
+       "lumen": False, "wpo": False, "wpo_off_cm": 0, "hlod": False, "density_scaling": True, "cull_scaling": True}
+
+
+def lod_props(lod=None, kind="component"):
+    """[(Unreal property, value)] that set LOD on a planted grass component (kind "component": UPrimitiveComponent /
+    UInstancedStaticMeshComponent) or on a FoliageType (kind "foliage_type": the cull distances are one Int32Interval
+    there, given as the tuple (start, end) cm; HLOD and reflections have their own names)."""
+    lod = LOD if lod is None else lod
+    start, end = int(lod["cull_start_cm"]), int(lod["cull_end_cm"])
+    if not 0 <= start <= end:
+        raise ValueError("cull distances %s-%s cm" % (start, end))
+    out = [("cast_shadow", bool(lod["shadow"])),
+           ("affect_distance_field_lighting", bool(lod["distance_field"])),
+           ("affect_dynamic_indirect_lighting", bool(lod["lumen"])),
+           ("visible_in_ray_tracing", bool(lod["ray_tracing"])),
+           ("evaluate_world_position_offset", bool(lod["wpo"])),
+           ("world_position_offset_disable_distance", int(lod["wpo_off_cm"]))]
+    if kind == "foliage_type":
+        return out + [("visible_in_reflections", bool(lod["ray_tracing"])), ("include_in_hlod", bool(lod["hlod"])),
+                      ("enable_density_scaling", bool(lod.get("density_scaling", True))),
+                      ("enable_cull_distance_scaling", bool(lod.get("cull_scaling", True))),
+                      ("cull_distance", (start, end))]
+    if kind == "component":
+        return out + [("visible_in_reflection_captures", bool(lod["ray_tracing"])),
+                      ("instance_start_cull_distance", start), ("instance_end_cull_distance", end)]
+    raise ValueError(kind)
+
+
+def lod_text(lod=None):
+    """One line for the logs."""
+    lod = LOD if lod is None else lod
+    off = [k for k in ("shadow", "ray_tracing", "distance_field", "lumen", "wpo", "hlod") if not lod.get(k)]
+    on = [k for k in ("shadow", "ray_tracing", "distance_field", "lumen", "wpo", "hlod") if lod.get(k)]
+    return "culled %.0f-%.0f m; off: %s%s" % (lod["cull_start_cm"] / 100.0, lod["cull_end_cm"] / 100.0,
+                                             ", ".join(off) or "-", ("; on: " + ", ".join(on)) if on else "")
 
 
 def _usable(name, entry):
