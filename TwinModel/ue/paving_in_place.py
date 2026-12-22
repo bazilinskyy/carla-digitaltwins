@@ -538,7 +538,9 @@ def phase_editor(args):
         state["reimport"] = k + 1
         save()
     pa = pieces["assets"]
-    pchunks = [pa[i:i + args.chunk] for i in range(0, len(pa), args.chunk)]
+    # each append opens the level (EhvCity: 27k actors, minutes per load): bigger chunks than the re-imports; the
+    # pieces are imported before the level is opened (bake_level), the fast order
+    pchunks = [pa[i:i + args.append_chunk] for i in range(0, len(pa), args.append_chunk)]
     for k, ch in enumerate(pchunks):
         if k < state.get("append", 0):
             continue
@@ -643,6 +645,7 @@ def main(argv=None):
         a.add_argument("--editor", default=None)
         a.add_argument("--map-root", default=MAP_ROOT)
         a.add_argument("--chunk", type=int, default=400)
+        a.add_argument("--append-chunk", type=int, default=2000)
         a.add_argument("--win", action="store_true")
         a.add_argument("--floor-gb", type=float, default=100.0)
         a.add_argument("--editor-timeout", type=int, default=4 * 3600)
