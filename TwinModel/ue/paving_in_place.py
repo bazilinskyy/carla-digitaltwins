@@ -185,6 +185,12 @@ def phase_cycle(args):
                 log("block %d started (pid %d), %.1f GB available" % (k, running[k].pid, avail_gb()))
                 time.sleep(60)          # the OpenDRIVE read comes first: let it settle before the next
             time.sleep(15)
+            if avail_gb() < args.min_avail_gb / 2:      # never squeeze the machine's other jobs: stop all of ours
+                for q in running.values():
+                    q.terminate()
+                log("under %.1f GB available: every block stopped; run the cycle phase again later" % (
+                    args.min_avail_gb / 2))
+                return 3
             for k, p in list(running.items()):
                 rc = p.poll()
                 if rc is None:
@@ -367,6 +373,11 @@ def editor_run(args, script, sargs, logf, marker):
                                                           for s in sargs])
     cmd = [args.editor, winpath(args.uproject, args.win), "-run=pythonscript", "-script=" + script_line,
            "-unattended", "-nosplash", "-nullrhi", "-nosound", "-stdout", "-FullStdOutLogOutput"]
+    if not args.distance_fields:
+        # no mesh distance-field builds in the commandlet (zehv80, 2026-12-22: a tree whose DDC lacks a level's
+        # distance fields builds one per loaded mesh, and every import waits: 0.2 instead of 32 glb/s); they are
+        # built when the level is next run or cooked
+        cmd.append("-ini:Engine:[/Script/Engine.RendererSettings]:r.GenerateMeshDistanceFields=False")
     env = dict(os.environ, COUPLED_CARLA_MUTE="1", SDL_AUDIODRIVER="dummy")
     t0 = time.time()
     with open(logf, "w") as fh:
@@ -532,7 +543,9 @@ def phase_editor(args):
         state["reimport"] = k + 1
         save()
     pa = pieces["assets"]
-    pchunks = [pa[i:i + args.chunk] for i in range(0, len(pa), args.chunk)]
+    # each append opens the level (EhvCity: 27k actors, minutes per load): bigger chunks than the re-imports; the
+    # pieces are imported before the level is opened (bake_level), the fast order
+    pchunks = [pa[i:i + args.append_chunk] for i in range(0, len(pa), args.append_chunk)]
     for k, ch in enumerate(pchunks):
         if k < state.get("append", 0):
             continue
@@ -637,12 +650,14 @@ def main(argv=None):
         a.add_argument("--editor", default=None)
         a.add_argument("--map-root", default=MAP_ROOT)
         a.add_argument("--chunk", type=int, default=400)
+        a.add_argument("--append-chunk", type=int, default=2000)
         a.add_argument("--win", action="store_true")
         a.add_argument("--floor-gb", type=float, default=100.0)
         a.add_argument("--editor-timeout", type=int, default=4 * 3600)
         a.add_argument("--max-mismatch", type=float, default=0.02)
         a.add_argument("--bbox-cm", type=float, default=5.0)
         a.add_argument("--no-restore", action="store_true")
+        a.add_argument("--distance-fields", action="store_true", help="let the commandlets build mesh distance fields")
     a = sub.add_parser("mapdir")
     a.add_argument("--work", required=True)
     a.add_argument("--coupled-carla", required=True, help="a coupled-carla checkout (for coupledcarla.levelxodr)")

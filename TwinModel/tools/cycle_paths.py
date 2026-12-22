@@ -235,7 +235,10 @@ def _paint_pass(ue, man, region, kinds, key, style, suffix, log, extra=None):
         v = gltf_to_model(g["positions"].astype(float))
         nrm = gltf_to_model(g["normals"].astype(float))
         uv = g["uvs"].astype(float)
-        rest, part, m2 = split_mesh(v, nrm, uv, f, region, prepared=True)
+        loc = local_region(region, v)
+        if loc is None:
+            continue
+        rest, part, m2 = split_mesh(v, nrm, uv, f, loc, prepared=True)
         if len(part[2]) == 0:
             continue
         _backup(ue, a["file"])
@@ -368,6 +371,23 @@ def _side(inter_m2, diff_m2, tri_m2):
         return "red" if inter_m2 >= diff_m2 else "rest"
     return "split"
 
+
+
+def local_region(region, v, margin=1.0):
+    """The region clipped to the box of the vertices v (model metres) plus a margin, prepared: what a mesh is cut
+    against. A city's region (EhvCity: the band along 2,266 cycle paths) is one huge multipolygon, and every
+    triangle across its outline was intersected with all of it (the band pass ran at ~4 meshes/min); the clip gives
+    the same cut, as no triangle of the mesh reaches the box's edge."""
+    import shapely
+    x0, y0 = v[:, 0].min() - margin, v[:, 1].min() - margin
+    x1, y1 = v[:, 0].max() + margin, v[:, 1].max() + margin
+    loc = shapely.clip_by_rect(region, x0, y0, x1, y1)
+    if loc.is_empty:
+        return None
+    if not loc.is_valid:
+        loc = loc.buffer(0)
+    shapely.prepare(loc)
+    return loc
 
 def split_mesh(v, n, uv, f, red, prepared=None):
     """Cut a mesh (model-space vertices v, normals n, uvs, faces f) along the red region.
@@ -546,7 +566,10 @@ def apply(ue: Path, region: str = "NL", xodr=None, bgt=True, log=print, tex_px: 
         v = gltf_to_model(g["positions"].astype(float))
         nrm = gltf_to_model(g["normals"].astype(float))
         uv = g["uvs"].astype(float)
-        rest, redp, m2 = split_mesh(v, nrm, uv, f, paint, prepared=True)
+        loc = local_region(paint, v)
+        if loc is None:
+            continue
+        rest, redp, m2 = split_mesh(v, nrm, uv, f, loc, prepared=True)
         if len(redp[2]) == 0:
             continue
         _backup(ue, a["file"])
