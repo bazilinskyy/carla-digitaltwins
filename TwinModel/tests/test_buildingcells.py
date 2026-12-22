@@ -126,14 +126,12 @@ def test_solid_triangles_leave_out_the_ones_of_no_area():
     assert bc.solid_triangles(pos, faces) == 1
 
 
-def test_in_place_swap_imports_the_cells_before_it_loads_the_level():
-    """ue/split_buildings.py (runs in the editor, not importable here): with a big level's actors loaded every glb
-    import is ~26x slower (EhvCity 2026-12-22: 64 h instead of 2.5 h), so the cell import comes before open_level."""
-    import ast
+def test_in_place_swap_names_the_distance_field_switch():
+    """ue/split_buildings.py (editor Python, not importable here): with distance fields on, every loaded mesh without
+    cached ones builds them first and the imports wait (EhvCity 2026-12-22: 0.2 instead of 32 glb/s), so the swap
+    warns and its usage names the -ini switch that turns them off."""
     src = (Path(__file__).resolve().parents[1] / "ue" / "split_buildings.py").read_text()
-    main = next(n for n in ast.parse(src).body if isinstance(n, ast.FunctionDef) and n.name == "main")
-    calls = {}
-    for node in ast.walk(main):
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-            calls.setdefault(node.func.attr, []).append(node.lineno)
-    assert min(calls["import_meshes"]) < min(calls["open_level"]) < min(calls["spawn"])
+    switch = "-ini:Engine:[/Script/Engine.RendererSettings]:r.GenerateMeshDistanceFields=False"
+    assert src.count(switch) >= 2                     # in the usage and in the warning
+    assert 'get_console_variable_bool_value("r.GenerateMeshDistanceFields")' in src
+

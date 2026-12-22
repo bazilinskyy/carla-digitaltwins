@@ -17,7 +17,13 @@ Editor Python, headless, no other editor on the project (forward slashes in -scr
 
     UnrealEditor-Cmd <CarlaUnreal.uproject> -run=pythonscript \\
         -script="/abs/ue/split_buildings.py --manifest /abs/split/ue/manifest.json --name ShibuyaCrossing \\
-                 [--report /abs/report.json] [--dry-run] [--keep-old] [--force]" -unattended -nullrhi -stdout
+                 [--report /abs/report.json] [--dry-run] [--keep-old] [--force]" -unattended -nullrhi -stdout \
+        -ini:Engine:[/Script/Engine.RendererSettings]:r.GenerateMeshDistanceFields=False
+
+The last option matters on a machine whose derived data cache lacks the level's distance fields: loading the tile
+meshes (and later the level) then starts a distance field build for every one of them, and each import waits behind
+those builds. EhvCity (12.7k tile meshes, 58k cells) on lin5080, 2026-12-22: 0.2 glb/s with distance fields on, 32
+glb/s with them off. The swap needs no distance fields; the first -game start of the level builds them as always.
 
 Prints ``[split_buildings] exit 0`` on success (also in the report).
 """
@@ -95,6 +101,13 @@ def same_geometry(mesh, n, o):
     return None
 
 
+def distance_fields_on():
+    try:
+        return bool(unreal.SystemLibrary.get_console_variable_bool_value("r.GenerateMeshDistanceFields"))
+    except Exception:
+        return False
+
+
 def main(argv):
     ap = argparse.ArgumentParser()
     ap.add_argument("--manifest", required=True, help="split manifest (tools/split_buildings.py)")
@@ -113,6 +126,10 @@ def main(argv):
                     help="only delete the tile mesh assets no saved package uses any more (after a swap)")
     args = ap.parse_args(argv)
     t0 = time.time()
+    if not args.dry_run and distance_fields_on():
+        log("WARNING: r.GenerateMeshDistanceFields is on: every loaded mesh without cached distance fields builds them "
+            "first and the imports wait (EhvCity: 0.2 instead of 32 glb/s); start the commandlet with "
+            "-ini:Engine:[/Script/Engine.RendererSettings]:r.GenerateMeshDistanceFields=False")
     with open(args.manifest) as f:
         man = json.load(f)
     man["_path"] = os.path.abspath(args.manifest)
@@ -176,25 +193,7 @@ def main(argv):
     if (rep["mismatch"] or rep["missing"]) and not args.force:
         log("the split export is not the level's: nothing changed (--force to go on)")
         return finish(3)
-    # 2. the cell meshes, each with its tile mesh's material, BEFORE the level is loaded: with a big level's actors
-    # loaded every import is ~26x slower (EhvCity, 27k actors, lin5080 2026-12-22: 0.25 instead of 6.5 glb/s, so
-    # 64 h instead of 2.5 h for its 58,059 cells)
-    if not args.dry_run and not args.delete_unused:
-        todo = [c for p in old_paths for c in children[p]]
-        paths = B.import_meshes(dict(man, assets=todo), args.mesh_root, args.name, replace=True)
-        if len(paths) != len(todo):
-            log("imported %d of %d cell meshes: nothing placed" % (len(paths), len(todo)))
-            return finish(4)
-        by_asset = {c["asset"]: c for c in todo}
-        for n, path in sorted(paths.items()):
-            c = by_asset[n]
-            mic = mats.get(c["split_from"])
-            mesh = B.load_asset(path)
-            if mic is not None:
-                B.finish_mesh(mesh, mic, c["kind"], nanite=not args.no_nanite)
-            unreal.EditorAssetLibrary.save_asset(path, only_if_is_dirty=False)
-        log("imported and finished %d cell meshes" % len(paths))
-    # 3. the level's actors of those meshes
+    # 2. the level's actors of those meshes
     world = B.open_level("%s/%s/%s" % (args.map_root, args.name, args.name))
     rep["actors_loaded"] = load_all_actors()
     acts = mesh_actors(old_paths.values())
@@ -210,6 +209,21 @@ def main(argv):
             log("--delete-unused: the level still uses %d tile meshes: nothing deleted" % len(acts))
             return finish(4)
         return delete_unused(args, old_paths, rep, finish, 0)
+    # 3. the cell meshes, each with its tile mesh's material
+    todo = [c for p in old_paths for c in children[p]]
+    paths = B.import_meshes(dict(man, assets=todo), args.mesh_root, args.name, replace=True)
+    if len(paths) != len(todo):
+        log("imported %d of %d cell meshes: nothing placed" % (len(paths), len(todo)))
+        return finish(4)
+    by_asset = {c["asset"]: c for c in todo}
+    for n, path in sorted(paths.items()):
+        c = by_asset[n]
+        mic = mats.get(c["split_from"])
+        mesh = B.load_asset(path)
+        if mic is not None:
+            B.finish_mesh(mesh, mic, c["kind"], nanite=not args.no_nanite)
+        unreal.EditorAssetLibrary.save_asset(path, only_if_is_dirty=False)
+    log("imported and finished %d cell meshes" % len(paths))
     # 4. one actor per cell mesh where the tile's actor stood; the tile actors go
     eas = unreal.get_editor_subsystem(unreal.EditorActorSubsystem)
     placed, removed = 0, 0
