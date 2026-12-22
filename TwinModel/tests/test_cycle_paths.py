@@ -233,3 +233,117 @@ def test_polygons_of_nested_results():
     a, b = Polygon([(0, 0), (1, 0), (1, 1)]), Polygon([(2, 0), (3, 0), (3, 1)])
     g = GeometryCollection([LineString([(0, 0), (1, 1)]), MultiPolygon([a, b])])
     assert len(cp._polygons(g)) == 2 and abs(sum(t.size for t in cp._triangles(g)) - 12) == 0
+
+
+def _walk_export(tmp_path):
+    """The test export with a pavement mesh (y 0-4.99) beside the biking lane (y 5-7) of XODR."""
+    ue = _export(tmp_path)
+    man = json.loads((ue / "manifest.json").read_text())
+    bb = _square(ue / "meshes" / "T_walk.glb", 0, 0, 40, 4.99)
+    man["assets"].append({"file": "meshes/T_walk.glb", "asset": "T_walk", "layer": 0, "kind": "sidewalk",
+                          "material": "sidewalk", "semantic": "Sidewalk", "tile": [0, 0], "bbox_ue": bb})
+    (ue / "manifest.json").write_text(json.dumps(man))
+    return ue
+
+
+WALK = [[[(0.0, 1.0), (40.0, 1.0), (40.0, 4.95), (0.0, 4.95), (0.0, 1.0)]]]
+
+
+def _fake_bgt(cp, monkeypatch, asked):
+    def fake(man, cache, log=print, timeout=120, functie="fietspad", surface="gesloten verharding"):
+        asked.append((functie, surface))
+        return WALK if functie == "voetpad" else []
+    monkeypatch.setattr(cp, "fetch_bgt", fake)
+
+
+def test_footway_tiles_are_on_by_default_in_the_netherlands(tmp_path, monkeypatch):
+    """Pavlo, 2026-12-22 ("Turn them on"): the BGT's tiled footways get footway tiles by default in the Netherlands;
+    `--no-footway-tiles` (apply tiles=False) leaves them out; asked only for voetpad with an open surface."""
+    cp = _tool()
+    asked = []
+    _fake_bgt(cp, monkeypatch, asked)
+    ue = _walk_export(tmp_path)
+    rep = cp.apply(ue, "NL", tmp_path / "m.xodr", log=lambda *_: None, tex_px=64)
+    assert rep["footway"]["tiles_on"] and rep["footway"]["tiles"]["assets"] == 1
+    assert ("voetpad", "open verharding") in asked and ("voetpad", "gesloten verharding") not in asked
+    man = json.loads((ue / "manifest.json").read_text())
+    fw = [a for a in man["assets"] if a.get("footway")]
+    assert len(fw) == 1 and fw[0]["texture"] == cp.FOOT_KEY and cp.FOOT_KEY in man["textures"]
+    v = gltf_to_model(read_glb(ue / fw[0]["file"])["positions"])
+    assert v[:, 1].min() > 1.0 - 1e-6 and v[:, 1].max() < 5.0 - cp.BAND_M + 1e-6 and np.allclose(v[:, 2], 1.0)
+    # off on request
+    rep = cp.apply(ue, "NL", tmp_path / "m.xodr", log=lambda *_: None, tex_px=64, tiles=False)
+    assert not rep["footway"]["tiles_on"] and rep["footway"]["tiles"]["assets"] == 0
+    man = json.loads((ue / "manifest.json").read_text())
+    assert not any(a.get("footway") for a in man["assets"]) and any(a.get("edge_band") for a in man["assets"])
+    # the command line: the default, and the switch
+    calls = []
+    monkeypatch.setattr(cp, "apply", lambda *a, **k: calls.append(k) or {})
+    cp.main([str(ue)])
+    cp.main([str(ue), "--no-footway-tiles"])
+    assert calls[0]["tiles"] is None and calls[1]["tiles"] is False
+
+
+def test_no_footway_tiles_outside_the_netherlands(tmp_path, monkeypatch):
+    cp = _tool()
+    asked = []
+    _fake_bgt(cp, monkeypatch, asked)
+    ue = _walk_export(tmp_path)
+    rep = cp.apply(ue, "ES", tmp_path / "m.xodr", log=lambda *_: None, tex_px=64)
+    assert asked == [] and rep["area_m2"] == 0.0
+    man = json.loads((ue / "manifest.json").read_text())
+    assert not any(a.get("cycle_path") for a in man["assets"])
+
+
+def test_footway_tiles_where_there_is_no_cycle_path(tmp_path, monkeypatch):
+    """A Dutch twin (or part of one) with tiled footways but no cycle path still gets its tiles (no edge band)."""
+    cp = _tool()
+    _fake_bgt(cp, monkeypatch, [])
+    ue = _walk_export(tmp_path)
+    (tmp_path / "m.xodr").write_text(XODR.replace('type="biking"', 'type="shoulder"'))
+    rep = cp.apply(ue, "NL", tmp_path / "m.xodr", log=lambda *_: None, tex_px=64)
+    assert rep["footway"]["tiles"]["assets"] == 1 and not rep["painted_m2"]
+    man = json.loads((ue / "manifest.json").read_text())
+    assert not any(a.get("edge_band") for a in man["assets"]) and cp.KEY not in man["textures"]
+    fw = [a for a in man["assets"] if a.get("footway")][0]
+    v = gltf_to_model(read_glb(ue / fw["file"])["positions"])
+    assert v[:, 1].min() > 1.0 - 1e-6 and v[:, 1].max() < 4.95 + 1e-6
+
+
+def test_only_the_tiled_bgt_footways_are_kept(tmp_path, monkeypatch):
+    """fetch_bgt keeps only the asked surface: voetpad with "open verharding" (tiles, bricks) gets tiles; asphalt or
+    concrete footways ("gesloten verharding") and unpaved ones keep the pavement's own paving; raised ones are left."""
+    import sys
+    import types
+    cp = _tool()
+    x0, y0 = 161000.0, 383000.0          # RD New, Eindhoven
+
+    def sq(dx):
+        return {"type": "Polygon", "coordinates": [[[x0 + dx, y0], [x0 + dx + 10, y0], [x0 + dx + 10, y0 + 3],
+                                                    [x0 + dx, y0 + 3], [x0 + dx, y0]]]}
+    feats = [{"properties": {"functie": "voetpad", "fysiek_voorkomen": "open verharding"}, "geometry": sq(0)},
+             {"properties": {"functie": "voetpad", "fysiek_voorkomen": "gesloten verharding"}, "geometry": sq(20)},
+             {"properties": {"functie": "voetpad", "fysiek_voorkomen": "onverhard"}, "geometry": sq(40)},
+             {"properties": {"functie": "voetpad", "fysiek_voorkomen": "open verharding",
+                             "relatieve_hoogteligging": 1}, "geometry": sq(60)}]
+    seen = []
+
+    class R:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"features": feats, "links": []}
+
+    def get(url, params=None, timeout=None, headers=None):
+        seen.append(params)
+        return R()
+    monkeypatch.setitem(sys.modules, "requests", types.SimpleNamespace(get=get))
+    man = {"geo_reference": "+proj=tmerc +lat_0=51.44 +lon_0=5.48 +k=1 +x_0=0 +y_0=0 +datum=WGS84 +units=m",
+           "bbox_wgs84": [51.43, 5.47, 51.45, 5.49]}
+    polys = cp.fetch_bgt(man, tmp_path / "bgt_footway.json", log=lambda *_: None, functie="voetpad",
+                         surface=cp.FOOT_SURFACE)
+    assert len(polys) == 1 and "functie = 'voetpad'" in seen[0]["filter"]
+    from shapely.geometry import Polygon
+    assert abs(Polygon(polys[0][0]).area - 30.0) < 0.5
+    assert cp.FOOT_SURFACE == "open verharding"

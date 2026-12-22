@@ -24,7 +24,8 @@ Regions: red paths in RED_REGIONS (the Netherlands); elsewhere the tool does not
 Finnish and US cycle lanes are painted lines or plain asphalt). Run after tools/road_paving.py and
 tools/ground_photo.py (it splits their meshes and keeps their UVs); re-running restores from ``cycle_backup/``.
 
-    python tools/cycle_paths.py <build>/ue [--region NL] [--xodr XODR] [--xodr-out OUT] [--restore]
+    python tools/cycle_paths.py <build>/ue [--region NL] [--xodr XODR] [--xodr-out OUT] [--no-footway-tiles]
+                                [--restore]
 """
 from __future__ import annotations
 
@@ -132,11 +133,16 @@ CARRIAGEWAY_KINDS = ("drivable", "parking")
 # edge between path and footway, so walkers seemed to share the path and a sign standing on the real verge looked
 # mid-walkway (Pavlo's review of twin_eindhoven; signals77: the E1 sign is 0.3 m past the red's outer edge). Now a
 # light concrete edge band (opsluitband) runs along every edge of the red that is not a car lane, cut into the
-# surface meshes like the red (never on the carriageway meshes). Optionally (--footway-tiles) the BGT's tiled
-# footways (wegdeel voetpad, open verharding) are painted as 30 x 30 cm footway tiles too.
+# surface meshes like the red (never on the carriageway meshes). The BGT's tiled footways (wegdeel voetpad, open
+# verharding) are painted as 30 x 30 cm footway tiles too (default in FOOTWAY_TILE_REGIONS; --no-footway-tiles).
 BAND_M = 0.12           # edge band width (an opsluitband is 10-12 cm)
 FOOT_KINDS = ("sidewalk", "island", "verge", "ground", "groundplane")
 FOOT_STYLE, BAND_STYLE = "tiles", "concrete_band"
+# Footway tiles are on by default where the data says which footways are tiled: the Dutch BGT (wegdeel voetpad,
+# fysiek voorkomen "open verharding" = tiles or bricks; "gesloten verharding" = asphalt or concrete, left as it is).
+# Pavlo, 2026-12-22 ("Turn them on"), once tiles80 had closed their cut-edge gaps. --no-footway-tiles: off.
+FOOTWAY_TILE_REGIONS = {"NL"}
+FOOT_SURFACE = "open verharding"
 FOOT_KEY, BAND_KEY = f"paving_{FOOT_STYLE}", f"paving_{BAND_STYLE}"
 
 
@@ -145,15 +151,19 @@ def footway_regions(walk_polys, red, xodr=None):
     tiles on the BGT footways beyond it; neither on the OpenDRIVE's car lanes. Either may be None."""
     from shapely.geometry import Polygon
     from shapely.ops import unary_union
-    if red is None or red.is_empty:
+    no_red = red is None or red.is_empty
+    if no_red and not walk_polys:
         return None, None
     cars = None
     if xodr:
         road_list = xodrlanes.roads(xodr)
         if road_list is not None:
             cars = xodrlanes.lane_union(xodr, CAR_LANES, road_list=road_list)
-    halo = red.buffer(BAND_M, join_style=2)
-    band = halo.difference(red)
+    if no_red:      # footways but no cycle path here: tiles, no band
+        halo, band = None, None
+    else:
+        halo = red.buffer(BAND_M, join_style=2)
+        band = halo.difference(red)
     walk = []
     for rings in walk_polys or []:
         try:
@@ -162,10 +172,13 @@ def footway_regions(walk_polys, red, xodr=None):
             continue
         if not p.is_empty and p.area > 0.5:
             walk.append(p)
-    foot = unary_union(walk).difference(halo) if walk else None
+    foot = None
+    if walk:
+        foot = unary_union(walk)
+        foot = foot.difference(halo) if halo is not None else foot
     if cars is not None and not cars.is_empty:
         cb = cars.buffer(0.02)
-        band = band.difference(cb)
+        band = band.difference(cb) if band is not None else None
         foot = foot.difference(cb) if foot is not None else None
     band = band.buffer(0) if band is not None and not band.is_empty else None
     foot = foot.buffer(0) if foot is not None and not foot.is_empty else None
@@ -455,8 +468,11 @@ def restore(ue: Path) -> bool:
 
 
 def apply(ue: Path, region: str = "NL", xodr=None, bgt=True, log=print, tex_px: int = 2048,
-          band: bool = True, tiles: bool = False) -> dict:
+          band: bool = True, tiles=None) -> dict:
+    """tiles: footway tiles on the BGT's tiled footways; None = the region's default (on in FOOTWAY_TILE_REGIONS)."""
     ue = Path(ue)
+    if tiles is None:
+        tiles = region.upper() in FOOTWAY_TILE_REGIONS
     restore(ue)
     mp = ue / "manifest.json"
     man = json.loads(mp.read_text())
@@ -471,18 +487,20 @@ def apply(ue: Path, region: str = "NL", xodr=None, bgt=True, log=print, tex_px: 
             log(f"cycle paths: BGT unavailable ({exc}); the OpenDRIVE's biking lanes only")
     red, where = red_region(polys, xodr, log)
     red_cw, _ = red_region(polys, xodr, log, carriageway=True)
-    if red is None or red.is_empty:
+    no_red = red is None or red.is_empty
+    if no_red and not tiles:
         log("cycle paths: none")
         return {"area_m2": 0.0, "region": region, **where}
     import shapely
-    shapely.prepare(red)
+    if not no_red:
+        shapely.prepare(red)
     if red_cw is not None:
         shapely.prepare(red_cw)
     (ue / BACKUP).mkdir(exist_ok=True)
     shutil.copy2(mp, ue / BACKUP / "manifest.json")
-    rx0, ry0, rx1, ry1 = red.bounds
+    rx0, ry0, rx1, ry1 = red.bounds if not no_red else (0.0, 0.0, -1.0, -1.0)
     new_assets, area, t0 = [], {}, time.time()
-    for a in [a for a in man["assets"] if a["kind"] in TARGET_KINDS]:
+    for a in [a for a in man["assets"] if a["kind"] in TARGET_KINDS] if not no_red else []:
         paint = red_cw if a["kind"] in CARRIAGEWAY_KINDS else red
         if paint is None:
             continue
@@ -523,11 +541,11 @@ def apply(ue: Path, region: str = "NL", xodr=None, bgt=True, log=print, tex_px: 
         a.update(vertices=int(len(rv)), triangles=int(len(rf)), bbox_ue=bbox)
         area[a["kind"]] = area.get(a["kind"], 0.0) + m2
     foot_report = {}
-    if (band or tiles) and new_assets:
+    if (band and new_assets) or tiles:
         walk = []
         if tiles and bgt and region.upper() == "NL":
             try:
-                walk = fetch_bgt(man, ue / "bgt_footway.json", log, functie="voetpad", surface="open verharding")
+                walk = fetch_bgt(man, ue / "bgt_footway.json", log, functie="voetpad", surface=FOOT_SURFACE)
             except Exception as exc:  # noqa: BLE001
                 log(f"cycle paths: BGT footways unavailable ({exc}); the edge band only")
         band_reg, foot = footway_regions(walk, red, xodr)
@@ -542,19 +560,22 @@ def apply(ue: Path, region: str = "NL", xodr=None, bgt=True, log=print, tex_px: 
                                                                            tex_px)
             foot_report[style] = {"assets": len(got), "m2": round(sum(m2.values()), 1)}
         foot_report["bgt_footways"] = len(walk)
+    foot_report["tiles_on"] = bool(tiles)
+    n_walk = foot_report.get("bgt_footways", 0)
     man["assets"].extend(new_assets)
-    if new_assets:
+    if any(x.get("texture") == KEY for x in new_assets):
         man.setdefault("textures", {})[KEY] = paving_textures.write(STYLE, ue / "textures", man["name"], tex_px)
     report = {"region": region, **where, "painted_m2": {k: round(x, 1) for k, x in sorted(area.items())},
               "assets": len(new_assets), "seconds": round(time.time() - t0, 1), "footway": foot_report}
     man["cycle_paths"] = {"version": 1, "report": report, "files": [x["file"] for x in new_assets],
-                          "credit": [BGT_CREDIT] if where.get("bgt") else []}
+                          "credit": [BGT_CREDIT] if where.get("bgt") or n_walk else []}
     mp.write_text(json.dumps(man, indent=1))
-    if where.get("bgt"):
+    if where.get("bgt") or n_walk:
         att = ue / (man.get("attribution") or "ATTRIBUTION.md")
         if att.exists() and BGT_CREDIT not in att.read_text(encoding="utf-8"):
+            what = "Red cycle paths and footway tiles" if n_walk else "Red cycle paths"
             with att.open("a", encoding="utf-8") as fh:
-                fh.write(f"\n- Red cycle paths: {BGT_CREDIT}, wegdeel fietspad (tools/cycle_paths.py)\n")
+                fh.write(f"\n- {what}: {BGT_CREDIT}, wegdeel fietspad/voetpad (tools/cycle_paths.py)\n")
     log(f"cycle paths: {report}")
     return report
 
@@ -585,9 +606,12 @@ def main(argv=None):
     ap.add_argument("--xodr-out", help="write a copy of --xodr with red_asphalt in its twinPaving header")
     ap.add_argument("--no-bgt", action="store_true")
     ap.add_argument("--no-edge-band", action="store_true", help="no concrete edge band along the red")
-    ap.add_argument("--footway-tiles", action="store_true",
-                    help="also paint the BGT's tiled footways (voetpad) as footway tiles (off: over a whole city they "
-                         "replace the pavements' own paving, EhvCentre 380,000 m2 of meshes, 11 min)")
+    ft = ap.add_mutually_exclusive_group()
+    ft.add_argument("--footway-tiles", dest="footway_tiles", action="store_true", default=None,
+                    help="paint the BGT's tiled footways (voetpad, open verharding) as footway tiles (the default in "
+                         "the Netherlands; EhvCentre +250 assets, about +12 min)")
+    ft.add_argument("--no-footway-tiles", dest="footway_tiles", action="store_false",
+                    help="no footway tiles: the footways keep the pavement's own paving")
     ap.add_argument("--restore", action="store_true")
     args = ap.parse_args(argv)
     ue = Path(args.ue)
@@ -597,7 +621,7 @@ def main(argv=None):
     man = json.loads((ue / "manifest.json").read_text())
     region = (args.region or man.get("country") or "").upper()
     rep = apply(ue, region, args.xodr, bgt=not args.no_bgt, band=not args.no_edge_band, tiles=args.footway_tiles)
-    if args.xodr and args.xodr_out and rep.get("assets"):
+    if args.xodr and args.xodr_out and rep.get("painted_m2"):     # red painted (footway tiles alone: no mark)
         print("twinPaving: " + mark_xodr(Path(args.xodr), Path(args.xodr_out)))
     return 0
 
