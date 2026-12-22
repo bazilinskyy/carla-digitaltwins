@@ -73,7 +73,8 @@ def md5(path, n=1 << 20):
 
 def link_copy(src: Path, dst: Path):
     """dst = src with the mesh files (meshes/**/*.glb, which the cycle step only ever replaces, never writes into)
-    hard-linked and every other file copied (manifest, ATTRIBUTION.md is appended to, caches)."""
+    and the textures it never writes (all but *_paving_*: paving_textures saves those in place) hard-linked, and
+    every other file copied (manifest, ATTRIBUTION.md is appended to, caches)."""
     if dst.exists():
         shutil.rmtree(dst)
     for root, dirs, files in os.walk(src):
@@ -84,7 +85,8 @@ def link_copy(src: Path, dst: Path):
         (dst / rel).mkdir(parents=True, exist_ok=True)
         for f in files:
             s, d = r / f, dst / rel / f
-            if rel.parts and rel.parts[0] == "meshes" and f.endswith(".glb"):
+            if rel.parts and ((rel.parts[0] == "meshes" and f.endswith(".glb"))
+                              or (rel.parts[0] == "textures" and "_paving_" not in f)):
                 os.link(s, d)
             else:
                 shutil.copy2(s, d)
