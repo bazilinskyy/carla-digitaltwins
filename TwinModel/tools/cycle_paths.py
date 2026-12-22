@@ -69,12 +69,14 @@ def _model_proj(man: dict) -> str:
 
 
 def fetch_bgt(man: dict, cache: Path, log=print, timeout=120, functie: str = "fietspad",
-              surface: str = "gesloten verharding") -> list:
+              surface: str = "gesloten verharding", with_plus: bool = False):
     """The BGT's road parts of one function and surface over the twin's box (default: the closed-surface cycle
-    paths): [ring, ...] in the model frame (cached)."""
-    if cache.exists():
-        data = json.loads(cache.read_text())
-    else:
+    paths): [ring, ...] in the model frame (cached). With ``with_plus`` also each polygon's finer surface
+    (``plus_fysiek_voorkomen``: "gebakken klinkers", "tegels", ..., or None): (rings, plus)."""
+    data = json.loads(cache.read_text()) if cache.exists() else None
+    if data is not None and with_plus and data.get("version", 1) < 2:
+        data = None             # an older cache without the finer surface: fetch again
+    if data is None:
         import requests
         from pyproj import Transformer
         s, w, n, e = man["bbox_wgs84"]
@@ -97,7 +99,7 @@ def fetch_bgt(man: dict, cache: Path, log=print, timeout=120, functie: str = "fi
             url = next((lk["href"] for lk in page.get("links", []) if lk.get("rel") == "next"), None)
             params = None
         to_ll = Transformer.from_crs("EPSG:28992", "EPSG:4326", always_xy=True)
-        rings = []
+        rings, plus = [], []
         for f in feats:
             p, g = f.get("properties") or {}, f.get("geometry")
             if g is None or (p.get("relatieve_hoogteligging") or 0) != 0:
@@ -112,7 +114,9 @@ def fetch_bgt(man: dict, cache: Path, log=print, timeout=120, functie: str = "fi
                     lon, lat = to_ll.transform([c[0] for c in ring], [c[1] for c in ring])
                     out.append([[round(a, 7), round(b, 7)] for a, b in zip(lon, lat)])
                 rings.append(out)
-        data = {"version": 1, "fetched": time.strftime("%Y-%m-%d"), "source": BGT_CREDIT, "polygons": rings}
+                plus.append(p.get("plus_fysiek_voorkomen") or None)
+        data = {"version": 2, "fetched": time.strftime("%Y-%m-%d"), "source": BGT_CREDIT, "polygons": rings,
+                "plus": plus}
         cache.write_text(json.dumps(data, separators=(",", ":")))
         log(f"cycle paths: BGT {len(rings)} {functie} polygons ({surface}) fetched")
     from pyproj import Transformer
@@ -124,6 +128,8 @@ def fetch_bgt(man: dict, cache: Path, log=print, timeout=120, functie: str = "fi
             xs, ys = tr.transform([c[0] for c in ring], [c[1] for c in ring])
             rr.append(list(zip(xs, ys)))
         out.append(rr)
+    if with_plus:
+        return out, list(data.get("plus") or [None] * len(out))
     return out
 
 
@@ -143,46 +149,67 @@ FOOT_STYLE, BAND_STYLE = "tiles", "concrete_band"
 # Pavlo, 2026-12-22 ("Turn them on"), once tiles80 had closed their cut-edge gaps. --no-footway-tiles: off.
 FOOTWAY_TILE_REGIONS = {"NL"}
 FOOT_SURFACE = "open verharding"
+# The BGT's finer surface of a tiled footway (plus_fysiek_voorkomen) picks its paving: brick footways (gebakken
+# klinkers: Delft's are 57 % of its tiled footway area) get the clinker paving of the brick streets (road_paving),
+# concrete paving blocks the grey pavers; tiles, decorative paving (sierbestrating) and footways without a finer value
+# (Eindhoven records none) the 30 x 30 cm tiles. (tiles80, 2026-12-22)
+FOOT_STYLE_OF_PLUS = {"gebakken klinkers": "clinker", "betonstraatstenen": "pavers"}
+FOOT_SUFFIX = {"tiles": "fw", "clinker": "fwk", "pavers": "fwp"}
+
+
+def foot_style(plus) -> str:
+    return FOOT_STYLE_OF_PLUS.get((plus or "").strip().lower(), FOOT_STYLE)
 FOOT_KEY, BAND_KEY = f"paving_{FOOT_STYLE}", f"paving_{BAND_STYLE}"
 
 
 def footway_regions(walk_polys, red, xodr=None):
     """(edge band, footway tiles) to paint beside the red region: the band BAND_M wide along the red's edges, the
     tiles on the BGT footways beyond it; neither on the OpenDRIVE's car lanes. Either may be None."""
+    band, by = footway_regions_by_style({FOOT_STYLE: walk_polys or []}, red, xodr)
+    return band, by.get(FOOT_STYLE)
+
+
+def footway_regions_by_style(groups, red, xodr=None):
+    """(edge band, {style: footway region}) for footway polygons grouped by paving style (see footway_regions)."""
     from shapely.geometry import Polygon
     from shapely.ops import unary_union
+    walk_polys = [r for g in groups.values() for r in g]
     no_red = red is None or red.is_empty
     if no_red and not walk_polys:
-        return None, None
+        return None, {}
     cars = None
     if xodr:
         road_list = xodrlanes.roads(xodr)
         if road_list is not None:
             cars = xodrlanes.lane_union(xodr, CAR_LANES, road_list=road_list)
-    if no_red:      # footways but no cycle path here: tiles, no band
+    if no_red:
         halo, band = None, None
     else:
         halo = red.buffer(BAND_M, join_style=2)
         band = halo.difference(red)
-    walk = []
-    for rings in walk_polys or []:
-        try:
-            p = Polygon(rings[0], rings[1:]).buffer(0)
-        except Exception:  # noqa: BLE001
+    cb = cars.buffer(0.02) if cars is not None and not cars.is_empty else None
+    if band is not None and cb is not None:
+        band = band.difference(cb)
+    band = band.buffer(0) if band is not None and not band.is_empty else None
+    out = {}
+    for style, polys in groups.items():
+        walk = []
+        for rings in polys or []:
+            try:
+                p = Polygon(rings[0], rings[1:]).buffer(0)
+            except Exception:  # noqa: BLE001
+                continue
+            if not p.is_empty and p.area > 0.5:
+                walk.append(p)
+        if not walk:
             continue
-        if not p.is_empty and p.area > 0.5:
-            walk.append(p)
-    foot = None
-    if walk:
         foot = unary_union(walk)
         foot = foot.difference(halo) if halo is not None else foot
-    if cars is not None and not cars.is_empty:
-        cb = cars.buffer(0.02)
-        band = band.difference(cb) if band is not None else None
-        foot = foot.difference(cb) if foot is not None else None
-    band = band.buffer(0) if band is not None and not band.is_empty else None
-    foot = foot.buffer(0) if foot is not None and not foot.is_empty else None
-    return band, foot
+        foot = foot.difference(cb) if cb is not None else foot
+        foot = foot.buffer(0)
+        if not foot.is_empty:
+            out[style] = foot
+    return band, out
 
 
 def _paint_pass(ue, man, region, kinds, key, style, suffix, log, extra=None):
@@ -542,17 +569,25 @@ def apply(ue: Path, region: str = "NL", xodr=None, bgt=True, log=print, tex_px: 
         area[a["kind"]] = area.get(a["kind"], 0.0) + m2
     foot_report = {}
     if (band and new_assets) or tiles:
-        walk = []
+        walk, plus = [], []
         if tiles and bgt and region.upper() == "NL":
             try:
-                walk = fetch_bgt(man, ue / "bgt_footway.json", log, functie="voetpad", surface=FOOT_SURFACE)
+                walk, plus = fetch_bgt(man, ue / "bgt_footway.json", log, functie="voetpad", surface=FOOT_SURFACE,
+                                       with_plus=True)
             except Exception as exc:  # noqa: BLE001
                 log(f"cycle paths: BGT footways unavailable ({exc}); the edge band only")
-        band_reg, foot = footway_regions(walk, red, xodr)
-        for reg, key, style, suffix, extra in ((band_reg if band else None, BAND_KEY, BAND_STYLE, "eb",
-                                                {"edge_band": True}),
-                                               (foot if tiles else None, FOOT_KEY, FOOT_STYLE, "fw",
-                                                {"footway": True})):
+        groups = {}
+        for rings, pl in zip(walk, plus):
+            groups.setdefault(foot_style(pl), []).append(rings)
+        band_reg, feet = footway_regions_by_style(groups, red, xodr)
+        passes = [(band_reg if band else None, BAND_KEY, BAND_STYLE, "eb", {"edge_band": True})]
+        for style in sorted(feet):
+            passes.append((feet[style] if tiles else None, f"paving_{style}", style, FOOT_SUFFIX[style],
+                           {"footway": True}))
+        if FOOT_STYLE not in feet:          # (the report always has a tiles entry)
+            passes.append((None, FOOT_KEY, FOOT_STYLE, "fw", {"footway": True}))
+        foot_report["footway_styles"] = {st: len(g) for st, g in sorted(groups.items())}
+        for reg, key, style, suffix, extra in passes:
             got, m2 = _paint_pass(ue, man, reg, FOOT_KINDS, key, style, suffix, log, extra)
             if got:
                 new_assets += got

@@ -249,10 +249,14 @@ def _walk_export(tmp_path):
 WALK = [[[(0.0, 1.0), (40.0, 1.0), (40.0, 4.95), (0.0, 4.95), (0.0, 1.0)]]]
 
 
-def _fake_bgt(cp, monkeypatch, asked):
-    def fake(man, cache, log=print, timeout=120, functie="fietspad", surface="gesloten verharding"):
+def _fake_bgt(cp, monkeypatch, asked, walk=None, plus=None):
+    walk = WALK if walk is None else walk
+    plus = [None] * len(walk) if plus is None else plus
+
+    def fake(man, cache, log=print, timeout=120, functie="fietspad", surface="gesloten verharding", with_plus=False):
         asked.append((functie, surface))
-        return WALK if functie == "voetpad" else []
+        w = walk if functie == "voetpad" else []
+        return (w, plus if functie == "voetpad" else []) if with_plus else w
     monkeypatch.setattr(cp, "fetch_bgt", fake)
 
 
@@ -344,6 +348,43 @@ def test_only_the_tiled_bgt_footways_are_kept(tmp_path, monkeypatch):
     polys = cp.fetch_bgt(man, tmp_path / "bgt_footway.json", log=lambda *_: None, functie="voetpad",
                          surface=cp.FOOT_SURFACE)
     assert len(polys) == 1 and "functie = 'voetpad'" in seen[0]["filter"]
+    # the finer surface comes along (cache version 2); an old cache without it is fetched again
+    feats[0]["properties"]["plus_fysiek_voorkomen"] = "gebakken klinkers"
+    polys, plus = cp.fetch_bgt(man, tmp_path / "bgt_footway.json", log=lambda *_: None, functie="voetpad",
+                               surface=cp.FOOT_SURFACE, with_plus=True)
+    assert plus == [None] and len(seen) == 1                       # from the cache made above
+    old = json.loads((tmp_path / "bgt_footway.json").read_text())
+    old.pop("plus"); old["version"] = 1
+    (tmp_path / "bgt_footway.json").write_text(json.dumps(old))
+    polys, plus = cp.fetch_bgt(man, tmp_path / "bgt_footway.json", log=lambda *_: None, functie="voetpad",
+                               surface=cp.FOOT_SURFACE, with_plus=True)
+    assert plus == ["gebakken klinkers"] and len(seen) == 2 and len(polys) == 1
     from shapely.geometry import Polygon
     assert abs(Polygon(polys[0][0]).area - 30.0) < 0.5
     assert cp.FOOT_SURFACE == "open verharding"
+
+
+def test_brick_footways_get_the_clinker_paving_and_tiles_the_rest(tmp_path, monkeypatch):
+    """The BGT's finer surface (plus_fysiek_voorkomen) picks the footway's paving: gebakken klinkers -> the brick
+    streets' clinker, betonstraatstenen -> grey pavers, tegels / sierbestrating / no value -> 30 x 30 cm tiles."""
+    cp = _tool()
+    assert cp.foot_style("gebakken klinkers") == "clinker" and cp.foot_style("Betonstraatstenen") == "pavers"
+    assert cp.foot_style("tegels") == cp.foot_style(None) == cp.foot_style("sierbestrating") == "tiles"
+    walk = [[[(0.0, 1.0), (20.0, 1.0), (20.0, 4.95), (0.0, 4.95), (0.0, 1.0)]],
+            [[(20.0, 1.0), (40.0, 1.0), (40.0, 4.95), (20.0, 4.95), (20.0, 1.0)]]]
+    _fake_bgt(cp, monkeypatch, [], walk=walk, plus=["gebakken klinkers", None])
+    ue = _walk_export(tmp_path)
+    rep = cp.apply(ue, "NL", tmp_path / "m.xodr", log=lambda *_: None, tex_px=64)
+    assert rep["footway"]["footway_styles"] == {"clinker": 1, "tiles": 1}
+    assert rep["footway"]["clinker"]["assets"] == 1 and rep["footway"]["tiles"]["assets"] == 1
+    man = json.loads((ue / "manifest.json").read_text())
+    fw = {a["texture"]: a for a in man["assets"] if a.get("footway")}
+    assert set(fw) == {"paving_clinker", cp.FOOT_KEY} and "paving_clinker" in man["textures"]
+    vk = gltf_to_model(read_glb(ue / fw["paving_clinker"]["file"])["positions"])
+    vt = gltf_to_model(read_glb(ue / fw[cp.FOOT_KEY]["file"])["positions"])
+    assert vk[:, 0].max() < 20.0 + 1e-6 and vt[:, 0].min() > 20.0 - 1e-6
+    assert fw["paving_clinker"]["asset"].endswith("_fwk") and fw[cp.FOOT_KEY]["asset"].endswith("_fw")
+    # a re-run restores first: the same pieces again, nothing doubled
+    cp.apply(ue, "NL", tmp_path / "m.xodr", log=lambda *_: None, tex_px=64)
+    man = json.loads((ue / "manifest.json").read_text())
+    assert sum(1 for a in man["assets"] if a.get("footway")) == 2
