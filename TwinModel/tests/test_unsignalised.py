@@ -235,3 +235,44 @@ def test_us_all_way_stop_picks_the_mutcd_plate(tmp_path):
     assert profiles.PROFILES["us_urban"].junction.unsignalised_control == "all_way_stop"
     assert profiles.PROFILES["eu_dense"].junction.unsignalised_control == "minor_yield"
     assert profiles.PROFILES["us_suburban"].signal_country == "US"
+
+
+def _split_east_arm(signal_m, split_m):
+    """The crossing with a dual carriageway as its eastern arm whose halves are joined split_m east of the centre by
+    a closed median link (access=no, not driven: TUeCampus j69), a pass-through junction where every lane goes
+    straight on, and a traffic_signals node signal_m east of the centre on the westbound half (the crossing's stop
+    line)."""
+    m_lon = 111320.0 * 0.7547      # m per degree of longitude at 41 deg N
+    m_lat = 111320.0
+    off = 6.0 / m_lat              # the westbound half 6 m north of the eastbound one
+    x = lambda m: m / m_lon
+    els = [_node(1, 0.0, -D * 0.8), _node(2, 0.0, 0.0), _node(4, -D * 0.8, 0.0), _node(5, D * 0.8, 0.0),
+           _node(7, 0.0, x(split_m)), _node(3, 0.0, D * 0.8),                       # eastbound half
+           _node(17, off, x(split_m)), _node(13, off, D * 0.8),                     # westbound half
+           _node(8, off, x(signal_m), {"highway": "traffic_signals"})]
+    one = dict(PRIMARY, oneway="yes")
+    els += [_way(100, [1, 2], PRIMARY), _way(200, [4, 2, 5], RESIDENTIAL),
+            _way(101, [2, 7], one), _way(102, [7, 3], dict(one, lanes="3")),
+            _way(103, [13, 17], dict(one, lanes="3")), _way(104, [17, 8, 2], one),
+            _way(105, [7, 17], {"highway": "residential", "access": "no"})]
+    return parse_osm({"elements": els})
+
+
+@pytest.mark.parametrize("profile", ["eu_dense", "nl_urban", "us_urban"])
+def test_a_pass_through_junction_borrows_no_lights_from_the_junction_beside_it(profile):
+    """The signal node belongs to the crossing (nearer it): the split beyond it, within the signal search reach,
+    has nothing to signal and gets no lights (TUeCampus j69 had a second set 32 m before j66's)."""
+    reach = profiles.by_name(profile).junction.signal_search_m
+    m = _build(_split_east_arm(0.35 * reach, 1.2 * reach), profile)
+    lit = {s.tags.get("junction_id") for s in m.signals if s.kind.startswith("traffic_light")}
+    split = [j for j in {r.junction_id for r in m.roads if r.junction_id} if j not in lit]
+    assert len(lit) == 1, (lit, m.metadata["lanegraph"].get("pass_through_lights_skipped"))
+    assert m.metadata["lanegraph"].get("pass_through_lights_skipped") == 1, split
+
+
+def test_a_pass_through_junction_nearest_a_signal_node_keeps_its_light():
+    """A light standing at the split itself (a signalised mid-block crossing there) is still the split's."""
+    reach = profiles.by_name("eu_dense").junction.signal_search_m
+    m = _build(_split_east_arm(1.1 * reach, 1.2 * reach), "eu_dense")
+    lit = {s.tags.get("junction_id") for s in m.signals if s.kind.startswith("traffic_light")}
+    assert len(lit) == 1 and not m.metadata["lanegraph"].get("pass_through_lights_skipped")
