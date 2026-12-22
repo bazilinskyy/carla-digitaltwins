@@ -345,7 +345,11 @@ height of the level's own ground tile under it (a line trace, else the plane of 
 commandlet's traces miss a World Partition level's tiles: round 77 used the nearest vertices and left half of
 Salamanca's points out; none where something else is above the ground); `--off` removes
 them, `--info` lists the meshes and their colours. The instances live in the level (World Partition: one foliage
-actor per grid cell), so a rebake drops them: run it again after one.
+actor per grid cell), so a rebake drops them: run it again after one. The points must come from an export with the same
+ground as the level: water bodies (the twin's water step) are cut out of the ground plates and the slab, and an older
+export without them put 43 % of ZurichHB's points in the Limmat and Sihl, where the planting finds no ground
+(green river water reads as lawn in the aerial photo; 2026-12-22). `twin_grass.py` warns when over 5 % of the
+points miss the level's ground; then re-export the twin from its `.twin` model and scatter again.
 
 **Holes in a lawn (2026-12-13, `LAWN_VERSION` 5).** Pale specks the lawn mask left out (sun flecks and inpainted
 tree crowns in the aerial photo) showed as soft white blotches on TU/e's lawns: the round-77 fill took a hole as

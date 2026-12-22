@@ -637,8 +637,10 @@ def plant(name, points_file):
         _log("%s: first hits that were not ground: %s" % (name, SEEN))
     if n_miss > 0.05 * max(n_pts, 1):
         unreal.log_warning("[twin_grass] %s: %.0f %% of the points have no ground mesh under them: the level's ground "
-                           "differs from the export the points came from (its lawn is drawn only on its ground meshes, "
-                           "so nothing visible is lost; regenerate the points from the level's own export)"
+                           "differs from the export the points came from, e.g. an export made before the water step "
+                           "cut rivers out of the ground (ZurichHB 2026-12-22: 43 %% of the points lay in the Limmat "
+                           "and Sihl). Its lawn is drawn only on its ground meshes, so nothing visible is lost; "
+                           "regenerate the points from a fresh export of the level's own twin model (water on)"
                            % (name, 100.0 * n_miss / n_pts))
     _save()
     _log("%s: %d grass tufts planted at %d of %d points (%d cells traced, %d points not over the ground; "
