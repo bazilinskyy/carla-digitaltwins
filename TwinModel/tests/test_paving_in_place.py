@@ -1,0 +1,148 @@
+"""ue/paving_in_place.py: the cycle step into a baked level in place (its host-side parts)."""
+import importlib.util
+import json
+from pathlib import Path
+
+from twinmodel.export.ue import read_glb
+
+from tests.test_cycle_paths import XODR, _square
+
+TOOL = Path(__file__).resolve().parents[1] / "ue" / "paving_in_place.py"
+
+
+def _tool():
+    spec = importlib.util.spec_from_file_location("paving_in_place_tool", TOOL)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _export(tmp_path):
+    """Two tile columns: a road and a pavement in each (x 0-20 tile 0, x 20-40 tile 1), the biking lane of XODR
+    (y 5-7) across both."""
+    ue = tmp_path / "ue"
+    (ue / "meshes").mkdir(parents=True)
+    assets = []
+    for t, (x0, x1) in enumerate(((0, 20), (20, 40))):
+        for kind, sem, y0, y1 in (("drivable", "Road", 5, 20), ("sidewalk", "Sidewalk", 0, 4.99)):
+            n = "T_%s_%d" % (kind, t)
+            bb = _square(ue / "meshes" / (n + ".glb"), x0, y0, x1, y1)
+            assets.append({"file": "meshes/%s.glb" % n, "asset": n, "layer": 0, "kind": kind, "material": kind,
+                           "semantic": sem, "tile": [t, 0], "bbox_ue": bb})
+    bb = _square(ue / "meshes" / "T_building.glb", 0, 30, 5, 35)
+    assets.append({"file": "meshes/T_building.glb", "asset": "T_building", "layer": 0, "kind": "building",
+                   "material": "building", "semantic": "Building", "tile": [0, 0], "bbox_ue": bb})
+    man = {"name": "T", "country": "NL", "geo_reference": "+proj=tmerc +lat_0=51.4 +lon_0=5.4 +k=1 +x_0=0 +y_0=0",
+           "bbox_wgs84": [51.39, 5.39, 51.41, 5.41], "textures": {}, "spawn_points": [], "assets": assets}
+    (ue / "manifest.json").write_text(json.dumps(man))
+    (ue / "ATTRIBUTION.md").write_text("# T\n")
+    (tmp_path / "m.xodr").write_bytes(XODR.replace("\n", "\r\n").encode())
+    return ue
+
+
+WALK = [[[(0.0, 1.0), (40.0, 1.0), (40.0, 4.95), (0.0, 4.95), (0.0, 1.0)]]]
+
+
+def _fake_bgt(cp, monkeypatch):
+    def fake(man, cache, log=print, timeout=120, functie="fietspad", surface="gesloten verharding", with_plus=False):
+        w = WALK if functie == "voetpad" else []
+        return (w, ["gebakken klinkers"] * len(w)) if with_plus else w
+    monkeypatch.setattr(cp, "fetch_bgt", fake)
+
+
+def _result(ue):
+    man = json.loads((ue / "manifest.json").read_text())
+    return {a["asset"]: (a.get("texture"), len(read_glb(ue / a["file"])["faces"])) for a in man["assets"]}
+
+
+def test_tile_blocks_give_the_same_result_as_one_run(tmp_path, monkeypatch):
+    """The cycle step split into tile blocks (each cuts only its own meshes against the same regions), merged:
+    the same meshes, pieces and textures as one run over the whole export; the export itself is never written."""
+    pip = _tool()
+    cp = pip.cp_module()
+    _fake_bgt(cp, monkeypatch)
+    ue = _export(tmp_path)
+    before = {p.name: p.read_bytes() for p in (ue / "meshes").iterdir()}
+    kinds = set(cp.TARGET_KINDS) | set(cp.FOOT_KINDS)
+    one = tmp_path / "one"
+    pip.link_copy(ue, one)
+    cp.apply(one, "NL", tmp_path / "m.xodr", log=lambda *_: None, tex_px=64)
+    W = tmp_path / "w"
+    x = W / "x"
+    pip.link_copy(ue, x)
+    man = json.loads((x / "manifest.json").read_text())
+    blocks = pip.tile_blocks(man["assets"], kinds, 2)
+    assert blocks == [{0}, {1}]
+    dirs = []
+    for k, cols in enumerate(blocks):
+        d = W / ("b%d" % k)
+        pip.link_copy(x, d)
+        (d / "manifest.json").write_text(json.dumps(dict(man, assets=[
+            a for a in man["assets"] if a["kind"] not in kinds or a["tile"][0] in cols])))
+        cp.apply(d, "NL", tmp_path / "m.xodr", log=lambda *_: None, tex_px=64)
+        dirs.append(d)
+    pip.merge_blocks(x, dirs, man, kinds)
+    assert _result(x) == _result(one)
+    assert {p.name: p.read_bytes() for p in (ue / "meshes").iterdir()} == before      # hard links never written
+    assert not (ue / "cycle_backup").exists()
+    out = pip.finish_cycle(cp, W, x, tmp_path / "m.xodr")
+    changed = (W / "changed.txt").read_text().split()
+    assert sorted(changed) == ["T_drivable_0", "T_drivable_1", "T_sidewalk_0", "T_sidewalk_1"]
+    pieces = json.loads((x / "pieces.json").read_text())
+    assert out["pieces"] == len(pieces["assets"]) > 0
+    assert {a.get("texture") for a in pieces["assets"]} == set(pieces["textures"])
+    assert "paving_clinker" in pieces["textures"] and "paving_red_asphalt" in pieces["textures"]
+    assert all(a["asset"] not in changed for a in pieces["assets"])
+    marked = (W / "marked.xodr").read_bytes().decode()
+    assert 'twinPaving" value="clinker,red_asphalt"' in marked and "\r\n" in marked
+    # pack: only what the editor step reads
+    assert pip.phase_pack(type("A", (), {"work": str(W)})()) == 0
+    files = {str(p.relative_to(W / "pack")) for p in (W / "pack").rglob("*") if p.is_file()}
+    assert "x/manifest.json" in files and "x/pieces.json" in files and "marked.xodr" in files
+    assert "x/meshes/T_building.glb" not in files and "x/meshes/T_drivable_0.glb" in files
+
+
+def test_restore_puts_the_tree_back(tmp_path):
+    """The editor step's backup and restore: files it added are deleted, changed files come back from the tar."""
+    pip = _tool()
+    up = tmp_path / "proj" / "P.uproject"
+    c = up.parent / "Content"
+    lvl = c / "Carla/Maps/Twins/T"
+    lvl.mkdir(parents=True)
+    (lvl / "T.umap").write_bytes(b"level-before")
+    (lvl / "OpenDrive").mkdir()
+    (lvl / "OpenDrive" / "T.xodr").write_text("xodr-before")
+    road = c / "Carla/Static/Road/Twins/T"
+    road.mkdir(parents=True)
+    (road / "T_drivable_0.uasset").write_bytes(b"mesh-before")
+    (road / "T_other.uasset").write_bytes(b"other")
+    up.write_text("{}")
+    c2, dirs = pip.content_dirs(up, "T")
+    W = tmp_path / "w"
+    pip.do_backup(None, W, c2, dirs, [road / "T_drivable_0.uasset"])
+    (lvl / "T.umap").write_bytes(b"level-after, longer")
+    (lvl / "OpenDrive" / "T.xodr").write_text("xodr-after")
+    (road / "T_drivable_0.uasset").write_bytes(b"mesh-after")
+    (road / "T_drivable_0_cy.uasset").write_bytes(b"new piece")
+    side = c / "Carla/Static/SideWalk/Twins/T"
+    side.mkdir(parents=True)
+    (side / "T_sidewalk_0_fw.uasset").write_bytes(b"new piece")
+    _, dirs = pip.content_dirs(up, "T")
+    assert pip.do_restore(W, c2, dirs) == 0
+    assert (lvl / "T.umap").read_bytes() == b"level-before"
+    assert (lvl / "OpenDrive" / "T.xodr").read_text() == "xodr-before"
+    assert (road / "T_drivable_0.uasset").read_bytes() == b"mesh-before"
+    assert (road / "T_other.uasset").read_bytes() == b"other"
+    assert not (road / "T_drivable_0_cy.uasset").exists() and not (side / "T_sidewalk_0_fw.uasset").exists()
+    # a second backup call keeps the first
+    (lvl / "T.umap").write_bytes(b"changed again")
+    pip.do_backup(None, W, c2, dirs, [])
+    pip.do_restore(W, c2, dirs)
+    assert (lvl / "T.umap").read_bytes() == b"level-before"
+
+
+def test_windows_paths_for_the_editor():
+    pip = _tool()
+    assert pip.winpath("/mnt/c/cc58/x/manifest.json", True) == "C:/cc58/x/manifest.json"
+    assert pip.winpath("/mnt/c/cc58/x/manifest.json", False) == "/mnt/c/cc58/x/manifest.json"
+    assert pip.winpath("/home/a/b", True) == "/home/a/b"

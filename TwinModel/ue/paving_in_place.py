@@ -1,0 +1,671 @@
+"""Red cycle paths, the concrete edge band and the footway paving into an already baked twin level, in place.
+
+A level baked before tools/cycle_paths.py ran on its export (EhvCity, TUeCampusWin: their red came from
+coupled-carla's run-time overlay strips) gets the cycle step without a re-bake, which would drop the edits made in
+the editor content since (building cells, lawns, grass, facade detail):
+
+  cycle    the cycle step on a copy of the level's own export (hard links for the meshes it never writes in place),
+           with the level's own OpenDRIVE; optionally split into tile blocks run side by side (--blocks, the same
+           result: each block cuts only its own meshes against the same regions). Writes, in --work:
+           x/ (the export after the step), changed.txt (re-cut meshes), pieces.json (a manifest of the new pieces
+           only), marked.xodr (the level's OpenDRIVE with red_asphalt in its twinPaving mark) and cycle_done.json.
+  pack     the files another machine needs for the editor step (pack/: manifest, changed and new meshes, textures).
+  editor   on the machine with the tree, nothing else running in it: backup (a file list and a tar of the level
+           folder, its World Partition actors and the meshes to be re-imported; never overwritten), a dry run that
+           checks the level was baked from this export (triangle counts), ue/reimport_meshes.py over the re-cut
+           meshes, ue/bake_level.py --level-mode append with the new pieces, then the marked OpenDRIVE into the
+           level. Any failure restores the backup at once (files the step added are deleted, the tar put back).
+  restore  the same restore by hand.
+  mapdir   a coupled-carla map folder of the level gets the same twinPaving mark in its map.xodr; its signature
+           cache and SUMO net stamp follow (the mark is no road: the net stays valid), so levelxodr.check passes and
+           scenery.red_in_surface() sees the red is in the level (no run-time red strips on top).
+
+Host Python (the TwinModel venv), not editor Python. Usage:
+
+  paving_in_place.py cycle  --export UE --xodr LEVEL.xodr --work W [--blocks 3] [--region NL] [--no-footway-tiles]
+  paving_in_place.py pack   --work W
+  paving_in_place.py editor --work W --uproject P --editor UnrealEditor-Cmd --name Level [--chunk 400] [--win]
+  paving_in_place.py restore --work W --uproject P --name Level
+  paving_in_place.py mapdir --work W DIR [DIR ...]
+
+--win: the editor is the Windows one, run from WSL: paths handed to it are written C:/... (from /mnt/c/...).
+Prints "[paving_in_place] <phase> exit N"; exit 0 = done. (tiles80, 2026-12-22)
+"""
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+TOOLS = HERE.parent / "tools"
+MAP_ROOT = "/Game/Carla/Maps/Twins"
+MESH_ROOT = "/Game/Carla/Static/{semantic}/Twins/{name}"
+SURFACE_KINDS = None          # from cycle_paths (TARGET_KINDS | FOOT_KINDS)
+
+
+def log(*a):
+    print("[paving_in_place]", *a, flush=True)
+
+
+def cp_module():
+    sys.path.insert(0, str(TOOLS))
+    sys.path.insert(0, str(TOOLS.parent))
+    import cycle_paths
+    return cycle_paths
+
+
+def md5(path, n=1 << 20):
+    h = hashlib.md5()
+    with open(path, "rb") as f:
+        for b in iter(lambda: f.read(n), b""):
+            h.update(b)
+    return h.hexdigest()
+
+
+# --------------------------------------------------------------------------- copies
+
+def link_copy(src: Path, dst: Path):
+    """dst = src with the mesh files (meshes/**/*.glb, which the cycle step only ever replaces, never writes into)
+    hard-linked and every other file copied (manifest, ATTRIBUTION.md is appended to, caches)."""
+    if dst.exists():
+        shutil.rmtree(dst)
+    for root, dirs, files in os.walk(src):
+        r = Path(root)
+        rel = r.relative_to(src)
+        if rel.parts and rel.parts[0] in ("cycle_backup",):
+            continue
+        (dst / rel).mkdir(parents=True, exist_ok=True)
+        for f in files:
+            s, d = r / f, dst / rel / f
+            if rel.parts and rel.parts[0] == "meshes" and f.endswith(".glb"):
+                os.link(s, d)
+            else:
+                shutil.copy2(s, d)
+
+
+# --------------------------------------------------------------------------- cycle
+
+def tile_blocks(assets, kinds, n):
+    """n groups of the surface assets' tiles, by tile column, about equal in asset count."""
+    from collections import Counter
+    cols = Counter(int(a.get("tile", [0, 0])[0]) for a in assets if a["kind"] in kinds)
+    order = sorted(cols)
+    total, per, out, cur, acc = sum(cols.values()), None, [], [], 0
+    per = max(1, total / max(1, n))
+    for c in order:
+        cur.append(c)
+        acc += cols[c]
+        if acc >= per * (len(out) + 1) and len(out) < n - 1:
+            out.append(set(cur))
+            cur = []
+    if cur:
+        out.append(set(cur))
+    return out
+
+
+def run_cycle(py, ue, args, logf):
+    cmd = ["nice", "-n", str(args.nice), py, str(TOOLS / "cycle_paths.py"), str(ue), "--region", args.region,
+           "--xodr", str(args.xodr)]
+    if args.no_footway_tiles:
+        cmd.append("--no-footway-tiles")
+    return subprocess.Popen(cmd, stdout=open(logf, "w"), stderr=subprocess.STDOUT)
+
+
+def avail_gb():
+    try:
+        for ln in open("/proc/meminfo"):
+            if ln.startswith("MemAvailable:"):
+                return int(ln.split()[1]) / 1e6
+    except OSError:
+        pass
+    return 1e9
+
+
+def rss_gb(pid):
+    tot = 0
+    try:
+        out = subprocess.run(["ps", "-o", "rss=", "--ppid", str(pid), "-p", str(pid)], capture_output=True,
+                             text=True).stdout
+        tot = sum(int(x) for x in out.split())
+    except Exception:  # noqa: BLE001
+        pass
+    return tot / 1e6
+
+
+def phase_cycle(args):
+    cp = cp_module()
+    kinds = set(cp.TARGET_KINDS) | set(cp.FOOT_KINDS)
+    W = Path(args.work)
+    W.mkdir(parents=True, exist_ok=True)
+    src = Path(args.export)
+    if (src / "cycle_backup").exists() or (json.loads((src / "manifest.json").read_text()).get("cycle_paths")):
+        log("the export already went through the cycle step: give the export the level was baked from")
+        return 2
+    x = W / "x"
+    log("copy %s -> %s" % (src, x))
+    link_copy(src, x)
+    man = json.loads((x / "manifest.json").read_text())
+    region = (args.region or man.get("country") or "NL").upper()
+    args.region = region
+    if region == "NL":       # the BGT once, for every block
+        cp.fetch_bgt(man, x / "bgt_cycle.json", log)
+        cp.fetch_bgt(man, x / "bgt_footway.json", log, functie="voetpad", surface=cp.FOOT_SURFACE, with_plus=True)
+    py = sys.executable
+    t0 = time.time()
+    if args.blocks <= 1:
+        p = run_cycle(py, x, args, W / "cycle.log")
+        rc = p.wait()
+        if rc != 0:
+            log("cycle step failed (exit %d), see %s" % (rc, W / "cycle.log"))
+            return 3
+    else:
+        blocks = tile_blocks(man["assets"], kinds, args.blocks)
+        dirs = []
+        for k, cols in enumerate(blocks):
+            d = W / ("b%d" % k)
+            link_copy(x, d)
+            bm = dict(man, assets=[a for a in man["assets"]
+                                   if a["kind"] not in kinds or int(a.get("tile", [0, 0])[0]) in cols])
+            (d / "manifest.json").write_text(json.dumps(bm, indent=1))
+            dirs.append(d)
+            log("block %d: tile columns %d..%d, %d surface meshes" % (
+                k, min(cols), max(cols), sum(1 for a in bm["assets"] if a["kind"] in kinds)))
+        todo, running, done = list(range(len(dirs))), {}, set()
+        while todo or running:
+            while todo and (not running or avail_gb() > args.start_gb):
+                k = todo.pop(0)
+                running[k] = run_cycle(py, dirs[k], args, W / ("cycle_b%d.log" % k))
+                log("block %d started (pid %d), %.1f GB available" % (k, running[k].pid, avail_gb()))
+                time.sleep(60)          # the OpenDRIVE read comes first: let it settle before the next
+            time.sleep(15)
+            for k, p in list(running.items()):
+                rc = p.poll()
+                if rc is None:
+                    if avail_gb() < args.min_avail_gb and len(running) > 1 and k == max(running):
+                        p.terminate()
+                        p.wait()
+                        del running[k]
+                        todo.insert(0, k)
+                        log("block %d stopped (%.1f GB available): it runs again after the others" % (k, avail_gb()))
+                        time.sleep(120)
+                    continue
+                del running[k]
+                if rc != 0:
+                    log("block %d failed (exit %d), see cycle_b%d.log" % (k, rc, k))
+                    for q in running.values():
+                        q.terminate()
+                    return 3
+                done.add(k)
+                log("block %d done (%.0f min so far)" % (k, (time.time() - t0) / 60))
+        merge_blocks(x, dirs, man, kinds)
+    out = finish_cycle(cp, W, x, Path(args.xodr))
+    out.update(seconds=round(time.time() - t0), blocks=args.blocks, export=str(src))
+    (W / "cycle_done.json").write_text(json.dumps(out, indent=1))
+    log("cycle done: %s" % json.dumps({k: out[k] for k in ("changed", "pieces", "painted", "seconds")}))
+    return 0
+
+
+def merge_blocks(x, dirs, man, kinds):
+    """The blocks' results into x: re-cut meshes and new pieces hard-linked in, the manifest put together in the
+    export's order, textures and the report joined."""
+    by = {}
+    new, tex, reps, files, credit = [], dict(man.get("textures") or {}), [], [], []
+    for d in dirs:
+        bm = json.loads((d / "manifest.json").read_text())
+        cyc = bm.get("cycle_paths") or {}
+        mine = set(cyc.get("files") or [])
+        recut = {str(p.relative_to(d / "cycle_backup")) for p in (d / "cycle_backup").rglob("*.glb")} \
+            if (d / "cycle_backup").exists() else set()
+        for a in bm["assets"]:
+            if a["file"] in mine:
+                new.append(a)
+            elif a["file"] in recut:
+                by[a["asset"]] = a
+            else:
+                continue
+            dst = x / a["file"]
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            if dst.exists():
+                dst.unlink()
+            os.link(d / a["file"], dst)
+        for rel in recut:      # the originals, so x/cycle_backup lists the re-cut meshes as a single run would
+            b = x / "cycle_backup" / rel
+            b.parent.mkdir(parents=True, exist_ok=True)
+            if not b.exists():
+                os.link(d / "cycle_backup" / rel, b)
+        for k, v in (bm.get("textures") or {}).items():
+            if k not in tex:
+                tex[k] = v
+                for f in (v.values() if isinstance(v, dict) else []):
+                    if isinstance(f, str) and (d / f).is_file() and not (x / f).exists():
+                        (x / f).parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(d / f, x / f)
+        if (d / "textures").is_dir():
+            for f in (d / "textures").iterdir():
+                if f.is_file() and not (x / "textures" / f.name).exists():
+                    (x / "textures").mkdir(exist_ok=True)
+                    shutil.copy2(f, x / "textures" / f.name)
+        reps.append(cyc.get("report") or {})
+        files += cyc.get("files") or []
+        credit += [c for c in cyc.get("credit") or [] if c not in credit]
+    assets = [by.get(a["asset"], a) for a in man["assets"]] + new
+    painted = {}
+    for r in reps:
+        for k, v in (r.get("painted_m2") or {}).items():
+            painted[k] = round(painted.get(k, 0.0) + v, 1)
+    foot = {}
+    for r in reps:
+        for k, v in (r.get("footway") or {}).items():
+            if isinstance(v, dict) and "assets" in v:
+                f = foot.setdefault(k, {"assets": 0, "m2": 0.0})
+                f["assets"] += v["assets"]
+                f["m2"] = round(f["m2"] + v["m2"], 1)
+            elif k in ("bgt_footways", "tiles_on", "footway_styles"):
+                foot[k] = v
+    rep = dict(reps[0] if reps else {}, painted_m2=painted, assets=len(new), footway=foot, blocks=len(dirs))
+    out = dict(man, assets=assets, textures=tex,
+               cycle_paths={"version": 1, "report": rep, "files": files, "credit": credit})
+    (x / "cycle_backup").mkdir(exist_ok=True)
+    shutil.copy2(x / "manifest.json", x / "cycle_backup" / "manifest.json")
+    (x / "manifest.json").write_text(json.dumps(out, indent=1))
+    att0 = dirs[0] / (man.get("attribution") or "ATTRIBUTION.md")
+    if att0.exists():
+        shutil.copy2(att0, x / att0.name)
+
+
+def finish_cycle(cp, W, x, xodr):
+    man = json.loads((x / "manifest.json").read_text())
+    cyc = man.get("cycle_paths") or {}
+    new = set(cyc.get("files") or [])
+    recut = sorted(str(p.relative_to(x / "cycle_backup")) for p in (x / "cycle_backup").rglob("*.glb")) \
+        if (x / "cycle_backup").exists() else []
+    rset = set(recut)
+    changed = [a["asset"] for a in man["assets"] if a["file"] in rset]
+    pieces = [a for a in man["assets"] if a["file"] in new]
+    (W / "changed.txt").write_text("".join(n + "\n" for n in changed))
+    used = {a.get("texture") for a in pieces}
+    pm = dict(man, assets=pieces, textures={k: v for k, v in (man.get("textures") or {}).items() if k in used})
+    pm.pop("far_ring", None)
+    pm.pop("window_instances", None)
+    pm["_path_note"] = "tiles80 paving_in_place: the new pieces only (files relative to x/)"
+    (x / "pieces.json").write_text(json.dumps(pm, indent=1))
+    painted = (cyc.get("report") or {}).get("painted_m2") or {}
+    mark = None
+    if painted:
+        mark = cp.mark_xodr(xodr, W / "marked.xodr")
+    by_tex = {}
+    for a in pieces:
+        by_tex[a.get("texture")] = by_tex.get(a.get("texture"), 0) + 1
+    return {"changed": len(changed), "pieces": len(pieces), "pieces_by_texture": by_tex, "painted": painted,
+            "footway": (cyc.get("report") or {}).get("footway"), "twinPaving": mark,
+            "xodr_in": str(xodr), "xodr_in_md5": md5(xodr),
+            "marked_md5": md5(W / "marked.xodr") if mark else None,
+            "code": subprocess.run(["git", "-C", str(HERE), "rev-parse", "--short", "HEAD"], capture_output=True,
+                                   text=True).stdout.strip() or None}
+
+
+# --------------------------------------------------------------------------- pack
+
+def phase_pack(args):
+    W = Path(args.work)
+    x, pk = W / "x", W / "pack"
+    if pk.exists():
+        shutil.rmtree(pk)
+    man = json.loads((x / "manifest.json").read_text())
+    changed = set((W / "changed.txt").read_text().split())
+    pieces = json.loads((x / "pieces.json").read_text())
+    need = {a["file"] for a in man["assets"] if a["asset"] in changed} | {a["file"] for a in pieces["assets"]}
+    for v in (pieces.get("textures") or {}).values():
+        for f in (v.values() if isinstance(v, dict) else []):
+            if isinstance(f, str) and (x / f).is_file():
+                need.add(f)
+    for f in sorted(need):
+        (pk / "x" / f).parent.mkdir(parents=True, exist_ok=True)
+        os.link(x / f, pk / "x" / f)
+    for f in ("manifest.json", "pieces.json"):
+        shutil.copy2(x / f, pk / "x" / f)
+    for f in ("changed.txt", "marked.xodr", "cycle_done.json"):
+        if (W / f).exists():
+            shutil.copy2(W / f, pk / f)
+    log("pack: %d files in %s (copy the folder as the --work of the editor step)" % (len(need) + 2, pk))
+    return 0
+
+
+# --------------------------------------------------------------------------- editor
+
+def content_dirs(uproject, name):
+    c = Path(uproject).parent / "Content"
+    out = [c / "Carla/Maps/Twins" / name,
+           c / "Carla/__ExternalActors__/Carla/Maps/Twins" / name,
+           c / "Carla/__ExternalObjects__/Carla/Maps/Twins" / name]
+    out += sorted(p for p in (c / "Carla/Static").glob("*/Twins/" + name) if p.is_dir())
+    return c, out
+
+
+def mesh_file(c, semantic, name, asset):
+    return c / "Carla/Static" / semantic / "Twins" / name / (asset + ".uasset")
+
+
+def winpath(p, win):
+    p = str(p)
+    if win:
+        m = re.match(r"^/mnt/([a-z])/(.*)$", p)
+        if m:
+            return "%s:/%s" % (m.group(1).upper(), m.group(2))
+    return p
+
+
+def editor_run(args, script, sargs, logf, marker):
+    script_line = " ".join([winpath(script, args.win)] + [winpath(s, args.win) if str(s).startswith("/") else str(s)
+                                                          for s in sargs])
+    cmd = [args.editor, winpath(args.uproject, args.win), "-run=pythonscript", "-script=" + script_line,
+           "-unattended", "-nosplash", "-nullrhi", "-nosound", "-stdout", "-FullStdOutLogOutput"]
+    env = dict(os.environ, COUPLED_CARLA_MUTE="1", SDL_AUDIODRIVER="dummy")
+    t0 = time.time()
+    with open(logf, "w") as fh:
+        try:
+            rc = subprocess.run(cmd, stdout=fh, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=env,
+                                timeout=args.editor_timeout).returncode
+        except subprocess.TimeoutExpired:
+            rc = "timeout"
+    text = Path(logf).read_text(errors="replace").replace("\r", "")
+    m = re.findall(r"\[%s\] exit (\d+)" % re.escape(marker), text)
+    log("%s: editor exit %s, script exit %s, %.0f s" % (Path(logf).name, rc, m[-1] if m else "none",
+                                                       time.time() - t0))
+    return int(m[-1]) if m else 99
+
+
+def snapshot(dirs):
+    out = {}
+    for d in dirs:
+        for root, _, files in os.walk(d):
+            for f in files:
+                p = os.path.join(root, f)
+                st = os.stat(p)
+                out[p] = [st.st_size, int(st.st_mtime)]
+    return out
+
+
+def do_backup(args, W, c, dirs, changed_files):
+    bk = W / "backup"
+    if (bk / "done").exists():
+        log("backup exists (%s): kept" % bk)
+        return bk
+    bk.mkdir(parents=True, exist_ok=True)
+    snap = snapshot(dirs)
+    (bk / "files.json").write_text(json.dumps(snap))
+    t0 = time.time()
+    with tarfile.open(bk / "before.tar", "w") as tf:
+        for d in dirs[:3]:
+            if d.exists():
+                tf.add(d, arcname=str(d.relative_to(c)))
+        for f in changed_files:
+            tf.add(f, arcname=str(f.relative_to(c)))
+    (bk / "done").write_text(time.strftime("%F %T"))
+    log("backup: %d files listed, tar %.1f GB in %.0f s -> %s" % (
+        len(snap), (bk / "before.tar").stat().st_size / 1e9, time.time() - t0, bk))
+    return bk
+
+
+def do_restore(W, c, dirs):
+    bk = W / "backup"
+    if not (bk / "done").exists():
+        log("no backup to restore")
+        return 1
+    snap = json.loads((bk / "files.json").read_text())
+    gone = 0
+    for d in dirs:
+        for root, _, files in os.walk(d):
+            for f in files:
+                p = os.path.join(root, f)
+                if p not in snap:
+                    os.unlink(p)
+                    gone += 1
+    with tarfile.open(bk / "before.tar") as tf:
+        tf.extractall(c, **({"filter": "tar"} if hasattr(tarfile, "tar_filter") else {}))
+    bad = [p for p, (s, _) in snap.items() if not os.path.exists(p) or os.path.getsize(p) != s]
+    log("restored: %d added files deleted, tar put back, %d files differ from the list" % (gone, len(bad)))
+    (W / "editor_state.json").write_text(json.dumps({"restored": time.strftime("%F %T")}))
+    return 0 if not bad else 4
+
+
+def tri_count(path):
+    sys.path.insert(0, str(TOOLS.parent))
+    from twinmodel.export.ue import read_glb
+    return int(len(read_glb(path)["faces"]))
+
+
+def phase_editor(args):
+    W = Path(args.work)
+    x = W / "x"
+    c, dirs = content_dirs(args.uproject, args.name)
+    if not (c / "Carla/Maps/Twins" / args.name / (args.name + ".umap")).exists():
+        log("no level %s in %s" % (args.name, c))
+        return 2
+    man = json.loads((x / "manifest.json").read_text())
+    changed = (W / "changed.txt").read_text().split()
+    by = {a["asset"]: a for a in man["assets"]}
+    pieces = json.loads((x / "pieces.json").read_text())
+    cfiles = [mesh_file(c, by[n]["semantic"], args.name, n) for n in changed]
+    miss = [str(f) for f in cfiles if not f.exists()]
+    if miss:
+        log("%d meshes to re-import are not in the tree (first %s): wrong level or export" % (len(miss), miss[0]))
+        return 2
+    have = {a["asset"] for a in pieces["assets"] if mesh_file(c, a["semantic"], args.name, a["asset"]).exists()}
+    state_f = W / "editor_state.json"
+    state = json.loads(state_f.read_text()) if state_f.exists() else {}
+    if state.get("restored"):
+        state = {}
+    if have and not state.get("append"):
+        log("%d new pieces already exist in the tree but no append of ours is recorded: stop" % len(have))
+        return 2
+    need = sum(f.stat().st_size for f in cfiles) + sum(sum(f.stat().st_size for f in d.rglob("*") if f.is_file())
+                                                     for d in dirs[:3] if d.exists())
+    free = shutil.disk_usage(c).free
+    est = need + 6 * sum((x / a["file"]).stat().st_size for a in pieces["assets"])
+    log("disk: %.0f GB free, backup + new content about %.1f GB, floor %d GB" % (free / 1e9, est / 1e9, args.floor_gb))
+    if not (W / "backup" / "done").exists() and free - est < args.floor_gb * 1e9:
+        log("not enough disk")
+        return 2
+    do_backup(args, W, c, dirs, cfiles)
+
+    def fail(msg, rc=5):
+        log("FAILED: %s" % msg)
+        if args.no_restore:
+            log("--no-restore: the tree is left as it is; restore with the restore phase")
+            return rc
+        do_restore(W, c, dirs)
+        return rc
+
+    def save():
+        state_f.write_text(json.dumps(state, indent=1))
+
+    logs = W / "logs"
+    logs.mkdir(exist_ok=True)
+    rim = HERE / "reimport_meshes.py"
+    if not state.get("verified"):
+        lst = W / "changed_all.txt"
+        lst.write_text("\n".join(changed) + "\n")
+        rep = W / "dryrun_report.json"
+        rc = editor_run(args, rim, ["--manifest", x / "manifest.json", "--name", args.name, "--assets", "@" + winpath(lst, args.win),
+                                    "--report", rep, "--dry-run"], logs / "dryrun.log", "reimport_meshes")
+        if rc != 0 or not rep.exists():
+            return fail("the dry run failed (%s)" % rc)
+        r = json.loads(rep.read_text())
+        orig = {a["asset"]: a for a in json.loads((x / "cycle_backup" / "manifest.json").read_text())["assets"]}
+        bad, tri_same = [], 0
+        for n in changed:
+            got = r["assets"].get(n) or {}
+            want, box = (orig.get(n) or {}).get("bbox_ue"), got.get("bbox_before")
+            off = None if not (want and box) else max(abs(u - v) for k in ("min", "max")
+                                                       for u, v in zip(want[k], box[k]))
+            if off is None or off > args.bbox_cm:
+                bad.append((n, off))
+            if got.get("triangles_before") == tri_count(x / "cycle_backup" / by[n]["file"]):
+                tri_same += 1
+        log("dry run: %d of %d meshes have the export's box (within %.0f cm); %d the same triangle count" % (
+            len(changed) - len(bad), len(changed), args.bbox_cm, tri_same))
+        if len(bad) > args.max_mismatch * max(1, len(changed)):
+            (W / "mismatch.json").write_text(json.dumps(bad, indent=1))
+            log("the level was not baked from this export (mismatch.json): nothing changed")
+            return 6
+        state["verified"] = len(changed) - len(bad)
+        save()
+    chunks = [changed[i:i + args.chunk] for i in range(0, len(changed), args.chunk)]
+    for k, ch in enumerate(chunks):
+        if k < state.get("reimport", 0):
+            continue
+        lst = W / ("changed_%03d.txt" % k)
+        lst.write_text("\n".join(ch) + "\n")
+        rep = W / ("reimport_%03d.json" % k)
+        rc = editor_run(args, rim, ["--manifest", x / "manifest.json", "--name", args.name, "--assets", "@" + winpath(lst, args.win),
+                                    "--report", rep], logs / ("reimport_%03d.log" % k), "reimport_meshes")
+        if rc != 0 or not rep.exists() or json.loads(rep.read_text()).get("reimported") != len(ch):
+            return fail("re-import chunk %d of %d (exit %s)" % (k + 1, len(chunks), rc))
+        state["reimport"] = k + 1
+        save()
+    pa = pieces["assets"]
+    pchunks = [pa[i:i + args.chunk] for i in range(0, len(pa), args.chunk)]
+    for k, ch in enumerate(pchunks):
+        if k < state.get("append", 0):
+            continue
+        pm = x / ("pieces_%03d.json" % k)
+        pm.write_text(json.dumps(dict(pieces, assets=ch)))
+        rep = W / ("append_%03d.json" % k)
+        if rep.exists():
+            rep.unlink()
+        rc = editor_run(args, HERE / "bake_level.py",
+                        ["--manifest", pm, "--name", args.name, "--report", rep, "--map-root", args.map_root,
+                         "--level-mode", "append", "--no-navmesh", "--no-tm-cache", "--far-ring", "none"],
+                        logs / ("append_%03d.log" % k), "bake_level")
+        r = json.loads(rep.read_text()) if rep.exists() else {}
+        if rc != 0 or not r.get("level_saved") or r.get("actors_placed") != len(ch):
+            return fail("append chunk %d of %d (exit %s, placed %s of %d)" % (
+                k + 1, len(pchunks), rc, r.get("actors_placed"), len(ch)))
+        state["append"] = k + 1
+        save()
+    if (W / "marked.xodr").exists():
+        dst = c / "Carla/Maps/Twins" / args.name / "OpenDrive" / (args.name + ".xodr")
+        shutil.copyfile(W / "marked.xodr", dst)
+        state["xodr"] = md5(dst)
+        log("OpenDRIVE with the twinPaving mark -> %s" % dst)
+    state["done"] = time.strftime("%F %T")
+    save()
+    log("editor step done: %d re-imported, %d pieces placed" % (len(changed), len(pa)))
+    return 0
+
+
+def phase_restore(args):
+    W = Path(args.work)
+    c, dirs = content_dirs(args.uproject, args.name)
+    return do_restore(W, c, dirs)
+
+
+# --------------------------------------------------------------------------- coupled-carla map folders
+
+def phase_mapdir(args):
+    cp = cp_module()
+    W = Path(args.work)
+    marked = W / "marked.xodr"
+    if not marked.exists():
+        log("no marked.xodr (nothing painted red): map folders unchanged")
+        return 0
+    sys.path.insert(0, args.coupled_carla)
+    from coupledcarla import levelxodr
+    want = levelxodr.file_signature(marked)
+    rc = 0
+    for d in args.dirs:
+        d = Path(d)
+        xo = d / "map.xodr"
+        if not xo.exists():
+            log("%s: no map.xodr" % d)
+            rc = 1
+            continue
+        old = levelxodr.map_signature(d)
+        if old["paving"] == want["paving"] and old["hash"] == want["hash"]:
+            log("%s: already marked" % d)
+            continue
+        if old.get("road_hashes") != want.get("road_hashes"):
+            log("%s: map.xodr's roads differ from the level's: not changed (refresh it from the level first)" % d)
+            rc = 1
+            continue
+        bk = d / ("map.xodr.before-paving-%s" % time.strftime("%Y%m%d"))
+        if not bk.exists():
+            shutil.copy2(xo, bk)
+        st = xo.stat()
+        cp.mark_xodr(xo, xo)
+        os.utime(xo, (st.st_atime, st.st_mtime))
+        new = levelxodr.store_signature(d)
+        stamp = d / "net_source.json"
+        if stamp.exists():
+            s = json.loads(stamp.read_text())
+            if s.get("xodr_hash") == old["hash"]:
+                s["xodr_hash"] = levelxodr.map_signature(d)["hash"]
+                stamp.write_text(json.dumps(s))
+        log("%s: twinPaving %s (signature %s -> %s; backup %s)" % (d, ",".join(new["paving"]), old["hash"][:8],
+                                                                   new["hash"][:8], bk.name))
+    return rc
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    sub = ap.add_subparsers(dest="phase", required=True)
+    a = sub.add_parser("cycle")
+    a.add_argument("--export", required=True)
+    a.add_argument("--xodr", required=True, help="the level's own OpenDRIVE")
+    a.add_argument("--work", required=True)
+    a.add_argument("--region", default=None)
+    a.add_argument("--no-footway-tiles", action="store_true")
+    a.add_argument("--blocks", type=int, default=1)
+    a.add_argument("--nice", type=int, default=19)
+    a.add_argument("--start-gb", type=float, default=20.0, help="start another block only above this available")
+    a.add_argument("--min-avail-gb", type=float, default=8.0, help="stop the last block below this available")
+    a = sub.add_parser("pack")
+    a.add_argument("--work", required=True)
+    for nm in ("editor", "restore"):
+        a = sub.add_parser(nm)
+        a.add_argument("--work", required=True)
+        a.add_argument("--uproject", required=True)
+        a.add_argument("--name", required=True)
+        a.add_argument("--editor", default=None)
+        a.add_argument("--map-root", default=MAP_ROOT)
+        a.add_argument("--chunk", type=int, default=400)
+        a.add_argument("--win", action="store_true")
+        a.add_argument("--floor-gb", type=float, default=100.0)
+        a.add_argument("--editor-timeout", type=int, default=4 * 3600)
+        a.add_argument("--max-mismatch", type=float, default=0.02)
+        a.add_argument("--bbox-cm", type=float, default=5.0)
+        a.add_argument("--no-restore", action="store_true")
+    a = sub.add_parser("mapdir")
+    a.add_argument("--work", required=True)
+    a.add_argument("--coupled-carla", required=True, help="a coupled-carla checkout (for coupledcarla.levelxodr)")
+    a.add_argument("dirs", nargs="+")
+    args = ap.parse_args(argv)
+    fn = {"cycle": phase_cycle, "pack": phase_pack, "editor": phase_editor, "restore": phase_restore,
+          "mapdir": phase_mapdir}[args.phase]
+    if args.phase == "editor" and not args.editor:
+        ap.error("--editor is required")
+    try:
+        rc = fn(args)
+    except Exception:  # noqa: BLE001
+        import traceback
+        traceback.print_exc()
+        rc = 1
+        if args.phase == "editor" and not args.no_restore:
+            W = Path(args.work)
+            c, dirs = content_dirs(args.uproject, args.name)
+            if (W / "backup" / "done").exists():
+                do_restore(W, c, dirs)
+    print("[paving_in_place] %s exit %d" % (args.phase, rc), flush=True)
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main())
