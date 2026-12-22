@@ -3750,20 +3750,24 @@ def _build_signals(model: TwinModel, osm: OsmData, node_xy: dict, clusters: list
     stage_roads: dict[str, list[tuple[str, set[str]]]] = {}
     by_ctl_id: dict[str, Controller] = {}
     # each traffic_signals node's nearest junction: the one it belongs to (below, for pass-through junctions)
+    # (spatial indexes: a city has thousands of signal nodes and junctions, EhvCity 1585 x 5195)
     nearest_of: dict[int, str] = {}
+    tl_tree = STRtree([Point(xy_of[n]) for n in tl_nodes]) if tl_nodes else None
     if tl_pts is not None:
         lit = [c for c in clusters if c.kind != "gore"]
-        for nid in tl_nodes:
-            p = Point(xy_of[nid])
-            best = min(lit, key=lambda c: p.distance(c.hull), default=None)
-            if best is not None:
-                nearest_of[nid] = best.id
+        if lit:
+            hull_tree = STRtree([c.hull for c in lit])
+            for nid in tl_nodes:
+                # all junctions at the least distance; the first of them in cluster order, as min() would pick
+                idx = hull_tree.query_nearest(Point(xy_of[nid]), all_matches=True)
+                nearest_of[nid] = lit[int(min(idx))].id
     for c in clusters:
         if tl_pts is None:
             break
         if c.kind == "gore":
             continue  # a freeway merge/diverge is never signalised (the ramp terminal beyond it is)
-        near = [nid for nid in tl_nodes if Point(xy_of[nid]).distance(c.hull) <= P.junction.signal_search_m]
+        near = [tl_nodes[int(i)] for i in sorted(tl_tree.query(c.hull, predicate="dwithin",
+                                                              distance=P.junction.signal_search_m))]
         if not near:
             continue
         if _pass_through(model, c.id) and not any(nearest_of.get(nid) == c.id for nid in near):
