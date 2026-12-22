@@ -72,6 +72,7 @@ STEPS = [
     ("gaps", "Closing gaps between road and pavement surfaces"),
     ("paving", "Paving brick and cobblestone streets in the road surface"),
     ("cycle", "Painting red cycle paths into the surface"),
+    ("cells", "Splitting the building meshes into 62.5 m cells (Lumen lights their walls)"),
     ("farring", "Building the real landscape around the twin out to the horizon"),
     ("credits", "Writing the data credits"),
     ("bake", "Baking the CARLA 1.0 level in the Unreal editor"),
@@ -410,6 +411,10 @@ def twin(args) -> int:
                 "--xodr-out", xodr]
         if not step("cycle", ycmd, lambda: False, lambda: _cycle_text(man_path)):
             say("note", "cycle", "cycle paths keep the surface they lie on (coupled-carla lays red strips in NL)")
+        # after every step that writes building meshes per tile (clearance's cut faces, detail): cells (shade79)
+        if not step("cells", [py, TOOLS / "split_buildings.py", out / "ue"], lambda: False,
+                    lambda: _cells_text(man_path)):
+            say("note", "cells", "some building meshes stay merged per 250 m tile (darker shade under Lumen)")
         fcmd = [py, TOOLS / "far_ring.py", out / "ue"] + (["--country", iso2] if iso2 else [])
         if getattr(args, "water_tile", None):
             fcmd += ["--water-tile", args.water_tile]
@@ -561,13 +566,17 @@ def _clearance_text(out: Path) -> str:
             f"{a['road']['blocked']} driving, {a['walk']['blocked']} sidewalk")
 
 
-REDONE_STEPS = {"clearance", "detail", "gaps", "paving", "cycle"}     # always redone, from the uncut meshes
+REDONE_STEPS = {"clearance", "detail", "gaps", "paving", "cycle"}     # always redone, from the uncut meshes ("cells" too, idempotent)
 
 
 def _undo_detail(ue: Path) -> None:
     """Undo paving, gap patches and landmarks/OSM detail (newest first), so they can be redone on a fresh export."""
     if not (ue / "manifest.json").exists() or "assets" not in (_json(ue / "manifest.json") or {}):
         return
+    from twinmodel.export import buildingcells
+    man = json.loads((ue / "manifest.json").read_text())
+    if buildingcells.unsplit(ue, man):     # newest first: the cell split of the building meshes
+        (ue / "manifest.json").write_text(json.dumps(man, indent=1))
     sys.path.insert(0, str(TOOLS))
     import cycle_paths
     import landmarks
@@ -608,6 +617,12 @@ def _cycle_text(man_path: Path) -> str:
     m2 = r.get("painted_m2") or {}
     return (f"{sum(m2.values()):,.0f} m2 red ({r.get('bgt', 0)} BGT paths, {r.get('biking_lanes', 0)} biking lanes)"
             if m2 else "no red cycle paths here")
+
+
+def _cells_text(man_path: Path) -> str:
+    st = ((_json(man_path) or {}).get("stats") or {}).get("building_cells") or {}
+    return (f"{st.get('split', 0)} tile meshes split into {st.get('assets', 0)} cell meshes" if st.get("split")
+            else "every building mesh is per cell already")
 
 
 def _farring_text(man_path: Path) -> str:

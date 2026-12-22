@@ -1149,6 +1149,8 @@ def apply(build: Path, man: Optional[dict] = None, *, lanes: Optional[Lanes] = N
     build = Path(build)
     out = build / "ue"
     man = man if man is not None else json.loads((out / "manifest.json").read_text())
+    from twinmodel.export import buildingcells
+    buildingcells.unsplit(out, man)     # a split export: its tile meshes back first (the cut records name them)
     restore(out, man)
     name = man["name"]
     blds = manifest_buildings(man)
