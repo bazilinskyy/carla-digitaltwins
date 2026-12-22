@@ -70,8 +70,14 @@ def main(argv):
             tris = int(mesh.get_num_triangles(0))
         except Exception:
             tris = None
+        try:            # the asset's box (UE cm), to check the level was baked from this export (paving_in_place)
+            bb = mesh.get_bounding_box()
+            box = {"min": [bb.min.x, bb.min.y, bb.min.z], "max": [bb.max.x, bb.max.y, bb.max.z]}
+        except Exception:
+            box = None
         report["assets"][a["asset"]] = {"path": path, "kind": a["kind"], "file": a["file"],
-                                        "material": kept[a["asset"]].get_path_name(), "triangles_before": tris}
+                                        "material": kept[a["asset"]].get_path_name(), "triangles_before": tris,
+                                        "bbox_before": box}
     B.log("%d meshes to re-import%s" % (len(sel), " (dry run)" if args.dry_run else ""))
     if not args.dry_run:
         paths = B.import_meshes(dict(manifest, assets=sel), args.mesh_root, args.name, replace=True)

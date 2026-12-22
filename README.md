@@ -484,7 +484,10 @@ meshes):
   Netherlands the BGT's tiled footways (`wegdeel` `voetpad` with `fysiek_voorkomen` = `open verharding`: tiles and
   bricks) are painted as 30 x 30 cm footway tiles (`tiles`) by default, also where no cycle path runs (Pavlo,
   2026-12-22, once their cut edges were closed); asphalt or concrete footways (`gesloten verharding`) and unpaved ones
-  keep the pavement's own paving. EhvCentre: 1,895 BGT footways, 250 tile pieces, the cycle step about 4 -> 16 min.
+  keep the pavement's own paving. The BGT's finer surface (`plus_fysiek_voorkomen`) picks the paving: `gebakken
+  klinkers` get the brick streets' `clinker`, `betonstraatstenen` the grey `pavers`, `tegels`, `sierbestrating` and
+  footways without a finer value the tiles (Eindhoven records none: all tiles; DelftCentre 57 % of its tiled footway
+  area is brick, AmsterdamDam 1 %). EhvCentre: 1,895 BGT footways, 250 tile pieces, the cycle step about 4 -> 16 min.
   `--no-footway-tiles` (also on `twinmodel twin`, passed to the cycle step) leaves them out; other countries have no
   footway tiles. `--no-edge-band` leaves the band out.
   Each pass (red, band, tiles) cuts the meshes the pass before left, so the cuts keep every piece, however small:
