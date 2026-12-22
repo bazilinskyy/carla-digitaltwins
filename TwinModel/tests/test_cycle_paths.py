@@ -388,3 +388,17 @@ def test_brick_footways_get_the_clinker_paving_and_tiles_the_rest(tmp_path, monk
     cp.apply(ue, "NL", tmp_path / "m.xodr", log=lambda *_: None, tex_px=64)
     man = json.loads((ue / "manifest.json").read_text())
     assert sum(1 for a in man["assets"] if a.get("footway")) == 2
+
+
+def test_mark_xodr_keeps_the_line_ends(tmp_path):
+    """A level's OpenDRIVE copied from the Windows tree has CRLF line ends: the mark adds one header line and keeps
+    every other byte (the in-place job copies it back into the level and coupled-carla's map folder)."""
+    cp = _tool()
+    src = tmp_path / "a.xodr"
+    body = XODR.replace("\n", "\r\n")
+    src.write_bytes(body.encode())
+    cp.mark_xodr(src, tmp_path / "b.xodr")
+    out = (tmp_path / "b.xodr").read_bytes().decode()
+    assert "\r\n" in out and out.count("\n") == out.count("\r\n")
+    assert 'value="clinker,red_asphalt"' in out
+    assert len(out) - len(body) < 80

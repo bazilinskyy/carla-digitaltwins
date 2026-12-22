@@ -617,7 +617,9 @@ def apply(ue: Path, region: str = "NL", xodr=None, bgt=True, log=print, tex_px: 
 
 def mark_xodr(src: Path, dst: Path, add: str = STYLE) -> str:
     """Copy the OpenDRIVE with ``add`` in its header's twinPaving user data (kept with the styles already there)."""
-    text = Path(src).read_text(encoding="utf-8")
+    with open(src, encoding="utf-8", newline="") as fh:      # keep the file's own line ends (a Windows tree's CRLF)
+        text = fh.read()
+    nl = "\r\n" if "\r\n" in text[:4000] else "\n"
     old = xodrlanes.read_user_data(src, "twinPaving") or ""
     styles = sorted({s for s in old.split(",") if s} | {add})
     text = re.sub(r'[ \t]*<userData code="twinPaving"[^>]*/>\r?\n?', "", text)
@@ -626,10 +628,11 @@ def mark_xodr(src: Path, dst: Path, add: str = STYLE) -> str:
     if m is None:
         raise ValueError("no <header> in " + str(src))
     if m.group(1) == "/":
-        text = text[:m.start()] + m.group(0)[:-2] + ">\n        " + tag + "\n    </header>" + text[m.end():]
+        text = text[:m.start()] + m.group(0)[:-2] + ">" + nl + "        " + tag + nl + "    </header>" + text[m.end():]
     else:
-        text = text[:m.end()] + "\n        " + tag + text[m.end():]
-    Path(dst).write_text(text, encoding="utf-8")
+        text = text[:m.end()] + nl + "        " + tag + text[m.end():]
+    with open(dst, "w", encoding="utf-8", newline="") as fh:
+        fh.write(text)
     return ",".join(styles)
 
 
