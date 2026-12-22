@@ -932,3 +932,9 @@ def test_twin_passes_no_footway_tiles_to_the_cycle_step(monkeypatch, tmp_path):
         args.func(args)
         cyc = [c for c in ran if len(c) > 1 and Path(c[1]).name == "cycle_paths.py"]
         assert len(cyc) == 1 and ("--no-footway-tiles" in cyc[0]) == want
+    # --footway-tiles forces them where the region's default is off (and is passed on, not dropped)
+    ran.clear()
+    args = cli._build_parser().parse_args(base + ["--footway-tiles"])
+    args.func(args)
+    cyc = [c for c in ran if len(c) > 1 and Path(c[1]).name == "cycle_paths.py"]
+    assert len(cyc) == 1 and "--footway-tiles" in cyc[0] and "--no-footway-tiles" not in cyc[0]
