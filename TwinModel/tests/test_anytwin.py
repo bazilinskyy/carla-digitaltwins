@@ -907,3 +907,28 @@ def test_steps_import_this_checkout_first(tmp_path):
                  out, cwd=tmp_path)
     assert r["rc"] == 0
     assert ("PKG=" + str(twin.PKG)) in out.read_text()
+
+
+def test_twin_passes_no_footway_tiles_to_the_cycle_step(monkeypatch, tmp_path):
+    """Footway tiles are on by default in the Netherlands (Pavlo, 2026-12-22); `twinmodel twin --no-footway-tiles`
+    turns them off in the cycle step (tools/cycle_paths.py)."""
+    _offline_country(monkeypatch, "NL")
+    out = tmp_path / "t"
+    (out / "ue").mkdir(parents=True)
+    (out / "ue" / "manifest.json").write_text(json.dumps({"name": "T", "assets": [], "stats": {"assets": 1}}))
+    monkeypatch.setattr(twin, "_undo_detail", lambda ue: None)
+    ran = []
+
+    def fake_run(cmd, log_path, cwd=None, watchdog=None, nice=0):
+        ran.append([str(c) for c in cmd])
+        return {"rc": 0, "seconds": 1.0, "peak_rss_gb": 0.0, "killed": None, "tail": []}
+    monkeypatch.setattr(twin, "run", fake_run)
+    from twinmodel import cli
+    base = ["twin", "--bbox", *map(str, SALAMANCA), "--name", "T", "--out", str(out), "--cache",
+            str(tmp_path / "data"), "--country", "NL", "--skip", "build,export,buildings,ground,clearance,farring,nav"]
+    for extra, want in (([], False), (["--no-footway-tiles"], True)):
+        ran.clear()
+        args = cli._build_parser().parse_args(base + extra)
+        args.func(args)
+        cyc = [c for c in ran if len(c) > 1 and Path(c[1]).name == "cycle_paths.py"]
+        assert len(cyc) == 1 and ("--no-footway-tiles" in cyc[0]) == want

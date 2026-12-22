@@ -24,7 +24,8 @@ Runs the whole pipeline with the best open data of the place's country (twinmode
 5e. paving   ``tools/road_paving.py``: brick and sett streets (OSM surface) paved in the road surface itself, the
               OpenDRIVE marked so coupled-carla lays no overlay slabs
 5e2. cycle  ``tools/cycle_paths.py``: red cycle paths (NL: the BGT's asphalt fietspaden and the OpenDRIVE's biking
-              lanes, never on its car lanes) cut into the surface meshes, the OpenDRIVE marked twinPaving red_asphalt
+              lanes, never on its car lanes) cut into the surface meshes, the OpenDRIVE marked twinPaving red_asphalt;
+              in NL also the edge band and footway tiles on the BGT's tiled footways (--no-footway-tiles: none)
 5f. far ring ``tools/far_ring.py``: the real landscape around the twin out to the horizon (terrain, aerial photo,
               low-LOD buildings to 3 km, forest canopy to 8 km, ground to 60 km) in <out>/ue/far_ring/, named in the
               manifest so the bake places it (--skip farring: none; aerial and long views then end at the twin)
@@ -408,7 +409,8 @@ def twin(args) -> int:
         if not step("paving", pcmd, lambda: False, lambda: _paving_text(man_path)):
             say("note", "paving", "paved streets keep asphalt (coupled-carla lays its overlay slabs)")
         ycmd = [py, TOOLS / "cycle_paths.py", out / "ue", "--region", (iso2 or "").upper(), "--xodr", xodr,
-                "--xodr-out", xodr] + (["--footway-tiles"] if getattr(args, "footway_tiles", False) else [])
+                "--xodr-out", xodr] + (["--no-footway-tiles"] if getattr(args, "no_footway_tiles", False)
+                                       else ["--footway-tiles"] if getattr(args, "footway_tiles", False) else [])
         if not step("cycle", ycmd, lambda: False, lambda: _cycle_text(man_path)):
             say("note", "cycle", "cycle paths keep the surface they lie on (coupled-carla lays red strips in NL)")
         # after every step that writes building meshes per tile (clearance's cut faces, detail): cells (shade79)
@@ -705,6 +707,9 @@ def add_parser(sub):
                    help="the export's water step (twinmodel.water): auto (default) = on, skipped with a warning when "
                         "its data cannot be fetched; off = no water (the land fill over rivers, as before 2026-12-05)")
     t.add_argument("--water-tile", help="a coupled-carla port tile folder (water_5m.npz, water.geojson) for the water")
+    t.add_argument("--no-footway-tiles", action="store_true",
+                   help="no footway tiles on the BGT's tiled footways (the Netherlands; on by default there): the "
+                        "footways keep the pavement's own paving")
     t.add_argument("--no-global-buildings", action="store_true",
                    help="where no national building model exists keep the OSM blocks (no Overture/OSM prisms)")
     t.add_argument("--clearance-max-road", type=int, default=0,
@@ -712,7 +717,8 @@ def add_parser(sub):
     t.add_argument("--clearance-max-walk", type=int, default=0,
                    help="sidewalk-lane samples a building may still block after the clearance cut (default 0)")
     t.add_argument("--footway-tiles", action="store_true",
-                   help="the cycle step also lays BGT footway tiles (tools/cycle_paths.py --footway-tiles; NL only)")
+                   help="footway tiles on the BGT's tiled footways even where the region's default is off "
+                        "(cycle_paths.py --footway-tiles; on by default in the Netherlands)")
     t.add_argument("--bake", action="store_true", help="bake the level (needs the CARLA 1.0 editor)")
     t.add_argument("--carla-root", help="CARLA ue58-dev source tree, built with the editor")
     t.add_argument("--engine", help="its UE 5.8 engine root (holds Engine/Binaries)")

@@ -480,10 +480,13 @@ meshes):
   A light concrete edge band (`concrete_band`, 0.12 m, an opsluitband) runs along every edge of the red that is not a
   car lane, cut into the surface meshes beside it the same way: the ground beyond a cycle path was plain grey with no
   edge, so walkers seemed to share the path and a sign on the real verge looked mid-walkway (Pavlo's review of
-  twin_eindhoven, 2026-12-12). EhvCentre 145 pieces, 4,800 m2 of meshes; TUeCampus 80, 2,500 m2. `--footway-tiles`
-  also paints the BGT's tiled footways (`voetpad`, open verharding) as 30 x 30 cm footway tiles (`tiles`); off by
-  default, as over a whole city they replace the pavements' own paving (EhvCentre 1,895 polygons, 380,000 m2 of
-  meshes, 11 min). `--no-edge-band` leaves the band out.
+  twin_eindhoven, 2026-12-12). EhvCentre 145 pieces, 4,800 m2 of meshes; TUeCampus 80, 2,500 m2. In the
+  Netherlands the BGT's tiled footways (`wegdeel` `voetpad` with `fysiek_voorkomen` = `open verharding`: tiles and
+  bricks) are painted as 30 x 30 cm footway tiles (`tiles`) by default, also where no cycle path runs (Pavlo,
+  2026-12-22, once their cut edges were closed); asphalt or concrete footways (`gesloten verharding`) and unpaved ones
+  keep the pavement's own paving. EhvCentre: 1,895 BGT footways, 250 tile pieces, the cycle step about 4 -> 16 min.
+  `--no-footway-tiles` (also on `twinmodel twin`, passed to the cycle step) leaves them out; other countries have no
+  footway tiles. `--no-edge-band` leaves the band out.
   Each pass (red, band, tiles) cuts the meshes the pass before left, so the cuts keep every piece, however small:
   until 2026-12-22 a cut piece under 0.02 m2 was dropped from both sides, and the band's re-cut of the small
   triangles along the red's edge left rows of black slits along every edge band, sawtooth holes along the footway
