@@ -144,3 +144,92 @@ def test_an_edge_band_and_footway_tiles_beside_the_red(tmp_path):
     assert cp.restore(ue)
     man = json.loads((ue / "manifest.json").read_text())
     assert not any(a.get("cycle_path") for a in man["assets"])
+
+
+def _grid_mesh(x0, y0, x1, y1, step, z=1.0):
+    """A flat mesh of right triangles, `step` m apart (as the export's 5 m ground grids, finer here)."""
+    xs, ys = np.arange(x0, x1 + 1e-9, step), np.arange(y0, y1 + 1e-9, step)
+    gx, gy = np.meshgrid(xs, ys)
+    v = np.column_stack([gx.ravel(), gy.ravel(), np.full(gx.size, z)])
+    nx = len(xs)
+    f = []
+    for j in range(len(ys) - 1):
+        for i in range(nx - 1):
+            a, b, c, d = j * nx + i, j * nx + i + 1, (j + 1) * nx + i + 1, (j + 1) * nx + i
+            f += [[a, b, c], [a, c, d]]
+    return v, np.tile([0.0, 0.0, 1.0], (len(v), 1)), v[:, :2] * 0.1, np.array(f)
+
+
+def _cover(parts):
+    import shapely
+    polys = []
+    for v, f in parts:
+        if len(f):
+            p = shapely.polygons(v[f][:, :, :2])
+            polys += [q for q in p if q.is_valid and q.area > 0]
+    return shapely.unary_union(polys)
+
+
+def test_cutting_pass_after_pass_along_the_same_edge_leaves_no_hole():
+    """tiles80: the red, then its edge band, then the footway tiles are each cut into the meshes the pass before left.
+    The cuts make small triangles along the red's edge, and the next pass along the band's edges used to drop every
+    piece under 0.02 m2 from both sides: rows of black slits along the band and sawtooth holes beside the tiles. Now
+    every piece is kept (or a sliver stays with its triangle) and the surface stays whole, pass after pass."""
+    import shapely
+    from shapely.geometry import Polygon
+    cp = _tool()
+    v, n, uv, f = _grid_mesh(0, 0, 20, 20, 0.4)
+    src = _cover([(v, f)])
+    # a cycle path at a slant to the grid, its 0.12 m band, a footway beyond it with a wobbly real-world edge
+    red = Polygon([(0, 8.03), (20, 9.71), (20, 11.71), (0, 10.03)])
+    halo = red.buffer(cp.BAND_M, join_style=2)
+    band = halo.difference(red)
+    walk = Polygon([(0, 10.0)] + [(x, 12.9 + 0.13 * np.sin(x * 1.7)) for x in np.arange(0, 20.01, 0.37)]
+                   + [(20, 15.0), (0, 15.0)])
+    foot = walk.difference(halo)
+    pieces = []
+    rest = (v, n, uv, f)
+    for reg in (red, band, foot):
+        shapely.prepare(reg)
+        rest, part, m2 = cp.split_mesh(*rest, reg, prepared=True)
+        pieces.append(part)
+        assert abs(m2 - _cover([(part[0], part[2])]).area) < 1e-6
+    out = _cover([(rest[0], rest[3])] + [(p[0], p[2]) for p in pieces])
+    lost = src.difference(out)
+    assert lost.area < 1e-6, f"{lost.area:.4f} m2 of holes"
+    # each painted piece is where its region is (to a sliver), and the band is all there along the path
+    for reg, part in zip((red, band, foot), pieces):
+        cov = _cover([(part[0], part[2])])
+        assert cov.symmetric_difference(reg.intersection(src)).area < 0.01 * reg.intersection(src).area + 0.02
+    bandcov = _cover([(pieces[1][0], pieces[1][2])])
+    assert bandcov.area > 0.9 * band.intersection(src).area
+    # flush: every piece at the height of the mesh it came from
+    assert np.allclose(rest[0][:, 2], 1.0) and all(np.allclose(p[0][:, 2], 1.0) for p in pieces)
+
+
+def test_a_sliver_cut_off_stays_with_its_triangle():
+    """A region that only grazes a triangle (a corner under MIN_PIECE_M2 and a small share of it) does not cut it:
+    no needle triangles (Unreal's tangents and Nanite make dark streaks of them), and nothing is lost."""
+    from shapely.geometry import Polygon
+    cp = _tool()
+    v = np.array([[0, 0, 0], [4, 0, 0], [0, 4, 0]], float)
+    n = np.tile([0.0, 0.0, 1.0], (3, 1))
+    f = np.array([[0, 1, 2]])
+    graze = Polygon([(-1, -1), (0.05, -1), (0.05, 0.05), (-1, 0.05)])        # 0.0025 m2 of the corner
+    rest, part, m2 = cp.split_mesh(v, n, v[:, :2], f, graze)
+    assert len(part[2]) == 0 and len(rest[3]) == 1 and m2 == 0.0
+    most = Polygon([(-1, -1), (5, -1), (5, 5), (-1, 5)]).difference(graze)  # all of it but that corner
+    rest, part, m2 = cp.split_mesh(v, n, v[:, :2], f, most)
+    assert len(rest[3]) == 0 and len(part[2]) == 1 and abs(m2 - 8.0) < 1e-9
+    half = Polygon([(-1, -1), (1, -1), (1, 5), (-1, 5)])                    # a real cut: both sides kept
+    rest, part, m2 = cp.split_mesh(v, n, v[:, :2], f, half)
+    assert abs(m2 - (8.0 - 0.5 * 3 * 3)) < 1e-9
+    assert abs(_cover([(rest[0], rest[3])]).area + m2 - 8.0) < 1e-9
+
+
+def test_polygons_of_nested_results():
+    from shapely.geometry import GeometryCollection, LineString, MultiPolygon, Polygon
+    cp = _tool()
+    a, b = Polygon([(0, 0), (1, 0), (1, 1)]), Polygon([(2, 0), (3, 0), (3, 1)])
+    g = GeometryCollection([LineString([(0, 0), (1, 1)]), MultiPolygon([a, b])])
+    assert len(cp._polygons(g)) == 2 and abs(sum(t.size for t in cp._triangles(g)) - 12) == 0

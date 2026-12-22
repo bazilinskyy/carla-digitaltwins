@@ -52,7 +52,9 @@ RED_REGIONS = {"NL"}
 TARGET_KINDS = ("drivable", "parking", "sidewalk", "island", "median", "verge", "ground", "groundplane")
 CAR_LANES = ("driving", "parking", "bidirectional", "entry", "exit", "onRamp", "offRamp", "connectingRamp")
 MIN_FLAT = 0.5          # |normal z| below this: a kerb face or a wall, never painted
-MIN_PIECE_M2 = 0.02     # split pieces smaller than this are dropped (slivers)
+MIN_PIECE_M2 = 0.02     # a side of a cut smaller than this (and than MIN_PIECE_FRAC of its triangle) is not cut off
+MIN_PIECE_FRAC = 0.02   # (the whole triangle goes to the other side: no sliver, and never a hole)
+MIN_TRI_M2 = 1e-7       # triangles of a cut piece below this are degenerate (zero area) and left out
 TILE_M = paving_textures.TILE_M
 BGT_API = "https://api.pdok.nl/kadaster/bgt/ogc/v1/collections/wegdeel/items"
 BGT_CREDIT = "BGT via PDOK (CC BY 4.0)"
@@ -272,20 +274,59 @@ def _bary(p, a, b, c):
     return np.column_stack([1.0 - v - w, v, w])
 
 
+def _polygons(geom):
+    """The polygons of any shapely result (a polygon, a multi-polygon or a collection, nested or not)."""
+    if geom is None or geom.is_empty:
+        return []
+    if geom.geom_type == "Polygon":
+        return [geom]
+    if hasattr(geom, "geoms"):
+        return [p for g in geom.geoms for p in _polygons(g)]
+    return []
+
+
+def _area(geom):
+    return float(sum(p.area for p in _polygons(geom)))
+
+
 def _triangles(geom):
-    """Triangles [(3, 2) arrays] covering a polygonal shapely geometry (constrained Delaunay)."""
+    """Triangles [(3, 2) arrays] covering a polygonal shapely geometry (constrained Delaunay). Every polygon of it is
+    covered, however small: dropping the small ones left holes along the cut (tiles80, below); only zero-area
+    triangles (collinear corners) are left out."""
     import shapely
     out = []
-    if geom is None or geom.is_empty:
-        return out
-    for poly in getattr(geom, "geoms", [geom]):
-        if poly.geom_type != "Polygon" or poly.area < MIN_PIECE_M2:
+    for poly in _polygons(geom):
+        if poly.area <= MIN_TRI_M2:
             continue
-        for t in shapely.constrained_delaunay_triangles(poly).geoms:
-            co = np.asarray(t.exterior.coords)[:3]
-            if len(co) == 3:
-                out.append(co)
+        if not poly.is_valid:
+            poly = shapely.make_valid(poly)
+            out += _triangles(poly) if poly.geom_type != "Polygon" else _triangles_one(poly)
+            continue
+        out += _triangles_one(poly)
     return out
+
+
+def _triangles_one(poly):
+    import shapely
+    out = []
+    for t in shapely.constrained_delaunay_triangles(poly).geoms:
+        co = np.asarray(t.exterior.coords)[:3]
+        if len(co) == 3 and 0.5 * abs((co[1, 0] - co[0, 0]) * (co[2, 1] - co[0, 1])
+                                     - (co[1, 1] - co[0, 1]) * (co[2, 0] - co[0, 0])) > MIN_TRI_M2:
+            out.append(co)
+    return out
+
+
+def _side(inter_m2, diff_m2, tri_m2):
+    """Where a triangle across the outline goes: "red" or "rest" whole (the other side is a negligible sliver), or
+    "split". A sliver is below MIN_PIECE_M2 and below MIN_PIECE_FRAC of the triangle; until tiles80 (2026-12-22) the
+    pieces below MIN_PIECE_M2 were dropped from BOTH sides, and since each pass re-cuts the small triangles of the pass
+    before along the same edge (red, then its edge band, then the footway tiles), rows of them vanished: black
+    sawtooth slits along the red's edge band and the tiles (floor79's A/B, EhvCentre 43 slits in 50 x 50 m)."""
+    small = min(MIN_PIECE_M2, MIN_PIECE_FRAC * tri_m2)
+    if inter_m2 < small or diff_m2 < small:
+        return "red" if inter_m2 >= diff_m2 else "rest"
+    return "split"
 
 
 def split_mesh(v, n, uv, f, red, prepared=None):
@@ -329,11 +370,17 @@ def split_mesh(v, n, uv, f, red, prepared=None):
         emit(v[used], n[used], inv.reshape(-1, 3), None, "red")
         t = v[ff]
         red_area += float(0.5 * np.linalg.norm(np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0]), axis=1).sum())
+    whole_red, whole_rest = [], []
     for i in np.nonzero(across)[0]:
         ids = f[i]
         a, b, c = v[ids[0]], v[ids[1]], v[ids[2]]
         tp = polys[i]
-        for bucket, geom in (("red", tp.intersection(red)), ("rest", tp.difference(red))):
+        gi, gd = tp.intersection(red), tp.difference(red)
+        side = _side(_area(gi), _area(gd), tp.area)
+        if side != "split":
+            (whole_red if side == "red" else whole_rest).append(i)
+            continue
+        for bucket, geom in (("red", gi), ("rest", gd)):
             for co in _triangles(geom):
                 w = _bary(co, a[:2], b[:2], c[:2])
                 vs = w @ v[ids]
@@ -348,6 +395,16 @@ def split_mesh(v, n, uv, f, red, prepared=None):
                     red_area += 0.5 * float(np.linalg.norm(pn))
                 else:
                     emit(vs, ns, fs, w @ uv[ids], "rest")
+    if whole_rest:
+        ff = f[whole_rest]
+        used, inv = np.unique(ff.reshape(-1), return_inverse=True)
+        emit(v[used], n[used], inv.reshape(-1, 3), uv[used], "rest")
+    if whole_red:
+        ff = f[whole_red]
+        used, inv = np.unique(ff.reshape(-1), return_inverse=True)
+        emit(v[used], n[used], inv.reshape(-1, 3), None, "red")
+        t = v[ff]
+        red_area += float(0.5 * np.linalg.norm(np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0]), axis=1).sum())
 
     def cat(lst, w):
         return np.concatenate(lst) if lst else np.zeros((0, w))

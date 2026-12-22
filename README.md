@@ -480,6 +480,12 @@ meshes):
   also paints the BGT's tiled footways (`voetpad`, open verharding) as 30 x 30 cm footway tiles (`tiles`); off by
   default, as over a whole city they replace the pavements' own paving (EhvCentre 1,895 polygons, 380,000 m2 of
   meshes, 11 min). `--no-edge-band` leaves the band out.
+  Each pass (red, band, tiles) cuts the meshes the pass before left, so the cuts keep every piece, however small:
+  until 2026-12-22 a cut piece under 0.02 m2 was dropped from both sides, and the band's re-cut of the small
+  triangles along the red's edge left rows of black slits along every edge band, sawtooth holes along the footway
+  tiles and dark cracks across them (floor79's A/B; EhvCentre 498 m2 of holes in the surface, now none). A side of
+  a cut below 0.02 m2 and 2 % of its triangle is not cut off: the triangle goes whole to the other side (no needle
+  triangles). road_paving.py shares the cut (EhvCentre's clinker streets had 6 m2 of such holes).
 - **far ring** (`tools/far_ring.py`): the real landscape around the twin out to the horizon (below).
 
 **TU/e campus landmarks** (TUeCampus, `tools/landmarks.py`), each from measured data plus published descriptions;
