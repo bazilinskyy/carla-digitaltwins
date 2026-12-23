@@ -213,6 +213,10 @@ FLUSH_M = 0.5               # ... after lying flush with the road this far from 
 RAMP_KINDS = ("sidewalk", "island", "median", "verge", "ground", "groundplane", "curb", "riser")
 RAMP_DZ = (0.03, 0.40)      # only vertices this high above the road beside them ramp (kerb height, never walls)
 CARRIAGE_Z_KINDS = ("drivable", "parking", "crossing")
+# every mesh kind the step may cut or change (paving_in_place splits the export into tile blocks by these: each such
+# mesh in one block only, else a crossing's red is cut once per block and its pieces listed thrice; tiles80 2026-12-23)
+CUT_KINDS = tuple(sorted(set(TARGET_KINDS) | set(FOOT_KINDS) | set(CROSSING_PAINT_KINDS) | set(RAMP_KINDS)
+                         | set(CARRIAGE_Z_KINDS)))
 
 
 def foot_style(plus) -> str:
