@@ -25,11 +25,17 @@ BBOX = (41.3905, 2.1630, 41.3945, 2.1690)
 @pytest.fixture(scope="module")
 def model():
     # These tests exercise the legacy approach-stage policy independently.
+    # The profile is process-global: restore it on teardown, or every later module (e.g.
+    # test_profiles_surfaces::test_default_profile_is_eu_dense) runs under this modified copy.
     from dataclasses import replace
+    previous = profiles.get()
     profiles.activate(replace(profiles.EU_DENSE, junction=replace(
         profiles.EU_DENSE.junction, lane_signal_phases=False)))
-    return build_lanegraph(load_fixture(FIXTURE), LocalFrame.from_bbox(*BBOX), BBOX,
-                           name="eixample")
+    try:
+        yield build_lanegraph(load_fixture(FIXTURE), LocalFrame.from_bbox(*BBOX), BBOX,
+                              name="eixample")
+    finally:
+        profiles.activate(previous)
 
 
 @pytest.fixture(scope="module")
