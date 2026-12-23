@@ -36,6 +36,9 @@ def _export(tmp_path):
            "bbox_wgs84": [51.39, 5.39, 51.41, 5.41], "textures": {}, "spawn_points": [], "assets": assets}
     (ue / "manifest.json").write_text(json.dumps(man))
     (ue / "ATTRIBUTION.md").write_text("# T\n")
+    (ue / "textures").mkdir()
+    (ue / "textures" / "T_building_d.png").write_bytes(b"building texture")
+    (ue / "textures" / "T_T_paving_clinker_d.png").write_bytes(b"an older paving texture")
     (tmp_path / "m.xodr").write_bytes(XODR.replace("\n", "\r\n").encode())
     return ue
 
@@ -63,6 +66,7 @@ def test_tile_blocks_give_the_same_result_as_one_run(tmp_path, monkeypatch):
     _fake_bgt(cp, monkeypatch)
     ue = _export(tmp_path)
     before = {p.name: p.read_bytes() for p in (ue / "meshes").iterdir()}
+    tex_before = {p.name: p.read_bytes() for p in (ue / "textures").iterdir()}
     kinds = set(cp.TARGET_KINDS) | set(cp.FOOT_KINDS)
     one = tmp_path / "one"
     pip.link_copy(ue, one)
@@ -85,6 +89,10 @@ def test_tile_blocks_give_the_same_result_as_one_run(tmp_path, monkeypatch):
     assert _result(x) == _result(one)
     assert {p.name: p.read_bytes() for p in (ue / "meshes").iterdir()} == before      # hard links never written
     assert not (ue / "cycle_backup").exists()
+    assert {p.name: p.read_bytes() for p in (ue / "textures").iterdir()} == tex_before
+    assert (x / "textures" / "T_building_d.png").stat().st_ino == (ue / "textures" / "T_building_d.png").stat().st_ino
+    assert (x / "textures" / "T_T_paving_clinker_d.png").stat().st_ino != \
+        (ue / "textures" / "T_T_paving_clinker_d.png").stat().st_ino            # paving textures: copies
     out = pip.finish_cycle(cp, W, x, tmp_path / "m.xodr")
     changed = (W / "changed.txt").read_text().split()
     assert sorted(changed) == ["T_drivable_0", "T_drivable_1", "T_sidewalk_0", "T_sidewalk_1"]
