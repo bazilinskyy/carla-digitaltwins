@@ -251,3 +251,44 @@ def test_the_main_roads_connecting_lanes_do_not_take_a_brick_mouth(tmp_path):
                             (5, 1, -10, 0, 0, 20, [(1, 6.0), (-1, 3.5)], None, 1, 3)])   # its left lane reaches y = 6
     reg = road_paving.lane_regions(xodr, [main, side], 0, {"r1": [1], "r3": [3]})["sett"]
     assert reg.contains(Point(0, 5.5)) and not reg.contains(Point(-5, 1))
+
+
+def test_bgt_decides_first_where_it_covers_the_lanes(tmp_path):
+    """NL (real74 2026-12-23): BGT's surface wins on every SEG_M stretch whose lanes its road parts cover at least half;
+    open without a finer type keeps OSM's open material, else the Dutch brick; elsewhere OSM decides."""
+    from shapely.geometry import box
+    xodr = _xodr(tmp_path, [(1, -1, -50, 0, 0, 100, [(1, 3.0), (-1, 3.0)], "r1", None, None),
+                            (2, -1, -50, 20, 0, 100, [(1, 3.0), (-1, 3.0)], "r2", None, None),
+                            (3, -1, -50, 40, 0, 100, [(1, 3.0), (-1, 3.0)], "r3", None, None),
+                            (4, -1, -50, 60, 0, 100, [(1, 3.0), (-1, 3.0)], "r4", None, None)])
+    styles = {1: (None, 0, None), 2: ("clinker", 0, None), 3: ("sett", 0, None), 4: (None, 0, None)}
+    bgt = [(box(-50, -4, 0, 4), "open verharding", None, 0),                 # road 1: west half paved, no finer type
+           (box(-50, 16, 50, 24), "gesloten verharding", None, 0),           # road 2: asphalt in BGT
+           (box(-50, 36, 50, 44), "open verharding", None, 0),               # road 3: open, OSM says sett
+           (box(-50, 56, 50, 64), "open verharding", "betonstraatstenen", 0),  # road 4: concrete blocks
+           (box(-50, 56, 50, 64), "open verharding", "gebakken klinkers", 1)]  # another level: ignored
+    out, rep = road_paving.bgt_stretch_styles(xodr, styles, bgt)
+    st1, _, segs1 = out[1]
+    assert st1 is None and segs1[0][2] == "clinker" and abs(segs1[0][1] - 50) <= 2.1 and segs1[-1][2] is None
+    assert out[2][0] is None and out[2][2] is None
+    assert out[3][0] == "sett" and out[4][0] == "pavers"
+    assert rep["bgt_m"] > 340 and 40 <= rep["osm_m"] <= 52 and rep["changed_m"] > 140
+
+
+def test_bgt_under_half_the_lanes_leaves_osm(tmp_path):
+    from shapely.geometry import box
+    xodr = _xodr(tmp_path, [(1, -1, -50, 0, 0, 100, [(1, 3.0), (-1, 3.0)], "r1", None, None)])
+    out, rep = road_paving.bgt_stretch_styles(xodr, {1: ("clinker", 0, None)},
+                                              [(box(-50, -3, 50, -1), "gesloten verharding", None, 0)])
+    assert out[1][0] == "clinker" and rep["bgt_m"] == 0
+
+
+def test_only_dutch_twins_read_the_bgt(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(road_paving, "bgt_roads", lambda *a, **k: calls.append(a) or [])
+    x = tmp_path / "T.xodr"
+    x.write_text("<OpenDRIVE/>")
+    for region in ("CH", "ES", "FI", "JP", "US", "", None):
+        assert road_paving.bgt_for(region, {}, tmp_path, x) is None
+    assert road_paving.bgt_for("NL", {}, tmp_path, None) is None and not calls
+    assert road_paving.bgt_for("nl", {}, tmp_path, x) == [] and len(calls) == 1
