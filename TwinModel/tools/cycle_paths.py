@@ -55,6 +55,10 @@ CAR_LANES = ("driving", "parking", "bidirectional", "entry", "exit", "onRamp", "
 MIN_FLAT = 0.5          # |normal z| below this: a kerb face or a wall, never painted
 MIN_PIECE_M2 = 0.02     # a side of a cut smaller than this (and than MIN_PIECE_FRAC of its triangle) is not cut off
 MIN_PIECE_FRAC = 0.02   # (the whole triangle goes to the other side: no sliver, and never a hole)
+SNAP_M = 0.005          # ... and only when it is no thicker than this (2 x area / perimeter: a triangle's inradius, a
+                        # strip's width). A long thin triangle's tip is under 2 % of it and went whole to the other side:
+                        # red spikes 0.2 m out of the path, ground slivers 1 m into it, the 0.12 m edge band left out of
+                        # long terrain triangles -> gaps (tiles80, TUeCampusWin 2026-12-23)
 MIN_TRI_M2 = 1e-7       # triangles of a cut piece below this are degenerate (zero area) and left out
 # Leaner cuts (tiles80, real74 2026-12-23: EhvCity's tiles step grew its 3236 re-cut meshes from 6.1M to 18.0M
 # triangles and added 18.7M in pieces, 2.15x the twin, while its frame rate and video memory are the problem). The BGT
@@ -299,7 +303,7 @@ def _paint_pass(ue, man, region, kinds, key, style, suffix, log, extra=None):
         asset = f"{a['asset']}_{suffix}"
         rel = f"meshes/cycle/{asset}.glb"
         (ue / rel).parent.mkdir(parents=True, exist_ok=True)
-        bbox = write_glb(ue / rel, asset, part[0], part[1], part[0][:, :2] / TILE_M, part[2], key)
+        bbox = write_glb(ue / rel, asset, part[0], part[1], paving_textures.tile_uv(part[0])[0], part[2], key)
         new_assets.append({"file": rel, "asset": asset, "layer": a.get("layer", 0), "kind": a["kind"],
                            "material": a.get("material", "road"), "semantic": a.get("semantic", "Sidewalk"),
                            "tile": list(a.get("tile", [0, 0])), "vertices": int(len(part[0])),
@@ -427,6 +431,12 @@ def _side(inter_m2, diff_m2, tri_m2):
 
 
 
+def _thickness(geom):
+    """How thick the small side of a cut is (m, 2 x area / perimeter of its thickest polygon): what leaving it to the
+    other side would show. A 1 mm sliver along the outline is invisible; a tip 2 cm wide or a 0.12 m band is not."""
+    return max((2.0 * p.area / p.length for p in _polygons(geom) if p.length > 0), default=0.0)
+
+
 def local_region(region, v, margin=1.0):
     """The region clipped to the box of the vertices v (model metres) plus a margin, prepared: what a mesh is cut
     against. A city's region (EhvCity: the band along 2,266 cycle paths) is one huge multipolygon, and every
@@ -492,6 +502,9 @@ def split_mesh(v, n, uv, f, red, prepared=None, merge=True):
         gi, gd = tp.intersection(red), tp.difference(red)
         side = _side(_area(gi), _area(gd), tp.area)
         if side != "split":
+            if _thickness(gd if side == "red" else gi) > SNAP_M:
+                side = "split"
+        if side != "split":
             (whole_red if side == "red" else whole_rest).append(i)
             continue
         for bucket, geom in (("red", gi), ("rest", gd)):
@@ -547,7 +560,11 @@ def merge_coplanar(v, n, uv, f, ztol=None, uvtol=None, ntol=None, simplify=None)
     ztol = MERGE_Z_M if ztol is None else ztol
     uvtol = MERGE_UV if uvtol is None else uvtol
     ntol = MERGE_N if ntol is None else ntol
-    simplify = MERGE_SIMPLIFY_M if simplify is None else simplify
+    if simplify is None:
+        # only the points float32 cannot tell apart (2 ulp of the coordinates: the glb between passes): a corner the
+        # cut put there stays, else the piece beside it keeps it and a hairline opens between them (0.3 mm at most)
+        m = float(np.abs(v[:, :2]).max()) if len(v) else 1.0
+        simplify = min(MERGE_SIMPLIFY_M, 2.0 * 2.0 ** (np.floor(np.log2(max(m, 1.0))) - 23))
     F = len(f)
     if F < 3:
         return v, n, uv, f
@@ -786,6 +803,8 @@ def _densify(ue, assets, rings, zone):
                 continue
         nrm, uv, f = gltf_to_model(g["normals"].astype(float)), g["uvs"].astype(float), g["faces"].astype(np.int64)
         cut = False
+        # a paving piece keeps the UV offset it was written with (paving_textures.tile_uv); others get none, as before
+        off = np.round(v[0, :2] / TILE_M - uv[0]) if a.get("cycle_path") and len(v) else np.zeros(2)
         for r in rings:
             loc = local_region(r, v)
             if loc is None:
@@ -794,7 +813,7 @@ def _densify(ue, assets, rings, zone):
             if len(part[2]) == 0 or len(rf) == 0:
                 continue
             v = np.concatenate([rv, part[0]]); nrm = np.concatenate([rn, part[1]])
-            uv = np.concatenate([ruv, part[0][:, :2] / TILE_M]); f = np.concatenate([rf, part[2] + len(rv)])
+            uv = np.concatenate([ruv, paving_textures.tile_uv(part[0], off)[0]]); f = np.concatenate([rf, part[2] + len(rv)])
             cut = True
         if not cut:
             continue
@@ -950,7 +969,7 @@ def apply(ue: Path, region: str = "NL", xodr=None, bgt=True, log=print, tex_px: 
         asset = f"{a['asset']}_cy"
         rel = f"meshes/cycle/{asset}.glb"
         (ue / rel).parent.mkdir(parents=True, exist_ok=True)
-        bbox = write_glb(ue / rel, asset, redp[0], redp[1], redp[0][:, :2] / TILE_M, redp[2], KEY)
+        bbox = write_glb(ue / rel, asset, redp[0], redp[1], paving_textures.tile_uv(redp[0])[0], redp[2], KEY)
         new_assets.append({"file": rel, "asset": asset, "layer": a.get("layer", 0), "kind": a["kind"],
                            "material": a.get("material", "road"), "semantic": a.get("semantic", "Road"),
                            "tile": list(a.get("tile", [0, 0])), "vertices": int(len(redp[0])),

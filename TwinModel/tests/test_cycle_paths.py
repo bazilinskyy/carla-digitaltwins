@@ -1,6 +1,7 @@
 """tools/cycle_paths.py: red cycle paths cut into the twin's own surface meshes."""
 import importlib.util
 import json
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -208,23 +209,84 @@ def test_cutting_pass_after_pass_along_the_same_edge_leaves_no_hole():
 
 
 def test_a_sliver_cut_off_stays_with_its_triangle():
-    """A region that only grazes a triangle (a corner under MIN_PIECE_M2 and a small share of it) does not cut it:
-    no needle triangles (Unreal's tangents and Nanite make dark streaks of them), and nothing is lost."""
+    """A region that only grazes a triangle (a corner under MIN_PIECE_M2, a small share of it, and within SNAP_M of
+    the outline) does not cut it: no needle triangles (Unreal's tangents and Nanite make dark streaks of them), and
+    nothing is lost. A corner that reaches further is cut, however small its share (tiles80 2026-12-23)."""
     from shapely.geometry import Polygon
     cp = _tool()
     v = np.array([[0, 0, 0], [4, 0, 0], [0, 4, 0]], float)
     n = np.tile([0.0, 0.0, 1.0], (3, 1))
     f = np.array([[0, 1, 2]])
-    graze = Polygon([(-1, -1), (0.05, -1), (0.05, 0.05), (-1, 0.05)])        # 0.0025 m2 of the corner
+    e = cp.SNAP_M * 0.6
+    graze = Polygon([(-1, -1), (e, -1), (e, e), (-1, e)])                  # a corner within SNAP_M
     rest, part, m2 = cp.split_mesh(v, n, v[:, :2], f, graze)
     assert len(part[2]) == 0 and len(rest[3]) == 1 and m2 == 0.0
     most = Polygon([(-1, -1), (5, -1), (5, 5), (-1, 5)]).difference(graze)  # all of it but that corner
     rest, part, m2 = cp.split_mesh(v, n, v[:, :2], f, most)
     assert len(rest[3]) == 0 and len(part[2]) == 1 and abs(m2 - 8.0) < 1e-9
+    corner = Polygon([(-1, -1), (0.05, -1), (0.05, 0.05), (-1, 0.05)])    # 0.0025 m2, but 5 cm out: cut
+    rest, part, m2 = cp.split_mesh(v, n, v[:, :2], f, corner)
+    assert abs(m2 - 0.0025) < 1e-9 and abs(_cover([(rest[0], rest[3])]).area - (8.0 - 0.0025)) < 1e-9
     half = Polygon([(-1, -1), (1, -1), (1, 5), (-1, 5)])                    # a real cut: both sides kept
     rest, part, m2 = cp.split_mesh(v, n, v[:, :2], f, half)
     assert abs(m2 - (8.0 - 0.5 * 3 * 3)) < 1e-9
     assert abs(_cover([(rest[0], rest[3])]).area + m2 - 8.0) < 1e-9
+
+
+def test_a_long_thin_triangle_never_moves_the_outline():
+    """A long thin triangle across the outline whose tip is under 2 % of it (TUeCampusWin ground_2_m2, 3.7 m x 0.23
+    m) went whole to the bigger side: a red spike 0.23 m out of the path, or, mirrored, a ground sliver 1 m into it
+    with a step in the band beside it. Now the painted part follows the region to SNAP_M either way."""
+    import shapely
+    from shapely.geometry import Polygon
+    cp = _tool()
+    v = np.array([[605.228, -263.654, 1.0], [605.0, -260.0, 1.0], [605.0, -263.727, 1.0]])
+    n = np.tile([0.0, 0.0, 1.0], (3, 1))
+    f = np.array([[0, 1, 2]])
+    tri = Polygon(v[:, :2])
+    for red in (shapely.box(600, -270, 610, -260.23),                    # the tip (0.004 m2, 1 %) outside
+                shapely.box(600, -260.6, 610, -250)):                    # mirrored: only the tip (0.016 m2, 4 %) red
+        rest, part, m2 = cp.split_mesh(v, n, v[:, :2], f, red)
+        want = tri.intersection(red)
+        got = _cover([(part[0], part[2])])
+        assert got.symmetric_difference(want).area < 1e-6 and abs(m2 - want.area) < 1e-6
+        assert got.hausdorff_distance(want) < cp.SNAP_M if not got.is_empty else want.is_empty
+        assert abs(_cover([(rest[0], rest[3])]).area + m2 - tri.area) < 1e-6
+
+
+def test_the_edge_band_is_not_dropped_from_long_triangles():
+    """A 0.12 m edge band across long terrain triangles is under 2 % of each: it was left out of them, so the band had
+    gaps (TUeCampusWin: 1373 m of the red's outline without band). The band is cut out of every triangle it crosses."""
+    import shapely
+    cp = _tool()
+    xs = np.arange(0.0, 10.01, 0.5)
+    v = np.array([[x, 0.0, 1.0] for x in xs] + [[x + 0.25, 12.0, 1.0] for x in xs])
+    k = len(xs)
+    f = np.array([[i, i + 1, k + i] for i in range(k - 1)] + [[i + 1, k + i + 1, k + i] for i in range(k - 1)])
+    n = np.tile([0.0, 0.0, 1.0], (len(v), 1))
+    red = shapely.box(-5, 6.0, 15, 30)
+    band = red.buffer(cp.BAND_M, join_style=2).difference(red)
+    rest, part, m2 = cp.split_mesh(v, n, v[:, :2], f, red)
+    rest, bpart, b2 = cp.split_mesh(*rest, band)
+    surf = _cover([(v, f)])
+    want = surf.intersection(band)
+    assert abs(b2 - want.area) < 1e-6 and _cover([(bpart[0], bpart[2])]).symmetric_difference(want).area < 1e-6
+
+
+def test_paving_uvs_stay_small_and_line_up():
+    """Piece UVs are metres / TILE_M less a whole multiple of UV_STEP: small numbers (the bake keeps 16-bit UVs or a
+    short float mantissa, and at a few km the tile joints wobbled), and the same pattern on every piece."""
+    sys.path.insert(0, str(TOOL.parent))
+    import paving_textures as pt
+    rng = np.random.default_rng(3)
+    for x0 in (0.0, 470.0, -3100.0, 2950.0):
+        xy = rng.uniform(0, 20, (50, 2)) + [x0, -x0 / 2]
+        uv, off = pt.tile_uv(xy)
+        assert np.all(uv >= 0) and np.all(uv < pt.UV_STEP + 20 / pt.TILE_M)
+        assert np.allclose(np.mod(off, pt.UV_STEP), 0)
+        assert np.allclose(np.mod(uv - xy / pt.TILE_M + 0.5, 1.0), 0.5)       # whole UV units off: seamless
+        uv2, _ = pt.tile_uv(xy[:5], off)
+        assert np.allclose(uv2, uv[:5])
 
 
 def test_polygons_of_nested_results():
@@ -673,3 +735,20 @@ def test_bgt_outlines_lose_their_centimetre_steps():
     assert len(rings) == 2 and len(rings[0]) < 0.1 * len(outer)
     assert p1.is_valid and p0.symmetric_difference(p1).area < 2 * cp.BGT_SIMPLIFY_M * p0.length
     assert p0.hausdorff_distance(p1) <= cp.BGT_SIMPLIFY_M + 1e-9
+
+
+def test_merging_keeps_every_corner_the_cut_made():
+    """The merge drops only outline points float32 cannot tell apart: a real bend of 0.2 mm stays, else the piece
+    beside it keeps the corner and a hairline opens between them, where the ground below shows through."""
+    from shapely.geometry import Polygon
+    cp = _tool()
+    v, n, uv, f = _grid_mesh(0, 0, 4, 4, 0.25)
+    cut = Polygon([(-1, -1), (5, -1), (5, 2.03), (2.1, 2.0302), (-1, 2.03)])      # a 0.2 mm kink at x 2.1
+    rest, part, m2 = cp.split_mesh(v, n, uv, f, cut, merge=False)
+    before = _cover([(part[0], part[2])])
+    mv, mn, muv, mf = cp.merge_coplanar(part[0], part[1], np.zeros((len(part[0]), 2)), part[2])
+    assert len(mf) < len(part[2])
+    after = _cover([(mv, mf)])
+    assert after.symmetric_difference(before).area < 1e-9
+    rv, rn, ruv, rf = cp.merge_coplanar(*rest)
+    assert _cover([(rv, rf)]).symmetric_difference(_cover([(rest[0], rest[3])])).area < 1e-9

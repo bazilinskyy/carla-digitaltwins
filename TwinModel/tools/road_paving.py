@@ -22,7 +22,7 @@ nearest brick way took its edge, and a brick way between two asphalt carriageway
 meshes are cut along those outlines (cycle_paths.split_mesh): until 2026-11-29 whole triangles went by their centre,
 and a brick street's paving ended in a sawtooth reaching into the junction (twin_eindhoven 19 s).
 
-UVs are metres / TILE_M (2 m) in world axes; herringbone reads the same in every direction. The bake needs no change:
+UVs are metres / TILE_M (2 m) in world axes (less whole UV units: paving_textures.tile_uv); herringbone reads the same in every direction. The bake needs no change:
 the new assets keep their kind, material and semantic and carry a ``texture`` key (bake_level.asset_key). With
 ``--xodr IN OUT`` the OpenDRIVE header gets ``<userData code="twinPaving" value="clinker,sett"/>`` so a simulator
 that lays its own paving overlays (coupled-carla) knows the level has them built in.
@@ -528,7 +528,7 @@ def apply(ue: Path, region: str = "NL", log=print, xodr: Path | None = None) -> 
         _backup(ue, a["file"])
         for s in sorted(cut):
             vs, ns, fs, m2 = cut[s]
-            uv = vs[:, :2] / TILE_M
+            uv = paving_textures.tile_uv(vs)[0]
             asset = f"{a['asset']}_pv_{s}"
             rel = f"meshes/paving/{asset}.glb"
             key = f"paving_{s}"
