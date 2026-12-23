@@ -71,6 +71,7 @@ STEPS = [
     ("clearance", "Keeping the roads and sidewalks clear of buildings"),
     ("detail", "Adding entrances, steps and open ground floors from OpenStreetMap"),
     ("gaps", "Closing gaps between road and pavement surfaces"),
+    ("junctions", "Clipping Dutch junctions to the BGT's carriageway (islands, pavement, verges)"),
     ("paving", "Paving brick and cobblestone streets in the road surface"),
     ("cycle", "Painting red cycle paths into the surface"),
     ("cells", "Splitting the building meshes into 62.5 m cells (Lumen lights their walls)"),
@@ -315,6 +316,8 @@ def twin(args) -> int:
         say("note", "place", note)
     summary.update(name=name, place=label, bbox=bbox, country=iso2, out=str(out))
     skip = set((args.skip or "").split(",")) - {""}
+    if "paving" in skip:        # the junctions step (2026-12-23) goes with the paving: older --skip lists keep working
+        skip.add("junctions")
     py = sys.executable
 
     def step(key, cmd, done_test, text_fn, watchdog=None, nice=0, ok_rc=(0,), outputs=None):
@@ -405,6 +408,10 @@ def twin(args) -> int:
         if not step("gaps", [py, TOOLS / "surface_gaps.py", out / "ue", "--xodr", xodr], lambda: False,
                     lambda: _gaps_text(man_path)):
             say("note", "gaps", "the surfaces stay as exported")
+        jcmd = [py, TOOLS / "junction_bgt.py", out / "ue", "--region", (iso2 or "").upper(), "--xodr", xodr]
+        if (iso2 or "").upper() == "NL" and not step("junctions", jcmd, lambda: False,
+                                                     lambda: _junctions_text(man_path)):
+            say("note", "junctions", "the junctions keep the surface of their connecting lanes' hull")
         pcmd = [py, TOOLS / "road_paving.py", out / "ue", "--region", (iso2 or "").upper(), "--xodr", xodr, xodr]
         if not step("paving", pcmd, lambda: False, lambda: _paving_text(man_path)):
             say("note", "paving", "paved streets keep asphalt (coupled-carla lays its overlay slabs)")
@@ -568,7 +575,7 @@ def _clearance_text(out: Path) -> str:
             f"{a['road']['blocked']} driving, {a['walk']['blocked']} sidewalk")
 
 
-REDONE_STEPS = {"clearance", "detail", "gaps", "paving", "cycle"}     # always redone, from the uncut meshes ("cells" too, idempotent)
+REDONE_STEPS = {"clearance", "detail", "gaps", "junctions", "paving", "cycle"}     # always redone, from the uncut meshes ("cells" too, idempotent)
 
 
 def _undo_detail(ue: Path) -> None:
@@ -581,16 +588,26 @@ def _undo_detail(ue: Path) -> None:
         (ue / "manifest.json").write_text(json.dumps(man, indent=1))
     sys.path.insert(0, str(TOOLS))
     import cycle_paths
+    import junction_bgt
     import landmarks
     import road_paving
     import surface_gaps
     cycle_paths.restore(ue)
     road_paving.restore(ue)
+    junction_bgt.restore(ue)
     man = json.loads((ue / "manifest.json").read_text())
     if surface_gaps.remove(ue, man):
         man.pop("surface_gaps", None)
         (ue / "manifest.json").write_text(json.dumps(man, indent=1))
     landmarks.restore(ue)
+
+
+def _junctions_text(man_path: Path) -> str:
+    rep = ((_json(man_path) or {}).get("junction_bgt") or {}).get("report") or {}
+    ch = rep.get("changed_m2") or {}
+    if not ch:
+        return "no junction surface beyond the BGT's carriageway"
+    return "junction surface beyond the BGT carriageway: " + ", ".join(f"{v:.0f} m2 {k}" for k, v in ch.items())
 
 
 def _detail_text(man_path: Path) -> str:

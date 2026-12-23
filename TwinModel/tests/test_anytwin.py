@@ -558,8 +558,11 @@ def test_a_bake_of_a_prepared_twin_keeps_its_detail_and_far_ring(monkeypatch, tm
     args = cli._build_parser().parse_args(["twin", "--bbox", *map(str, SALAMANCA), "--name", "Hvh", "--out", str(out),
                                            "--cache", str(tmp_path / "data"), "--country", "NL",
                                            "--skip", "build,export,buildings,ground,clearance,farring,nav"])
+    ran.clear()
     args.func(args)
     assert len(undone) == 1
+    names = [Path(c[1]).name for c in ran if len(c) > 1]     # a Dutch twin: junctions clipped before the paving
+    assert names.index("junction_bgt.py") < names.index("road_paving.py")
 
 
 def test_a_bbox_twin_stops_when_the_country_lookup_fails(monkeypatch, tmp_path, capsys):
