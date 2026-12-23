@@ -455,7 +455,8 @@ def _raised_vertices(ue, man):
 def test_a_priority_cycle_path_carries_on_across_the_side_street(tmp_path, monkeypatch):
     """net80 (real74, 2026-12-23, EhvCentre ehv_follow_4s): the BGT's cycle path crosses the street (x 18-22): the
     part under the car lanes is a crossing (the band carries on north and south of it), painted red on the road, and
-    the raised pavement ramps down to it: flush at the crossing's edge, untouched from RAMP_M on."""
+    the raised cycle path ramps down to it: flush for FLUSH_M from the crossing's edge, rising over RAMP_M, the
+    pavement beside the band untouched."""
     cp = _tool()
     band = [[[(30.0, 0.0), (34.0, 0.0), (34.0, 20.0), (30.0, 20.0), (30.0, 0.0)]]]     # 6 m from the road's end
     ue = _crossing_export(tmp_path, cp, monkeypatch, band)
@@ -468,9 +469,16 @@ def test_a_priority_cycle_path_carries_on_across_the_side_street(tmp_path, monke
     assert v[:, 0].min() > 30.0 - 1e-6 and v[:, 0].max() < 34.0 + 1e-6 and np.allclose(v[:, 2], 1.0)
     w = _raised_vertices(ue, man)
     at_edge = (w[:, 0] > 30.0 - 1e-6) & (w[:, 0] < 34.0 + 1e-6) & (np.abs(w[:, 1] - 13.0) < 0.05)
-    far = (w[:, 1] > 13.0 + cp.RAMP_M + 1e-6) | (w[:, 0] < 30.0 - cp.RAMP_M - 1e-6) | (w[:, 0] > 34.0 + cp.RAMP_M + 1e-6)
+    top = cp.FLUSH_M + cp.RAMP_M
+    far = (w[:, 1] > 13.0 + top + 1e-6) | (w[:, 0] < 30.0 - 0.3 - 1e-6) | (w[:, 0] > 34.0 + 0.3 + 1e-6)
     assert at_edge.any() and np.allclose(w[at_edge, 2], 1.0, atol=0.005)   # flush with the road at the crossing
     assert far.any() and np.allclose(w[far, 2], 1.15)                  # the pavement beyond the ramp stays raised
+    flush = (w[:, 0] > 30.0 + 1e-6) & (w[:, 0] < 34.0 - 1e-6) & (w[:, 1] > 13.0 + 0.05) & (w[:, 1] < 13.0 + cp.FLUSH_M - 1e-6)
+    mid = (w[:, 0] > 30.0 + 1e-6) & (w[:, 0] < 34.0 - 1e-6) & (np.abs(w[:, 1] - (13.0 + cp.FLUSH_M + cp.RAMP_M / 2)) < 1e-3)
+    ramp_top = (w[:, 0] > 30.0 + 1e-6) & (w[:, 0] < 34.0 - 1e-6) & (np.abs(w[:, 1] - (13.0 + top)) < 1e-3)
+    assert np.allclose(w[flush, 2], 1.0, atol=0.005)                   # flush for FLUSH_M ...
+    assert ramp_top.any() and np.allclose(w[ramp_top, 2], 1.15, atol=0.005)   # ... a vertex row at the ramp's top
+    assert not mid.any() or np.allclose(w[mid, 2], 1.075, atol=0.01)   # linear in between
     assert rep["crossings"]["ramp_vertices"] > 0
     # a re-run restores first: the pavement is raised again before it ramps, nothing doubled
     cp.apply(ue, "NL", tmp_path / "m.xodr", log=lambda *_: None, tex_px=64, tiles=False)

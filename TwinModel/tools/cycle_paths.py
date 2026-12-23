@@ -174,7 +174,8 @@ CROSS_MAX_M2 = 150.0        # larger: a band along a road under a too wide twin 
 CROSS_TOUCH_M2 = 0.3        # the band beyond a crossing counts as a side when this much of it is within 0.3 m
 MOUTH_M = 15.0              # a crossing lies at a junction's mouth: this near a junction's lanes or a road's end
 CROSS_ANGLE = 45.0          # and runs across the road: its long axis at least this many degrees off the lane's
-RAMP_M = 1.5                # the raised path, kerb and pavement ramp down to the crossing over this distance
+RAMP_M = 1.5                # the raised cycle path ramps down over this length ...
+FLUSH_M = 0.5               # ... after lying flush with the road this far from the crossing (the kerb line's offset)                # the raised path, kerb and pavement ramp down to the crossing over this distance
 RAMP_KINDS = ("sidewalk", "island", "median", "verge", "ground", "groundplane", "curb", "riser")
 RAMP_DZ = (0.03, 0.40)      # only vertices this high above the road beside them ramp (kerb height, never walls)
 CARRIAGE_Z_KINDS = ("drivable", "parking", "crossing")
@@ -604,12 +605,43 @@ def _nearest_z(q, pts):
     return out
 
 
-def ramp_down(ue, man, crossings, assets, log=print, ramp_m=RAMP_M):
-    """Lower every raised surface vertex (RAMP_KINDS, RAMP_DZ above the road beside it) within ramp_m of a crossing
-    linearly to the road's height at the crossing's edge. The height is a function of the position only, so meshes
-    that share an edge (a pavement and its kerb face) stay joined. -> (assets changed, vertices lowered)."""
+def _densify(ue, assets, rings, zone):
+    """Cut the raised cycle-path meshes (RAMP_KINDS with cycle_path) along each region of `rings` and keep the pieces
+    in the same asset, so a ramp has vertices at its foot and top (a big triangle would tilt as one)."""
     import shapely
-    zone = crossings.buffer(ramp_m)
+    for a in assets:
+        if a["kind"] not in RAMP_KINDS or not a.get("cycle_path") or a.get("cycle_crossing"):
+            continue
+        g = read_glb(ue / a["file"])
+        v = gltf_to_model(g["positions"].astype(float))
+        if not shapely.contains_xy(zone, v[:, 0], v[:, 1]).any():
+            continue
+        nrm, uv, f = gltf_to_model(g["normals"].astype(float)), g["uvs"].astype(float), g["faces"].astype(np.int64)
+        for r in rings:
+            loc = local_region(r, v)
+            if loc is None:
+                continue
+            (rv, rn, ruv, rf), part, _m2 = split_mesh(v, nrm, uv, f, loc, prepared=True)
+            if len(part[2]) == 0 or len(rf) == 0:
+                continue
+            v = np.concatenate([rv, part[0]]); nrm = np.concatenate([rn, part[1]])
+            uv = np.concatenate([ruv, part[0][:, :2] / TILE_M]); f = np.concatenate([rf, part[2] + len(rv)])
+        tmp = ue / (a["file"] + ".tmp")
+        bbox = write_glb(tmp, a["asset"], v, nrm, uv, f, g["material"])
+        tmp.replace(ue / a["file"])
+        a.update(vertices=int(len(v)), triangles=int(len(f)), bbox_ue=bbox)
+
+
+def ramp_down(ue, man, crossings, assets, log=print, ramp_m=RAMP_M, band=None, flush_m=FLUSH_M):
+    """Lower every raised surface vertex (RAMP_KINDS, RAMP_DZ above the road beside it) on the cycle path `band` near
+    a crossing: flush with the road within flush_m of the crossing, then rising linearly to its own height over
+    ramp_m. The height is a function of the position only, so meshes that share an edge (a pavement and its kerb
+    face) stay joined; the pavement beside the band keeps its kerb. -> (assets changed, vertices lowered)."""
+    import shapely
+    zone = crossings.buffer(flush_m + ramp_m)
+    if band is not None:
+        zone = zone.intersection(band.buffer(0.3))
+        _densify(ue, assets, [crossings.buffer(flush_m), crossings.buffer(flush_m + ramp_m)], zone)
     shapely.prepare(zone)
     shapely.prepare(crossings)
     zx0, zy0, zx1, zy1 = zone.bounds
@@ -622,7 +654,7 @@ def ramp_down(ue, man, crossings, assets, log=print, ramp_m=RAMP_M):
         y0, y1 = -bb["max"][1] / 100.0, -bb["min"][1] / 100.0
         return not (x1 < zx0 or x0 > zx1 or y1 < zy0 or y0 > zy1) and zone.intersects(shapely.box(x0, y0, x1, y1))
     road = []
-    wide = crossings.buffer(ramp_m + 3.0)
+    wide = crossings.buffer(flush_m + ramp_m + 3.0)
     shapely.prepare(wide)
     for a in assets:
         if a["kind"] in CARRIAGE_Z_KINDS and boxed(a):
@@ -647,7 +679,7 @@ def ramp_down(ue, man, crossings, assets, log=print, ramp_m=RAMP_M):
             continue
         sel, zr, dz = sel[up], zr[up], dz[up]
         d = shapely.distance(crossings, shapely.points(v[sel, :2]))
-        v[sel, 2] = zr + dz * np.clip(d / ramp_m, 0.0, 1.0)
+        v[sel, 2] = zr + dz * np.clip((d - flush_m) / ramp_m, 0.0, 1.0)
         if not a.get("cycle_path"):
             _backup(ue, a["file"])
         tmp = ue / (a["file"] + ".tmp")
@@ -657,7 +689,7 @@ def ramp_down(ue, man, crossings, assets, log=print, ramp_m=RAMP_M):
         a.update(bbox_ue=bbox)
         n_assets += 1
         n_vert += int(len(sel))
-    log(f"cycle crossings: {n_vert} raised vertices of {n_assets} meshes ramp down within {ramp_m:g} m")
+    log(f"cycle crossings: {n_vert} raised vertices of {n_assets} meshes flush within {flush_m:g} m, ramp over {ramp_m:g} m")
     return n_assets, n_vert
 
 
@@ -803,7 +835,7 @@ def apply(ue: Path, region: str = "NL", xodr=None, bgt=True, log=print, tex_px: 
             paint = band_all.intersection(cross.buffer(RAMP_M)).buffer(0)
             got, m2 = _paint_pass(ue, man, paint, CARRIAGEWAY_KINDS, KEY, STYLE, "cx", log, {"cycle_crossing": True})
             new_assets += got
-            n_a, n_v = ramp_down(ue, man, cross, man["assets"] + new_assets, log)
+            n_a, n_v = ramp_down(ue, man, cross, man["assets"] + new_assets, log, band=band_all)
             cross_report = {"crossings": len(_polygons(cross)), "m2": round(cross.area, 1),
                             "painted_m2": round(sum(m2.values()), 1), "ramp_meshes": n_a, "ramp_vertices": n_v}
             log(f"cycle crossings: {cross_report}")
