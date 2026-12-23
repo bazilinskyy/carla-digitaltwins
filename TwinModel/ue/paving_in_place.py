@@ -712,6 +712,27 @@ def cells_of(points, size=250.0):
     return cells
 
 
+def cast_settled(cast, group, tol, wait, step=5.0, sleep=None, clock=None):
+    """Rays at the points of one group (a cell after the spectator moved there, or the whole level), re-casting the
+    holes every `step` s until none is left or `wait` s have passed. A server streams a World Partition cell in over
+    several seconds after the spectator arrives (EhvCity 2026-12-23: 5-25 s per cell, a fixed 10 s wait reported
+    whole cells as holes); a hole still there after `wait` is real.
+    -> ([(asset, x, y, z, verdict)], seconds waited, re-cast passes)"""
+    sleep, clock = sleep or time.sleep, clock or time.time
+    verdict = {}
+    for i, (a, px, py, pz) in enumerate(group):
+        verdict[i] = classify(cast(px, py, pz), pz, tol)
+    t0 = clock()
+    waited, passes = 0.0, 0
+    while any(v == "hole" for v in verdict.values()) and clock() - t0 < wait:
+        sleep(step)
+        waited, passes = clock() - t0, passes + 1
+        for i in [i for i, v in verdict.items() if v == "hole"]:
+            a, px, py, pz = group[i]
+            verdict[i] = classify(cast(px, py, pz), pz, tol)
+    return [(a, px, py, pz, verdict[i]) for i, (a, px, py, pz) in enumerate(group)], waited, passes
+
+
 def ground_summary(rows, before=None):
     """rows: [(asset, x, y, z, verdict)] -> counts, per-mesh holes, and (with the before rows) the points that met
     the surface before and meet nothing now."""
@@ -819,7 +840,7 @@ def phase_ground(args):
             return 4
         srv = subprocess.Popen(args.server_start, shell=True, start_new_session=True, stdin=subprocess.DEVNULL,
                                stdout=open(W / ("ground_server_%s.out" % args.tag), "w"), stderr=subprocess.STDOUT)
-    rows, rc = [], 0
+    rows, rc, waits = [], 0, []
     try:
         import carla
         alive = (lambda: srv.poll() is None) if (srv is not None and not args.server_stop) else (lambda: True)
@@ -843,9 +864,13 @@ def phase_ground(args):
                     cz = max(p[3] for p in g) + 30.0
                     spec.set_transform(carla.Transform(carla.Location(cx, cy, cz), carla.Rotation(pitch=-90)))
                     time.sleep(args.cell_settle)
-                for a, px, py, pz in g:
+
+                def cast(px, py, pz):
                     hit = w.cast_ray(carla.Location(px, py, pz + 3.0), carla.Location(px, py, pz - 5.0))
-                    rows.append((a, px, py, pz, classify(hit[0].location.z if hit else None, pz, args.tol)))
+                    return hit[0].location.z if hit else None
+                got, waited, passes = cast_settled(cast, g, args.tol, args.hole_wait, args.hole_step)
+                rows += got
+                waits.append((round(waited, 1), passes))
     finally:
         if srv is not None:
             if args.server_stop:
@@ -856,6 +881,8 @@ def phase_ground(args):
     bf = W / "ground_before.json"
     before = json.loads(bf.read_text())["rows"] if (args.tag == "after" and bf.exists()) else None
     summ = ground_summary(rows, before)
+    summ["hole_wait_max_s"] = max([v[0] for v in waits] or [0.0])
+    summ["groups_waited"] = sum(1 for v in waits if v[1] > 0)
     (W / ("ground_%s.json" % args.tag)).write_text(json.dumps({"summary": summ, "rows": rows}))
     log("ground check (%s): %s" % (args.tag, json.dumps({k: summ[k] for k in summ if k != "worst"})))
     if args.tag != "after":
@@ -978,6 +1005,10 @@ def main(argv=None):
                                 "move it over each 250 m cell first; auto: from the editor step's streaming.json")
             a.add_argument("--max-cells", type=int, default=80)
             a.add_argument("--cell-settle", type=float, default=10.0)
+            a.add_argument("--hole-wait", type=float, default=120.0,
+                           help="s a hole may take to fill (its cell still streaming in) before it counts; one "
+                                "still there after this is a hole")
+            a.add_argument("--hole-step", type=float, default=5.0)
     a = sub.add_parser("mapdir")
     a.add_argument("--work", required=True)
     a.add_argument("--coupled-carla", required=True, help="a coupled-carla checkout (for coupledcarla.levelxodr)")

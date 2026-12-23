@@ -270,3 +270,119 @@ def test_wait_port_free_and_stop_group():
     except ProcessLookupError:
         alive = False
     assert not alive
+
+
+def _fake_carla(points_z, lag, real_holes=()):
+    """A carla module whose server streams a 250 m cell in only after `lag` ray passes over it once the spectator
+    arrived there (EhvCity 2026-12-23); points in real_holes never meet anything."""
+    import types
+    m = types.ModuleType("carla")
+
+    class Location:
+        def __init__(self, x=0.0, y=0.0, z=0.0):
+            self.x, self.y, self.z = x, y, z
+
+    class Rotation:
+        def __init__(self, pitch=0.0, yaw=0.0, roll=0.0):
+            self.pitch = pitch
+
+    class Transform:
+        def __init__(self, loc, rot=None):
+            self.location = loc
+
+    class Hit:
+        def __init__(self, z):
+            self.location = Location(0, 0, z)
+
+    state = {"cell": None, "casts": {}}
+
+    class Spectator:
+        def set_transform(self, tf):
+            state["cell"] = (int(tf.location.x // 250), int(tf.location.y // 250))
+            state["casts"] = {}
+
+    class Map:
+        name = "Carla/Maps/Twins/Lvl/Lvl"
+
+    class World:
+        def get_map(self):
+            return Map()
+
+        def get_spectator(self):
+            return Spectator()
+
+        def cast_ray(self, a, b):
+            key = (round(a.x, 2), round(a.y, 2))
+            n = state["casts"][key] = state["casts"].get(key, 0) + 1
+            if key in real_holes or (int(a.x // 250), int(a.y // 250)) != state["cell"] or n <= lag:
+                return []
+            return [Hit(points_z[key])]
+
+    class Client:
+        def __init__(self, host, port):
+            pass
+
+        def set_timeout(self, t):
+            pass
+
+        def get_world(self):
+            return World()
+
+    m.Location, m.Rotation, m.Transform, m.Client = Location, Rotation, Transform, Client
+    return m
+
+
+def _ground_work(tmp_path):
+    w = tmp_path / "w"
+    (w / "x").mkdir(parents=True)
+    (w / "x" / "manifest.json").write_text(json.dumps({"assets": [{"asset": "A", "file": "meshes/A.glb"},
+                                                                  {"asset": "B", "file": "meshes/B.glb"}]}))
+    (w / "x" / "pieces.json").write_text(json.dumps({"assets": []}))
+    (w / "changed.txt").write_text("A\nB\n")
+    (w / "editor_state.json").write_text(json.dumps({"editor_done": "now"}))
+    return w
+
+
+def test_ground_gate_waits_for_streaming_cells_but_keeps_real_holes(tmp_path, monkeypatch):
+    """Cells stream in over seconds after the spectator arrives: the gate re-casts its holes until they fill (the
+    old fixed wait failed EhvCity on whole cells not yet loaded); a hole that stays is still a hole and fails."""
+    import sys
+    pip = _tool()
+    pts = [("A", 10.0, 10.0, 1.0), ("A", 20.0, 30.0, 1.0), ("B", 260.0, 10.0, 2.0), ("B", 300.0, 40.0, 2.0)]
+    monkeypatch.setattr(pip, "sample_points", lambda x, assets, per_mesh: pts)
+    zs = {(round(x, 2), round(y, 2)): z for a, x, y, z in pts}
+    w = _ground_work(tmp_path)
+    monkeypatch.setattr(pip.time, "sleep", lambda s: None)
+    # only options the old gate had: it cast once after a fixed wait and failed both cells
+    argv = ["ground", "--work", str(w), "--uproject", str(tmp_path / "x.uproject"), "--name", "Lvl", "--port", "1",
+            "--tag", "after", "--streaming", "cells", "--settle", "0", "--cell-settle", "0", "--no-restore"]
+    monkeypatch.setitem(sys.modules, "carla", _fake_carla(zs, lag=1))
+    assert pip.main(argv) == 0
+    s = json.loads((w / "ground_after.json").read_text())["summary"]
+    assert s["hole"] == 0 and s["ok"] == 4 and s["groups_waited"] == 2
+    assert json.loads((w / "editor_state.json").read_text()).get("done")
+    # a real hole in a streamed cell still fails the gate (after the wait)
+    w2 = _ground_work(tmp_path / "2")
+    argv2 = [v if v != str(w) else str(w2) for v in argv] + ["--hole-wait", "0.3"]
+    monkeypatch.setitem(sys.modules, "carla", _fake_carla(zs, lag=2, real_holes={(300.0, 40.0)}))
+    assert pip.main(argv2) == 7
+    s = json.loads((w2 / "ground_after.json").read_text())["summary"]
+    assert s["hole"] == 1 and s["ok"] == 3 and s["hole_wait_max_s"] >= 0.3
+
+
+def test_cast_settled():
+    pip = _tool()
+    t, calls = [0.0], {}
+
+    def cast(x, y, z):
+        calls[x] = calls.get(x, 0) + 1
+        return z if (x != 9.0 and t[0] >= 15.0) else None      # x 9 never fills; the rest after 15 s
+
+    g = [("a", 1.0, 0.0, 5.0), ("b", 2.0, 0.0, 5.0), ("c", 9.0, 0.0, 5.0)]
+    rows, waited, passes = pip.cast_settled(cast, g, 0.5, 120, step=5, sleep=lambda s: t.__setitem__(0, t[0] + s),
+                                    clock=lambda: t[0])
+    assert [r[4] for r in rows] == ["ok", "ok", "hole"] and waited >= 120
+    assert calls[1.0] == 4 and calls[9.0] > 4          # the filled points are not cast again
+    t[0], calls = 20.0, {}
+    rows, waited, passes = pip.cast_settled(cast, g[:2], 0.5, 120, sleep=lambda s: None, clock=lambda: t[0])
+    assert [r[4] for r in rows] == ["ok", "ok"] and waited == 0.0 and passes == 0 and calls == {1.0: 1, 2.0: 1}
