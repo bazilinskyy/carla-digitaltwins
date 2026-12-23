@@ -118,7 +118,12 @@ CURB_TEX_BAND_M = 0.153    # m of face height the band spans (below that: the bo
 BUILDING_SINK = 0.3  # m, walls start this far below the lowest datum sample so no gap shows
 GROUND_PLANE_DROP = 0.35  # m below the datum: closes the block courtyards without z-fighting
 SKIRT_DROP = GROUND_PLANE_DROP + 0.15  # m below the datum: the skirt ends under the ground slab
+SKIRT_INTO_SLAB_M = 0.05  # m a skirt reaches into the ground slab where the slab lies lower (slab_heights)
 GROUND_PLANE_GRID = 20.0  # m subdivision so the slab follows the datum
+SLAB_FINE_GRID = 5.0  # m: the slab's vertices, on the 20 m slab's surface, so slab_heights can lower it locally
+SLAB_CHECK_M = 2.0  # m between the points inside each slab triangle checked against the roads (slab_heights)
+SLAB_UNDER_KINDS = ("drivable", "parking", "crossing", "sidewalk", "island", "median", "verge", "ground")  # (slab_heights)
+SLAB_ROAD_REACH_M = 1.5  # m: the road mesh this far under the datum still holds the slab down (slab_heights)
 GROUND_PLANE_MARGIN = 50.0  # m of apron around the outermost surface: an actor that leaves the
                             # road at the map edge lands on terrain, not in the void
 BOUNDARY_WALL_HEIGHT = 6.0  # m, invisible collision wall on the apron's perimeter
@@ -561,9 +566,10 @@ def plate_wall_rings(geom: BaseGeometry, inset: float = PLATE_WALL_INSET) -> lis
 
 
 def _add_plate_walls(mb_of, model: TwinModel, geom: BaseGeometry, z_top_offset: float,
-                     layer: Optional[int], subdivide: bool, tile_m: float) -> int:
+                     layer: Optional[int], subdivide: bool, tile_m: float, floor=None) -> int:
     """Closed-prism side walls of a raised plate: every perimeter ring, plate top down to
-    ``SKIRT_DROP`` under the datum. ``mb_of(tile)`` returns the builder for a tile."""
+    ``SKIRT_DROP`` under the datum, or to SKIRT_INTO_SLAB_M into the ground slab where ``floor(xy)`` (its height,
+    NaN off it) is lower. ``mb_of(tile)`` returns the builder for a tile."""
     n = 0
     for ring in plate_wall_rings(geom):
         if ring.length < 0.05:
@@ -572,6 +578,9 @@ def _add_plate_walls(mb_of, model: TwinModel, geom: BaseGeometry, z_top_offset: 
         xy = np.asarray(line.coords, dtype=np.float64)[:, :2]
         z1 = _z(model, xy, z_top_offset, layer)
         z0 = _z(model, xy, 0.0, layer) - SKIRT_DROP
+        if floor is not None:
+            zf = floor(xy) - SKIRT_INTO_SLAB_M
+            z0 = np.where(np.isfinite(zf), np.minimum(z0, zf), z0)
         cen = line.centroid
         n += _add_wall_ring(mb_of(_tile_index(cen.x, cen.y, tile_m)), line, z1, z0,
                             curb_uv=CURB_TEX_BAND_M)
@@ -677,6 +686,104 @@ class RoadMeshZ:
             out[q] = l0 * a[2] + l1 * b[2] + l2 * c[2]
             done[q] = True
         return out
+
+
+def _tri_z_min(tris: np.ndarray, tree, xy: np.ndarray) -> np.ndarray:
+    """The lowest of the triangles (n, 3, 3) under each point xy (NaN where none), vectorised."""
+    out = np.full(len(xy), np.nan)
+    if tree is None or not len(xy):
+        return out
+    qi, ti = tree.query(shapely.points(xy[:, 0], xy[:, 1]), predicate="intersects")
+    if not len(qi):
+        return out
+    a, b, c = tris[ti, 0], tris[ti, 1], tris[ti, 2]
+    v0, v1, v2 = b[:, :2] - a[:, :2], c[:, :2] - a[:, :2], xy[qi] - a[:, :2]
+    den = v0[:, 0] * v1[:, 1] - v1[:, 0] * v0[:, 1]
+    ok = np.abs(den) > 1e-12
+    den = np.where(ok, den, 1.0)
+    l1 = (v2[:, 0] * v1[:, 1] - v1[:, 0] * v2[:, 1]) / den
+    l2 = (v0[:, 0] * v2[:, 1] - v2[:, 0] * v0[:, 1]) / den
+    z = (1.0 - l1 - l2) * a[:, 2] + l1 * b[:, 2] + l2 * c[:, 2]
+    z = np.where(ok, z, np.inf)
+    lo = np.full(len(xy), np.inf)
+    np.minimum.at(lo, qi, z)
+    out[np.isfinite(lo)] = lo[np.isfinite(lo)]
+    return out
+
+
+def _on_slab(z, floor, x, y):
+    """z (the slab's datum height at x, y) where the lowered slab (``floor``) is not lower, else the slab's own."""
+    if floor is None:
+        return z
+    xy = np.column_stack([np.atleast_1d(np.asarray(x, dtype=np.float64)), np.atleast_1d(np.asarray(y, dtype=np.float64))])
+    zf = floor(xy)
+    out = np.where(np.isfinite(zf), np.minimum(np.atleast_1d(z), zf), np.atleast_1d(z))
+    return out if np.ndim(z) else float(out[0])
+
+
+def slab_heights(model: TwinModel, pieces: list, roadz: Optional["RoadMeshZ"], drop: float = GROUND_PLANE_DROP,
+                 check_m: float = SLAB_CHECK_M, base=None, log_stats: bool = False) -> list:
+    """The ground slab's vertex heights for ``pieces`` [(tile, verts (n, 2), faces (m, 3))]: the ground roads' datum
+    less ``drop`` at each vertex, lowered where the slab between its vertices (linear over each triangle) would come
+    up through a surface: every triangle is checked at points ``check_m`` apart that lie under the ground-level
+    surfaces (``roadz``: a RoadMeshZ of layer 0's roads, pavements, plates) against the lower of the datum and that
+    mesh, less ``drop``, and its three vertices go down by the most it stands above them.
+    One vertex (the same xy in several pieces) takes one height, so the slab stays closed. ``base(xy)``: the vertex
+    heights before lowering instead of the datum less ``drop`` (the export: the 20 m slab's surface at the 5 m
+    vertices, so the slab is the old one wherever nothing is lowered and lawns, trees and props on it keep their
+    footing). Before (realism round
+    82, net80): the slab followed the datum only at its 20 m grid points, and where the road height changes inside a
+    cell (sags, junctions of streets at different heights) it stood up to 3 m over the carriageway: 18 % of
+    HelsinkiSenate's lane length, 2-3 % in Zurich, Shibuya and Salamanca."""
+    if not pieces:
+        return []
+    if base is None:
+        zs = [np.asarray(model.sample_z(v[:, 0], v[:, 1], ground=True), dtype=np.float64) - drop for _, v, _ in pieces]
+    else:                       # the vertices' heights before lowering: base(xy) (the coarser slab's surface)
+        zs = [np.asarray(base(np.asarray(v, dtype=np.float64)), dtype=np.float64) for _, v, _ in pieces]
+    keys = [[(round(float(x), 3), round(float(y), 3)) for x, y in v] for _, v, _ in pieces]
+    road_tris = roadz.tris if roadz is not None and len(roadz.tris) else None
+    road_tree = roadz.tree if road_tris is not None else None
+    lower: dict[tuple[float, float], float] = {}
+    n_low = 0
+    for (tile, v, f), z, kk in zip(pieces, zs, keys):
+        tri = np.concatenate([v[f], z[f][:, :, None]], axis=2)          # (m, 3, 3)
+        edge = np.max(np.linalg.norm(tri[:, [1, 2, 0], :2] - tri[:, :, :2], axis=2), axis=1)
+        pts, owner, w_all = [], [], []
+        for t in range(len(f)):
+            n = max(1, int(math.ceil(edge[t] / check_m)))
+            ij = np.array([(i, j) for i in range(n + 1) for j in range(n + 1 - i)], dtype=np.float64) / n
+            w = np.column_stack([1.0 - ij.sum(1), ij[:, 0], ij[:, 1]])
+            pts.append(w @ tri[t, :, :2])
+            w_all.append(w)
+            owner.append(np.full(len(w), t))
+        P, O, W = np.concatenate(pts), np.concatenate(owner), np.concatenate(w_all)
+        zs_slab = np.einsum("ij,ij->i", W, tri[O, :, 2])
+        if road_tree is None:
+            continue
+        zr = _tri_z_min(road_tris, road_tree, P) - drop
+        # under the surfaces only (open ground between them may stand a little over the datum: nothing to hide
+        # there), and only where the surface lies near the datum: a road far under it (a ramp down to a tunnel
+        # mouth on layer 0) is no reason to sink the ground
+        zd = np.asarray(model.sample_z(P[:, 0], P[:, 1], ground=True), dtype=np.float64) - drop
+        lim = np.where(np.isfinite(zr) & (zr > zd - SLAB_ROAD_REACH_M), np.minimum(zd, zr), np.inf)
+        over = np.zeros(len(f))
+        np.maximum.at(over, O, zs_slab - lim)
+        for t in np.nonzero(over > 1e-3)[0]:
+            for k in f[t]:
+                key = kk[k]
+                if over[t] > lower.get(key, 0.0):
+                    lower[key] = float(over[t])
+    out = []
+    for z, kk in zip(zs, keys):
+        d = np.array([lower.get(key, 0.0) for key in kk])
+        n_low += int((d > 0).sum())
+        out.append(z - d)
+    if log_stats and lower:
+        dv = np.array(list(lower.values()))
+        log.info("ground slab: %d of %d vertices lowered under the roads (median %.2f m, max %.2f m)",
+                 len(dv), sum(len(k) for k in keys), float(np.median(dv)), float(dv.max()))
+    return out
 
 
 def _add_overlay(mb: MeshBuilder, model: TwinModel, geom: BaseGeometry, z_offset: float,
@@ -1047,10 +1154,59 @@ def export_ue(model: TwinModel, out_dir: Path | str, name: Optional[str] = None,
             if burn is not None and s.kind == "ground" and g.intersects(burn):
                 g = _cut(g, burn)
             plate_groups.setdefault(key, []).append(g)
+    # the ground slab's pieces and heights first: the plate skirts on the ground reach down to it (slab_heights
+    # lowers it under the roads, and a skirt ending in the air showed a slit under the pavement's edge)
+    minx, miny, maxx, maxy = None, None, None, None
+    for srf in model.surfaces:
+        b0 = srf.geometry.bounds
+        if minx is None:
+            minx, miny, maxx, maxy = b0
+        else:
+            minx, miny = min(minx, b0[0]), min(miny, b0[1])
+            maxx, maxy = max(maxx, b0[2]), max(maxy, b0[3])
+    slab, slab_pieces, slab_z, slab_floor = None, [], [], None
+    if minx is not None:
+        slab = box(minx - GROUND_PLANE_MARGIN, miny - GROUND_PLANE_MARGIN,
+                   maxx + GROUND_PLANE_MARGIN, maxy + GROUND_PLANE_MARGIN)
+        land = _cut(slab, burn) if burn is not None else slab
+        coarse = []
+        for tile, piece in _tiles_of(land, tile_m):
+            for poly in _grid_split(piece, GROUND_PLANE_GRID):
+                verts, faces = triangulate_polygon(poly)
+                if len(faces):
+                    coarse.append(np.concatenate([np.asarray(verts, dtype=np.float64)[faces],
+                        (np.asarray(model.sample_z(verts[:, 0], verts[:, 1], ground=True), dtype=np.float64)
+                         - GROUND_PLANE_DROP)[np.asarray(faces)][:, :, None]], axis=2))
+            for poly in _grid_split(piece, SLAB_FINE_GRID):
+                verts, faces = triangulate_polygon(poly)
+                if len(faces):
+                    slab_pieces.append((tile, np.asarray(verts, dtype=np.float64),
+                                        np.asarray(faces, dtype=np.int64)))
+        ct = np.concatenate(coarse) if coarse else np.zeros((0, 3, 3))
+        c_tree = shapely.STRtree(shapely.polygons(ct[:, :, :2])) if len(ct) else None
+
+        def base(xy, ct=ct, c_tree=c_tree):
+            """the 20 m slab's own surface (the slab of before), the datum less the drop off it"""
+            z = _tri_z_min(ct, c_tree, xy)
+            off = ~np.isfinite(z)
+            if off.any():
+                z[off] = np.asarray(model.sample_z(xy[off, 0], xy[off, 1], ground=True)) - GROUND_PLANE_DROP
+            return z
+        under = RoadMeshZ.from_builders(b for (lay, kind, _), b in builders.items()
+                                        if lay == 0 and kind in SLAB_UNDER_KINDS)
+        slab_z = slab_heights(model, slab_pieces, under, base=base, log_stats=True)
+        if slab_pieces:
+            st = np.concatenate([np.concatenate([v[f], z[f][:, :, None]], axis=2)
+                                 for (_, v, f), z in zip(slab_pieces, slab_z)])
+            st_tree = shapely.STRtree(shapely.polygons(st[:, :, :2]))
+
+            def slab_floor(xy, st=st, st_tree=st_tree):
+                return _tri_z_min(st, st_tree, np.asarray(xy, dtype=np.float64).reshape(-1, 2))
     n_wall_faces = 0
     for (layer, z_top), geoms in sorted(plate_groups.items()):
         n_wall_faces += _add_plate_walls(lambda tile, lay=layer: mb(lay, "riser", tile), model,
-                                         unary_union(geoms), z_top, layer, subdivide, tile_m)
+                                         unary_union(geoms), z_top, layer, subdivide, tile_m,
+                                         floor=slab_floor if layer == 0 else None)
     for mk in model.markings:
         if mk.geometry is None or mk.geometry.is_empty:
             continue
@@ -1060,29 +1216,11 @@ def export_ue(model: TwinModel, out_dir: Path | str, name: Optional[str] = None,
     # a datum-following slab under everything, with a wide apron: block courtyards and map
     # borders would otherwise be holes straight to the sky, and an actor leaving the road at
     # the edge would fall into the void. An invisible wall on the apron's rim catches the rest.
-    minx, miny, maxx, maxy = None, None, None, None
-    for srf in model.surfaces:
-        b0 = srf.geometry.bounds
-        if minx is None:
-            minx, miny, maxx, maxy = b0
-        else:
-            minx, miny = min(minx, b0[0]), min(miny, b0[1])
-            maxx, maxy = max(maxx, b0[2]), max(maxy, b0[3])
-    if minx is not None:
-        slab = box(minx - GROUND_PLANE_MARGIN, miny - GROUND_PLANE_MARGIN,
-                   maxx + GROUND_PLANE_MARGIN, maxy + GROUND_PLANE_MARGIN)
-        land = _cut(slab, burn) if burn is not None else slab
-        for tile, piece in _tiles_of(land, tile_m):
+    if slab is not None:
+        for (tile, verts, faces), zz in zip(slab_pieces, slab_z):
             b = mb(0, "groundplane", tile)
-            for poly in _grid_split(piece, GROUND_PLANE_GRID):
-                verts, faces = triangulate_polygon(poly)
-                if len(faces) == 0:
-                    continue
-                # the roads on the ground only: with every road the slab rose to elevated decks and buried the
-                # street under them (Shibuya's Route 3 viaduct: 1-4 m over the road, realism round 75)
-                zz = np.asarray(model.sample_z(verts[:, 0], verts[:, 1], ground=True), dtype=np.float64)
-                base0 = b.add_vertices(np.column_stack([verts, zz - GROUND_PLANE_DROP]))
-                b.add_faces("groundplane", faces, base0)
+            base0 = b.add_vertices(np.column_stack([verts, zz]))
+            b.add_faces("groundplane", faces, base0)
         # boundary wall: CW ring so the right-hand normal points inward (faces the map)
         rim = LineString(shapely.geometry.polygon.orient(slab, -1.0).exterior.coords).segmentize(GROUND_PLANE_GRID)
         xy = np.asarray(rim.coords)[:, :2]
@@ -1093,7 +1231,8 @@ def export_ue(model: TwinModel, out_dir: Path | str, name: Optional[str] = None,
             water_stats = add_water(
                 lambda kind, tile: mb(0, kind, tile), model, water, burn, slab, tile_m,
                 # the slab's own height (ground roads): the quay walls meet the slab, not a deck over the water
-                lambda x, y: np.asarray(model.sample_z(x, y, ground=True), dtype=np.float64) - GROUND_PLANE_DROP,
+                lambda x, y: _on_slab(np.asarray(model.sample_z(x, y, ground=True), dtype=np.float64)
+                                      - GROUND_PLANE_DROP, slab_floor, x, y),
                 lambda x, y: np.asarray(model.sample_z(x, y, layer=0), dtype=np.float64) - GROUND_PLANE_DROP,
                 _tiles_of, _add_wall_ring)
             log.info("water: %d bodies, bed %.0f m2, surfaces %.0f m2, quay walls %.0f m", len(water.bodies),
