@@ -101,6 +101,13 @@ def test_tile_blocks_give_the_same_result_as_one_run(tmp_path, monkeypatch):
     assert {a.get("texture") for a in pieces["assets"]} == set(pieces["textures"])
     assert "paving_clinker" in pieces["textures"] and "paving_red_asphalt" in pieces["textures"]
     assert all(a["asset"] not in changed for a in pieces["assets"])
+    ab = out["area_check"]          # each re-cut mesh: area before = after + its pieces
+    assert ab["meshes"] == 4 and ab["bad"] == [] and ab["orphans"] == [] and ab["lost_m2"] > 0
+    assert abs(ab["lost_m2"] - ab["pieces_m2"]) < 0.5
+    one_piece = next(a for a in pieces["assets"] if pip.source_of(a["asset"]) == "T_sidewalk_1")
+    _square(x / one_piece["file"], 20, 1, 21, 2)                    # a piece written short
+    ab2 = pip.area_balance(x, json.loads((x / "manifest.json").read_text()), set(changed), pieces["assets"])
+    assert [b[0] for b in ab2["bad"]] == ["T_sidewalk_1"]
     marked = (W / "marked.xodr").read_bytes().decode()
     assert 'twinPaving" value="clinker,red_asphalt"' in marked and "\r\n" in marked
     # pack: only what the editor step reads
@@ -154,3 +161,32 @@ def test_windows_paths_for_the_editor():
     assert pip.winpath("/mnt/c/cc58/x/manifest.json", True) == "C:/cc58/x/manifest.json"
     assert pip.winpath("/mnt/c/cc58/x/manifest.json", False) == "/mnt/c/cc58/x/manifest.json"
     assert pip.winpath("/home/a/b", True) == "/home/a/b"
+
+
+def test_ground_gate_parts():
+    """The ground phase's verdicts: a ray meeting the surface is ok, something above it covered, nothing or only
+    something far below (the void of the tiles80 stills) a hole; points that met it before and nothing now."""
+    pip = _tool()
+    assert pip.classify(10.1, 10.0) == "ok" and pip.classify(14.0, 10.0) == "covered"
+    assert pip.classify(None, 10.0) == "hole" and pip.classify(2.0, 10.0) == "hole"
+    assert pip.source_of("T_L0_ground_2_m1_cy") == "T_L0_ground_2_m1"
+    assert pip.source_of("T_L0_groundplane_0_0_fwk") == "T_L0_groundplane_0_0"
+    before = [("a", 1.0, 2.0, 3.0, "ok"), ("b", 5.0, 6.0, 3.0, "ok"), ("c", 9.0, 9.0, 3.0, "hole")]
+    after = [("a", 1.0, 2.0, 3.0, "ok"), ("b", 5.0, 6.0, 3.0, "hole"), ("c", 9.0, 9.0, 3.0, "hole")]
+    s = pip.ground_summary(after, before)
+    assert s["hole"] == 2 and s["hole_meshes"] == 2 and s["lost_since_before"] == 1
+    cells = pip.cells_of([("a", 10.0, 10.0, 0.0), ("b", 260.0, 10.0, 0.0), ("c", -5.0, 10.0, 0.0)])
+    assert sorted(cells) == [(-1, 0), (0, 0), (1, 0)]
+
+
+def test_match_streaming_plan():
+    """Appended actors follow the level: a whole-twin level (its older twin meshes always loaded) switches the
+    spatially loaded new ones; a streamed level leaves them streaming."""
+    spec = importlib.util.spec_from_file_location("match_streaming_tool", TOOL.parent / "match_streaming.py")
+    ms = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ms)
+    rows = [("SM_a", False), ("SM_b", False), ("SM_c", True), ("SM_a_cy", True), ("SM_b_fw", False)]
+    p = ms.plan(rows, {"SM_a_cy", "SM_b_fw", "SM_gone_eb"})
+    assert p["whole_twin"] and p["switch"] == ["SM_a_cy"] and p["added_missing"] == 1
+    p = ms.plan([("SM_a", True), ("SM_b", True), ("SM_a_cy", True)], {"SM_a_cy"})
+    assert not p["whole_twin"] and p["switch"] == []

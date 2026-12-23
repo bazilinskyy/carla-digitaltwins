@@ -14,7 +14,14 @@ the editor content since (building cells, lawns, grass, facade detail):
            folder, its World Partition actors and the meshes to be re-imported; never overwritten), a dry run that
            checks the level was baked from this export (triangle counts), ue/reimport_meshes.py over the re-cut
            meshes, ue/bake_level.py --level-mode append with the new pieces, then the marked OpenDRIVE into the
-           level. Any failure restores the backup at once (files the step added are deleted, the tar put back).
+           level, then ue/match_streaming.py (the new actors stream like the level's own meshes). Any failure
+           restores the backup at once (files the step added are deleted, the tar put back). The cycle step
+           itself checks per re-cut mesh that its area before = after + its pieces (area_check, exit 8).
+  ground   the gate of the editor step: a server with the changed level (started by --server-start, or running),
+           downward rays at points on every re-cut mesh and new piece; a point the ray finds nothing at (or only
+           something far below) is a hole: any hole -> restore, else editor_state.json gets "done". The editor
+           step itself only writes "editor_done" (tiles80 2026-12-23: TUeCampusWin's pieces were placed but
+           streamed only near the spectator: void in two of six stills). --tag before on the level as it was.
   restore  the same restore by hand.
   mapdir   a coupled-carla map folder of the level gets the same twinPaving mark in its map.xodr; its signature
            cache and SUMO net stamp follow (the mark is no road: the net stays valid), so levelxodr.check passes and
@@ -25,6 +32,7 @@ Host Python (the TwinModel venv), not editor Python. Usage:
   paving_in_place.py cycle  --export UE --xodr LEVEL.xodr --work W [--blocks 3] [--region NL] [--no-footway-tiles]
   paving_in_place.py pack   --work W
   paving_in_place.py editor --work W --uproject P --editor UnrealEditor-Cmd --name Level [--chunk 400] [--win]
+  paving_in_place.py ground --work W --uproject P --name Level --port 2996 --server-start "CMD" [--tag before]
   paving_in_place.py restore --work W --uproject P --name Level
   paving_in_place.py mapdir --work W DIR [DIR ...]
 
@@ -215,6 +223,13 @@ def phase_cycle(args):
         merge_blocks(x, dirs, man, kinds)
     out = finish_cycle(cp, W, x, Path(args.xodr))
     out.update(seconds=round(time.time() - t0), blocks=args.blocks, export=str(src))
+    ab = out["area_check"]
+    log("area check: %d re-cut meshes lost %.0f m2, their pieces cover %.0f m2; %d meshes off, %d pieces without "
+        "their mesh" % (ab["meshes"], ab["lost_m2"], ab["pieces_m2"], len(ab["bad"]), len(ab["orphans"])))
+    if ab["bad"] or ab["orphans"]:
+        (W / "area_check.json").write_text(json.dumps(ab, indent=1))
+        log("the cycle result does not add up (area_check.json): no cycle_done.json, nothing to put in a level")
+        return 8
     (W / "cycle_done.json").write_text(json.dumps(out, indent=1))
     log("cycle done: %s" % json.dumps({k: out[k] for k in ("changed", "pieces", "painted", "seconds")}))
     return 0
@@ -308,15 +323,69 @@ def finish_cycle(cp, W, x, xodr):
     mark = None
     if painted:
         mark = cp.mark_xodr(xodr, W / "marked.xodr")
+    area = area_balance(x, man, set(changed), pieces)
     by_tex = {}
     for a in pieces:
         by_tex[a.get("texture")] = by_tex.get(a.get("texture"), 0) + 1
     return {"changed": len(changed), "pieces": len(pieces), "pieces_by_texture": by_tex, "painted": painted,
-            "footway": (cyc.get("report") or {}).get("footway"), "twinPaving": mark,
+            "footway": (cyc.get("report") or {}).get("footway"), "twinPaving": mark, "area_check": area,
             "xodr_in": str(xodr), "xodr_in_md5": md5(xodr),
             "marked_md5": md5(W / "marked.xodr") if mark else None,
             "code": subprocess.run(["git", "-C", str(HERE), "rev-parse", "--short", "HEAD"], capture_output=True,
                                    text=True).stdout.strip() or None}
+
+
+PIECE_SUFFIX = re.compile(r"_(cy|eb|fw|fwk|fwp)$")
+
+
+def source_of(piece):
+    """The mesh a piece was cut from: its name without the pass suffixes (X_cy, X_eb, X_fw... of mesh X)."""
+    n = piece
+    while PIECE_SUFFIX.search(n):
+        n = PIECE_SUFFIX.sub("", n)
+    return n
+
+
+def plan_area(path):
+    """Area of a glb mesh seen from above (m2): the cycle step cuts in plan, so a re-cut mesh plus its pieces must
+    cover what the mesh covered."""
+    sys.path.insert(0, str(HERE.parent))
+    import numpy as np
+    from twinmodel.export.ue import gltf_to_model, read_glb
+    g = read_glb(path)
+    f = g["faces"].astype(np.int64)
+    if not len(f):
+        return 0.0
+    t = gltf_to_model(g["positions"].astype(float))[f]
+    u, v = t[:, 1, :2] - t[:, 0, :2], t[:, 2, :2] - t[:, 0, :2]
+    return float(0.5 * np.abs(u[:, 0] * v[:, 1] - u[:, 1] * v[:, 0]).sum())
+
+
+def area_balance(x, man, changed, pieces, tol_rel=0.005, tol_m2=0.5):
+    """Per re-cut mesh: area before = area after + area of its pieces (plan view, within tol). A mesh cut to
+    nothing, a piece written short or a piece without its mesh shows here before anything goes into a level.
+    -> {"meshes", "lost_m2", "pieces_m2", "bad": [[mesh, tile, before, after, pieces]], "orphans": [...]}"""
+    by = {a["asset"]: a for a in man["assets"]}
+    pcs = {}
+    orphans = []
+    for a in pieces:
+        src = source_of(a["asset"])
+        if src not in by or src not in changed:
+            orphans.append(a["asset"])
+            continue
+        pcs[src] = pcs.get(src, 0.0) + plan_area(x / a["file"])
+    bad, lost, got = [], 0.0, 0.0
+    for n in changed:
+        a = by[n]
+        before = plan_area(x / "cycle_backup" / a["file"])
+        after = plan_area(x / a["file"])
+        p = pcs.get(n, 0.0)
+        lost += before - after
+        got += p
+        if abs(before - after - p) > max(tol_m2, tol_rel * before):
+            bad.append([n, a.get("tile"), round(before, 2), round(after, 2), round(p, 2)])
+    return {"meshes": len(changed), "lost_m2": round(lost, 1), "pieces_m2": round(got, 1), "bad": bad,
+            "orphans": orphans}
 
 
 # --------------------------------------------------------------------------- pack
@@ -566,15 +635,197 @@ def phase_editor(args):
                 k + 1, len(pchunks), rc, r.get("actors_placed"), len(ch)))
         state["append"] = k + 1
         save()
+    if not state.get("streaming"):
+        # the appended actors stream like the level's own twin meshes (a whole-twin level keeps them always
+        # loaded); bake_level does so itself since 2026-12-23, this also repairs and checks it
+        lab = W / "labels.txt"
+        lab.write_text("".join("SM_%s\n" % a["asset"] for a in pa))
+        rep = W / "streaming.json"
+        rc = editor_run(args, HERE / "match_streaming.py", ["--name", args.name, "--map-root", args.map_root,
+                                                            "--labels", "@" + winpath(lab, args.win), "--report", rep],
+                        logs / "streaming.log", "match_streaming")
+        r = json.loads(rep.read_text()) if rep.exists() else {}
+        if rc != 0 or r.get("added_missing"):
+            return fail("streaming check (exit %s, %s of %d pieces without an actor)" % (
+                rc, r.get("added_missing"), len(pa)))
+        log("streaming: whole twin %s, %d pieces switched to always loaded" % (r.get("whole_twin"), r.get("switched", 0)))
+        state["streaming"] = {k: r.get(k) for k in ("whole_twin", "added_found", "switched")}
+        save()
     if (W / "marked.xodr").exists():
         dst = c / "Carla/Maps/Twins" / args.name / "OpenDrive" / (args.name + ".xodr")
         shutil.copyfile(W / "marked.xodr", dst)
         state["xodr"] = md5(dst)
         log("OpenDRIVE with the twinPaving mark -> %s" % dst)
-    state["done"] = time.strftime("%F %T")
+    if args.no_ground_gate:
+        state["done"] = time.strftime("%F %T")
+    else:
+        state["editor_done"] = time.strftime("%F %T")
     save()
-    log("editor step done: %d re-imported, %d pieces placed" % (len(changed), len(pa)))
+    log("editor step done: %d re-imported, %d pieces placed%s" % (
+        len(changed), len(pa), "" if args.no_ground_gate else "; the ground phase decides (holes -> restore)"))
     return 0
+
+
+# --------------------------------------------------------------------------- ground gate
+
+def sample_points(x, assets, per_mesh=12):
+    """Up to per_mesh points on each mesh, CARLA frame (m: x, -y, z of the model): the centroids of its largest
+    upward-facing triangles. Where the level is right, a downward ray there hits that surface."""
+    sys.path.insert(0, str(HERE.parent))
+    import numpy as np
+    from twinmodel.export.ue import gltf_to_model, read_glb
+    out = []
+    for a in assets:
+        g = read_glb(x / a["file"])
+        f = g["faces"].astype(np.int64)
+        if not len(f):
+            continue
+        t = gltf_to_model(g["positions"].astype(float))[f]
+        n = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])
+        area = 0.5 * np.abs(n[:, 2])
+        up = np.nonzero(np.abs(n[:, 2]) > 0.7 * np.linalg.norm(n, axis=1) + 1e-12)[0]
+        if not len(up):
+            continue
+        pick = up[np.argsort(-area[up])[:per_mesh]]
+        for c in t[pick].mean(axis=1):
+            out.append((a["asset"], float(c[0]), float(-c[1]), float(c[2])))
+    return out
+
+
+def classify(hit_z, z, tol=0.5):
+    """ok: the ray meets the surface; covered: something above it (a roof, a bridge, the ground over a groundplane
+    piece); hole: nothing there, or only something far below (the void the tiles80 stills showed)."""
+    if hit_z is None or hit_z < z - tol:
+        return "hole"
+    return "ok" if hit_z <= z + tol else "covered"
+
+
+def cells_of(points, size=250.0):
+    cells = {}
+    for p in points:
+        cells.setdefault((int(p[1] // size), int(p[2] // size)), []).append(p)
+    return cells
+
+
+def ground_summary(rows, before=None):
+    """rows: [(asset, x, y, z, verdict)] -> counts, per-mesh holes, and (with the before rows) the points that met
+    the surface before and meet nothing now."""
+    cnt = {"ok": 0, "covered": 0, "hole": 0}
+    per = {}
+    for r in rows:
+        cnt[r[4]] += 1
+        if r[4] == "hole":
+            per[r[0]] = per.get(r[0], 0) + 1
+    out = dict(cnt, points=len(rows), hole_meshes=len(per),
+               worst=sorted(per.items(), key=lambda kv: -kv[1])[:20])
+    if before is not None:
+        was = {(r[0], round(r[1], 2), round(r[2], 2)): r[4] for r in before}
+        out["lost_since_before"] = sum(1 for r in rows if r[4] == "hole"
+                                       and was.get((r[0], round(r[1], 2), round(r[2], 2))) in ("ok", "covered"))
+    return out
+
+
+def phase_ground(args):
+    """Downward rays from a running server at points on every re-cut mesh and every new piece. Gate of the editor
+    step: holes -> restore (unless --no-restore), else the step is done. --tag before: the same points on the level
+    as it is (no gate), for the comparison."""
+    W = Path(args.work)
+    x = W / "x"
+    man = json.loads((x / "manifest.json").read_text())
+    changed = set((W / "changed.txt").read_text().split())
+    pieces = json.loads((x / "pieces.json").read_text())["assets"]
+    assets = [a for a in man["assets"] if a["asset"] in changed] + pieces
+    pts = sample_points(x, assets, args.per_mesh)
+    state_f = W / "editor_state.json"
+    state = json.loads(state_f.read_text()) if state_f.exists() else {}
+    if args.tag == "after" and not state.get("editor_done") and not state.get("done"):
+        log("no finished editor step recorded: nothing to check")
+        return 9
+    streaming = args.streaming
+    if streaming == "auto":
+        sj = W / "streaming.json"
+        streaming = "whole" if (sj.exists() and json.loads(sj.read_text()).get("whole_twin")) else "cells"
+    log("ground check (%s): %d points on %d meshes, streaming %s" % (args.tag, len(pts), len(assets), streaming))
+    srv = None
+    if args.server_start:
+        srv = subprocess.Popen(args.server_start, shell=True, start_new_session=True, stdin=subprocess.DEVNULL,
+                               stdout=open(W / ("ground_server_%s.out" % args.tag), "w"), stderr=subprocess.STDOUT)
+    rows, rc = [], 0
+    try:
+        import carla
+        c = carla.Client(args.host, args.port)
+        c.set_timeout(30)
+        w, t0 = None, time.time()
+        while time.time() - t0 < args.server_wait_min * 60:
+            try:
+                w = c.get_world()
+                if w.get_map().name.split("/")[-1] == args.name:
+                    break
+                w = None
+            except RuntimeError:
+                pass
+            if srv is not None and srv.poll() is not None and not args.server_stop:
+                break
+            time.sleep(10)
+        if w is None:
+            log("no server with %s on %s:%d" % (args.name, args.host, args.port))
+            rc = 4
+        else:
+            c.set_timeout(120)
+            time.sleep(args.settle)
+            if streaming == "whole":
+                groups = [(None, pts)]        # the spectator stays where the server put it: all must be there
+            else:
+                cells = sorted(cells_of(pts).items())
+                step = max(1, len(cells) // max(1, args.max_cells))
+                groups = [(k, v) for k, v in cells[::step]]
+            spec = w.get_spectator()
+            for k, g in groups:
+                if k is not None:
+                    cx, cy = (k[0] + 0.5) * 250.0, (k[1] + 0.5) * 250.0
+                    cz = max(p[3] for p in g) + 30.0
+                    spec.set_transform(carla.Transform(carla.Location(cx, cy, cz), carla.Rotation(pitch=-90)))
+                    time.sleep(args.cell_settle)
+                for a, px, py, pz in g:
+                    hit = w.cast_ray(carla.Location(px, py, pz + 3.0), carla.Location(px, py, pz - 5.0))
+                    rows.append((a, px, py, pz, classify(hit[0].location.z if hit else None, pz, args.tol)))
+    finally:
+        if srv is not None:
+            if args.server_stop:
+                subprocess.run(args.server_stop, shell=True, stdin=subprocess.DEVNULL)
+            else:
+                import signal
+                for sig in (signal.SIGTERM, signal.SIGKILL):
+                    try:
+                        os.killpg(srv.pid, sig)
+                    except ProcessLookupError:
+                        break
+                    try:
+                        srv.wait(timeout=30)
+                        break
+                    except subprocess.TimeoutExpired:
+                        continue
+    bf = W / "ground_before.json"
+    before = json.loads(bf.read_text())["rows"] if (args.tag == "after" and bf.exists()) else None
+    summ = ground_summary(rows, before)
+    (W / ("ground_%s.json" % args.tag)).write_text(json.dumps({"summary": summ, "rows": rows}))
+    log("ground check (%s): %s" % (args.tag, json.dumps({k: summ[k] for k in summ if k != "worst"})))
+    if args.tag != "after":
+        return rc
+    if rc == 0 and summ["points"] and summ["hole"] <= args.max_holes:
+        state["ground"] = {k: summ[k] for k in summ if k != "worst"}
+        state["done"] = time.strftime("%F %T")
+        state_f.write_text(json.dumps(state, indent=1))
+        log("ground check passed: the in-place step is done")
+        return 0
+    log("FAILED: %s" % ("no server" if rc else "%d holes on %d meshes (worst %s)" % (
+        summ["hole"], summ["hole_meshes"], summ["worst"][:5])))
+    if args.no_restore:
+        log("--no-restore: the tree is left as it is; restore with the restore phase")
+        return 7
+    c_, dirs = content_dirs(args.uproject, args.name)
+    do_restore(W, c_, dirs)
+    return 7
 
 
 def phase_restore(args):
@@ -644,7 +895,7 @@ def main(argv=None):
     a.add_argument("--min-avail-gb", type=float, default=8.0, help="stop the last block below this available")
     a = sub.add_parser("pack")
     a.add_argument("--work", required=True)
-    for nm in ("editor", "restore"):
+    for nm in ("editor", "restore", "ground"):
         a = sub.add_parser(nm)
         a.add_argument("--work", required=True)
         a.add_argument("--uproject", required=True)
@@ -660,13 +911,32 @@ def main(argv=None):
         a.add_argument("--bbox-cm", type=float, default=5.0)
         a.add_argument("--no-restore", action="store_true")
         a.add_argument("--distance-fields", action="store_true", help="let the commandlets build mesh distance fields")
+        a.add_argument("--no-ground-gate", action="store_true", help="editor: done without the ground phase")
+        if nm == "ground":
+            a.add_argument("--tag", default="after", help="after: the gate; any other name: a record only "
+                           "(before: compared with after)")
+            a.add_argument("--host", default="127.0.0.1")
+            a.add_argument("--port", type=int, default=2000)
+            a.add_argument("--server-start", default=None, help="shell command starting a server with the level "
+                           "(default: connect to a running one); stopped by its process group or --server-stop")
+            a.add_argument("--server-stop", default=None)
+            a.add_argument("--server-wait-min", type=float, default=60.0)
+            a.add_argument("--settle", type=float, default=20.0, help="seconds after the level is up")
+            a.add_argument("--per-mesh", type=int, default=12)
+            a.add_argument("--tol", type=float, default=0.5, help="m between the hit and the mesh surface")
+            a.add_argument("--max-holes", type=int, default=0)
+            a.add_argument("--streaming", choices=("auto", "whole", "cells"), default="auto",
+                           help="whole: never move the spectator (every mesh must be loaded wherever it is); cells: "
+                                "move it over each 250 m cell first; auto: from the editor step's streaming.json")
+            a.add_argument("--max-cells", type=int, default=80)
+            a.add_argument("--cell-settle", type=float, default=10.0)
     a = sub.add_parser("mapdir")
     a.add_argument("--work", required=True)
     a.add_argument("--coupled-carla", required=True, help="a coupled-carla checkout (for coupledcarla.levelxodr)")
     a.add_argument("dirs", nargs="+")
     args = ap.parse_args(argv)
     fn = {"cycle": phase_cycle, "pack": phase_pack, "editor": phase_editor, "restore": phase_restore,
-          "mapdir": phase_mapdir}[args.phase]
+          "ground": phase_ground, "mapdir": phase_mapdir}[args.phase]
     if args.phase == "editor" and not args.editor:
         ap.error("--editor is required")
     try:
