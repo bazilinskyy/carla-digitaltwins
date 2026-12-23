@@ -90,3 +90,52 @@ def test_a_base_surface_is_kept_where_nothing_is_lowered():
     pieces = [((0, 0), *_square(40.0, 40.0, 5.0))]       # far from any road
     (z,) = ue.slab_heights(m, pieces, None, base=lambda xy: np.full(len(xy), 7.0))
     assert np.allclose(z, 7.0)
+
+
+def test_slab_lower_cuts_lowers_and_keeps_uvs(tmp_path):
+    """tools/slab_lower.py on a tiny export: a 20 m slab tile over a road in a 2 m sag gets 5 m cells, sinks under
+    the road, keeps its UVs on the same planar mapping, and the skirt end over it follows."""
+    import json, sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+    import slab_lower
+    ue = tmp_path / "ue"
+    (ue / "meshes").mkdir(parents=True)
+    # slab: one 20 m square at z -0.35 (two triangles), uv = xy / 10
+    v = np.array([[0, 0, -0.35], [20, 0, -0.35], [20, 20, -0.35], [0, 20, -0.35]], float)
+    f = np.array([[0, 1, 2], [0, 2, 3]])
+    ue.joinpath("meshes/gp.glb")
+    ue_mod = __import__("twinmodel.export.ue", fromlist=["write_glb"])
+    nrm = np.tile([0, 0, 1.0], (4, 1))
+    b1 = ue_mod.write_glb(ue / "meshes/gp.glb", "gp", v, nrm, v[:, :2] / 10, f, "groundplane")
+    # road: a strip y 8..12 across, 2 m down in the middle (x 10)
+    xs = np.array([0, 6, 10, 14, 20], float)
+    zr = np.array([0, 0, -2, 0, 0], float)
+    rv = np.array([[x, y, z] for x, z in zip(xs, zr) for y in (8, 12)], float)
+    rf = np.array([[2 * i, 2 * i + 2, 2 * i + 3] for i in range(4)] + [[2 * i, 2 * i + 3, 2 * i + 1] for i in range(4)])
+    b2 = ue_mod.write_glb(ue / "meshes/road.glb", "road", rv, np.tile([0, 0, 1.0], (len(rv), 1)), rv[:, :2], rf, "drivable")
+    # a skirt: a vertical quad at y 6 from z 0.15 down to -0.5 (old slab -0.35)
+    sv = np.array([[9, 6, 0.15], [11, 6, 0.15], [11, 6, -0.5], [9, 6, -0.5]], float)
+    b3 = ue_mod.write_glb(ue / "meshes/riser.glb", "riser", sv, np.tile([0, 1.0, 0], (4, 1)), sv[:, :2], np.array([[0, 1, 2], [0, 2, 3]]), "riser")
+    man = {"name": "T", "assets": [
+        dict(kind="groundplane", asset="gp", file="meshes/gp.glb", layer=0, tile=[0, 0], bbox_ue=b1),
+        dict(kind="drivable", asset="road", file="meshes/road.glb", layer=0, tile=[0, 0], bbox_ue=b2),
+        dict(kind="riser", asset="riser", file="meshes/riser.glb", layer=0, tile=[0, 0], bbox_ue=b3)]}
+    (ue / "manifest.json").write_text(json.dumps(man))
+    res = slab_lower.apply(ue)
+    assert set(res["assets"]) == {"gp", "riser"}
+    g = ue_mod.read_glb(ue / "meshes/gp.glb")
+    gv = ue_mod.gltf_to_model(g["positions"].astype(float))
+    assert len(g["faces"]) > 2                                   # cut into 5 m cells
+    assert np.allclose(g["uvs"], gv[:, :2] / 10, atol=1e-4)     # the same planar mapping
+    # under the road's low point the slab is now under it
+    c = (np.abs(gv[:, 0] - 10) < 0.01) & (np.abs(gv[:, 1] - 10) < 0.01)
+    assert c.any() and gv[c, 2].max() <= -2 - ue_mod.GROUND_PLANE_DROP + 1e-6
+    # far corners stay
+    k = (np.abs(gv[:, 0]) < 0.01) & (np.abs(gv[:, 1]) < 0.01)
+    assert np.allclose(gv[k, 2], -0.35)
+    s = ue_mod.gltf_to_model(ue_mod.read_glb(ue / "meshes/riser.glb")["positions"].astype(float))
+    assert s[:, 2].min() < -0.5                                  # the skirt reaches the lowered slab
+    assert np.allclose(np.sort(s[:, 2])[-2:], 0.15)              # its top stays
+    assert slab_lower.restore(ue)
+    assert len(ue_mod.read_glb(ue / "meshes/gp.glb")["faces"]) == 2

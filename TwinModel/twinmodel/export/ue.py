@@ -766,7 +766,8 @@ def slab_heights(model: TwinModel, pieces: list, roadz: Optional["RoadMeshZ"], d
         # there), and only where the surface lies near the datum: a road far under it (a ramp down to a tunnel
         # mouth on layer 0) is no reason to sink the ground
         zd = np.asarray(model.sample_z(P[:, 0], P[:, 1], ground=True), dtype=np.float64) - drop
-        lim = np.where(np.isfinite(zr) & (zr > zd - SLAB_ROAD_REACH_M), np.minimum(zd, zr), np.inf)
+        near = np.isfinite(zr) & (~np.isfinite(zd) | (zr > zd - SLAB_ROAD_REACH_M))    # zd inf: no datum (slab_lower)
+        lim = np.where(near, np.minimum(zd, zr), np.inf)
         over = np.zeros(len(f))
         np.maximum.at(over, O, zs_slab - lim)
         for t in np.nonzero(over > 1e-3)[0]:
