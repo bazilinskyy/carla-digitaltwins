@@ -20,7 +20,9 @@ RES = 0.25
 
 @pytest.fixture(scope="module")
 def straight_build(tmp_path_factory):
-    model = build_surfaces(synthetic.straight_road())
+    m = synthetic.straight_road()
+    m.roads[0].tags["lane_markings"] = "yes"    # a residential street has no centre line unless OSM says so
+    model = build_surfaces(m)
     d = tmp_path_factory.mktemp("straight")
     obj = d / "straight.obj"
     export_obj(model, obj)

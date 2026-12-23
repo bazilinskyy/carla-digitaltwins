@@ -81,7 +81,7 @@ def test_lanes_defaults_two_way_residential():
     assert types[1] == "driving" and types[-1] == "driving"
     assert types[2] == "sidewalk" and types[-2] == "sidewalk"
     assert {l.direction for l in spec.lanes if l.id == 1} == {"backward"}
-    assert spec.center_marking is not None and spec.center_marking.color == "white"
+    assert spec.center_marking is None  # no centre line on European residential streets (net80, 2026-12-23)
     assert all(l.width == 3.5 for l in spec.lanes if l.type == "driving")  # 2026-09-02 second ambulance pass
 
 

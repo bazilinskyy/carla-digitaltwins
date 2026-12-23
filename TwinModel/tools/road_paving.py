@@ -48,6 +48,7 @@ import paving_textures  # noqa: E402
 from twinmodel.export.ue import gltf_to_model, read_glb, write_glb  # noqa: E402
 
 BACKUP = "paving_backup"
+MIN_PAVED_M = 2.0     # a paved region's pieces narrower than this stay asphalt (open_narrow)
 ROAD_KINDS = ("drivable", "parking", "crossing")
 TILE_M = paving_textures.TILE_M
 PROVENANCE = "road paving: OSM surface of the carriageway, procedural texture (tools/road_paving.py)"
@@ -118,7 +119,8 @@ def street_layer(tags: dict) -> int:
 def style_regions(roads: list, layer: int, reach: float = 12.0) -> dict:
     """{style: (multi)polygon} of the paved surface on this OSM layer (see the module doc): the carriageways (half
     width + 0.5 m, round ends: no wedge where two ways meet at an angle) claimed by road class, highest first, then
-    a 12 m reach around them (flat ends) for what is left. Within a class asphalt claims first."""
+    a 12 m reach around them (flat ends) for what is left. Within a class asphalt claims first. Pieces and spurs
+    narrower than MIN_PAVED_M stay asphalt (open_narrow)."""
     import shapely
     same = [r for r in roads if r["layer"] == layer] or roads    # a level fill over a layer -1 way: any layer
     ranks = sorted({r["rank"] for r in same}, reverse=True)
@@ -135,7 +137,19 @@ def style_regions(roads: list, layer: int, reach: float = 12.0) -> dict:
                 claimed = u if claimed is None else shapely.union_all([claimed, u])
                 if st and not claim.is_empty:
                     out[st] = claim if st not in out else shapely.union_all([out[st], claim])
-    return out
+    return {st: g for st, g in ((st, open_narrow(g)) for st, g in out.items()) if not g.is_empty}
+
+
+def open_narrow(g, width: float = None):
+    """The paved region without its pieces and spurs narrower than ``width`` (MIN_PAVED_M): what the claims leave
+    between two asphalt carriageways is a strip no car drives on. A brick side street's way along Delft's
+    Phoenixstraat, between its asphalt carriageways, left a 1 m strip of clinkers in the middle of the asphalt at
+    j24 and a stepped clinker patch in front of it (net80, 2026-12-23). Mitred buffers: corners stay square."""
+    w = (MIN_PAVED_M if width is None else width) / 2
+    if g.is_empty:
+        return g
+    o = g.buffer(-w, join_style="mitre").buffer(w, join_style="mitre")
+    return o.intersection(g).buffer(0)
 
 
 def classify(points: np.ndarray, layer: int, roads: list, tree: STRtree, reach: float = 12.0) -> list:

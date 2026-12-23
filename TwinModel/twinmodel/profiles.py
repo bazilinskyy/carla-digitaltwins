@@ -44,7 +44,7 @@ class ClassDefaults:
     sidewalk: Optional[float]  # per side; None = no sidewalk
     verge: Optional[float] = None      # planting strip between curb and sidewalk (US); None = none
     parking: ParkingSides = "none"     # on-street parking assumed when tags are silent
-    center_marking: bool = True        # two-way roads get a centre line
+    center_marking: bool = True        # two-way roads get a centre line (OSM lane_markings=yes|no decides first)
     # paved shoulders (freeway/expressway classes; exported as OpenDRIVE ``shoulder`` lanes and
     # part of the drivable surface). ``shoulder`` is the outside (right-hand) shoulder of a
     # carriageway, ``shoulder_inner`` the median-side one of a divided/oneway carriageway.
@@ -470,10 +470,13 @@ _EU_CLASSES = {
     # pass: CARLA's ambulance is 2.35 m wide and the fire truck 2.90 m (plus mirrors), and the
     # Traffic Manager cuts corners on the chamfered junctions, so every urban class now sits at
     # 3.5-3.6 m with a 3.3 m taper floor (LaneRules.min_width below).
-    "residential":    ClassDefaults(3.5,  2, 2.0),
-    "living_street":  ClassDefaults(3.5,  2, 2.0),
+    # no centre line on residential, living and service streets unless OSM says so (lane_markings=yes): Europe's
+    # residential streets carry none, and the twins drew a white line down Delft's brick streets (Hovenierstraat,
+    # Molenstraat, where OSM even says lane_markings=no) and 200-odd other residential roads (net80, 2026-12-23)
+    "residential":    ClassDefaults(3.5,  2, 2.0, center_marking=False),
+    "living_street":  ClassDefaults(3.5,  2, 2.0, center_marking=False),
     "pedestrian":     ClassDefaults(3.5,  1, 2.0),
-    "service":        ClassDefaults(3.5,  2, None),
+    "service":        ClassDefaults(3.5,  2, None, center_marking=False),
 }
 _DRIVABLE = frozenset({"motorway", "motorway_link", "trunk", "trunk_link", "primary", "primary_link",
                        "secondary", "secondary_link", "tertiary", "tertiary_link", "unclassified",

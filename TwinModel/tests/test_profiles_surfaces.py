@@ -31,7 +31,9 @@ IN = 0.0254
 # Re-pinned 2026-12-09: the code of that re-pin (35f66c2) and today's give the same file, 9f78856a..., with
 # shapely 2.2 / numpy 2.5 (the CI env; also the lin5080 build env): the old value came from older libraries'
 # float output, not from a change of the surfaces.
-FOURWAY_OBJ_SHA256 = "9f78856a13ea6eb2f0453d0617f73e51f89690fda1f34baf98afb75ed54b5285"
+# Re-pinned 2026-12-23 (net80): the scene's streets are residential, which no longer get a centre line in the
+# European profiles: marking_white 24 -> 16 faces, every other group unchanged (old 9f78856a...).
+FOURWAY_OBJ_SHA256 = "65a74b17befd13f54a7da0284567e8b4571334f7ed88e735f1ab946f1a815c18"
 
 
 def _union(model, kind):
@@ -152,6 +154,12 @@ def test_default_markings_follow_profile():
         eu = build_surfaces(synthetic.suburban_residential(highway="secondary"))
         centre = [m for m in eu.markings if abs(m.geometry.centroid.y) < 0.05]
         assert len(centre) == 1 and centre[0].color == "white"
+        # residential (net80, 2026-12-23): no painted centre line; lane_markings=no takes it off a secondary road
+        res = build_surfaces(synthetic.suburban_residential(highway="residential"))
+        assert not any(abs(m.geometry.centroid.y) < 0.05 for m in res.markings)
+        m2 = synthetic.suburban_residential(highway="secondary")
+        m2.roads[0].tags["lane_markings"] = "no"
+        assert not any(abs(m.geometry.centroid.y) < 0.05 for m in build_surfaces(m2).markings)
 
 
 def test_xodr_writes_border_lanes_and_yellow_centre():
