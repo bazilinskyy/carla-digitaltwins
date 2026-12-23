@@ -225,10 +225,10 @@ def test_open_ground_beside_the_pavement_outside_a_footprint_stays(tmp_path):
     assert rep["gaps"] == 0 and rep["under_roof"]["gaps"] == 0
 
 
-def _quay_export(tmp_path, buildings=()):
+def _quay_export(tmp_path, buildings=(), extra=()):
     """A street (y 0-5, z 15.35) on a quay: a brick wall from z 15.0 down to 13.5 along y = 0, facing the water at
-    y < 0 (no coping)."""
-    ue = _export(tmp_path, [("drivable", 0, 10, 0, 5, 15.35)], ground_z=15.0)
+    y < 0 (no coping); extra: more surface quads."""
+    ue = _export(tmp_path, [("drivable", 0, 10, 0, 5, 15.35)] + list(extra), ground_z=15.0)
     man = json.loads((ue / "manifest.json").read_text())
     v = np.array([[0, 0, 13.5], [10, 0, 13.5], [10, 0, 15.0], [0, 0, 15.0]], float)
     f = np.array([[0, 2, 1], [0, 3, 2]])          # faces -y (the water)
@@ -258,6 +258,25 @@ def test_a_quay_wall_gets_a_stone_coping(tmp_path):
     surface_gaps.apply(ue, log=lambda *a: None)                    # a re-run replaces it
     man2 = json.loads((ue / "manifest.json").read_text())
     assert len([a for a in man2["assets"] if a.get("quay_coping")]) == len(cop)
+
+
+def test_no_coping_across_a_bridge_over_the_quay(tmp_path):
+    """ZurichHB (round 82): where a street goes on over the wall (a bridge 4 m wide from x 3 to 7, deck at the
+    street's height), the coping stops at the bridge's sides instead of standing across its lanes."""
+    ue = _quay_export(tmp_path, extra=[("drivable", 3, 7, -6, 0, 15.35)])
+    rep = surface_gaps.apply(ue, log=lambda *a: None)["quay_coping"]
+    assert abs(rep["m"] - 6.0) < 0.01 and abs(rep["open_m"] - 4.0) < 0.01
+    man = json.loads((ue / "manifest.json").read_text())
+    v = np.concatenate([gltf_to_model(read_glb(ue / a["file"])["positions"].astype(float))
+                        for a in man["assets"] if a.get("quay_coping")])
+    assert not ((v[:, 0] > 3.01) & (v[:, 0] < 6.99)).any()          # nothing across the bridge
+
+
+def test_a_lower_surface_beyond_the_wall_is_no_bridge(tmp_path):
+    """A paved strip below the wall's top (a towpath 1.2 m down at the water) leaves the coping whole."""
+    ue = _quay_export(tmp_path, extra=[("sidewalk", 0, 10, -3, 0, 13.8)])
+    rep = surface_gaps.apply(ue, log=lambda *a: None)["quay_coping"]
+    assert abs(rep["m"] - 10.0) < 0.01 and rep["open_m"] == 0
 
 
 def test_no_coping_where_a_building_stands_on_the_quay(tmp_path):
