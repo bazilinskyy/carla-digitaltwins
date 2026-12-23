@@ -400,7 +400,7 @@ def test_brick_footways_get_the_clinker_paving_and_tiles_the_rest(tmp_path, monk
     assert rep["footway"]["footway_styles"] == {"clinker": 1, "tiles": 1}
     assert rep["footway"]["clinker"]["assets"] == 1 and rep["footway"]["tiles"]["assets"] == 1
     man = json.loads((ue / "manifest.json").read_text())
-    fw = {a["texture"]: a for a in man["assets"] if a.get("footway")}
+    fw = {a["texture"]: a for a in man["assets"] if a.get("footway") and not a.get("default_tiles")}
     assert set(fw) == {"paving_clinker", cp.FOOT_KEY} and "paving_clinker" in man["textures"]
     vk = gltf_to_model(read_glb(ue / fw["paving_clinker"]["file"])["positions"])
     vt = gltf_to_model(read_glb(ue / fw[cp.FOOT_KEY]["file"])["positions"])
@@ -409,7 +409,8 @@ def test_brick_footways_get_the_clinker_paving_and_tiles_the_rest(tmp_path, monk
     # a re-run restores first: the same pieces again, nothing doubled
     cp.apply(ue, "NL", tmp_path / "m.xodr", log=lambda *_: None, tex_px=64)
     man = json.loads((ue / "manifest.json").read_text())
-    assert sum(1 for a in man["assets"] if a.get("footway")) == 2
+    assert sum(1 for a in man["assets"] if a.get("footway") and not a.get("default_tiles")) == 2
+    assert sum(1 for a in man["assets"] if a.get("default_tiles")) == 1
 
 
 def test_mark_xodr_keeps_the_line_ends(tmp_path):
