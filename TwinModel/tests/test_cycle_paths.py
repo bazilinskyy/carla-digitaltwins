@@ -457,7 +457,7 @@ def test_a_priority_cycle_path_carries_on_across_the_side_street(tmp_path, monke
     part under the car lanes is a crossing (the band carries on north and south of it), painted red on the road, and
     the raised pavement ramps down to it: flush at the crossing's edge, untouched from RAMP_M on."""
     cp = _tool()
-    band = [[[(18.0, 0.0), (22.0, 0.0), (22.0, 20.0), (18.0, 20.0), (18.0, 0.0)]]]
+    band = [[[(30.0, 0.0), (34.0, 0.0), (34.0, 20.0), (30.0, 20.0), (30.0, 0.0)]]]     # 6 m from the road's end
     ue = _crossing_export(tmp_path, cp, monkeypatch, band)
     rep = cp.apply(ue, "NL", tmp_path / "m.xodr", log=lambda *_: None, tex_px=64, tiles=False)
     assert rep["crossings"]["crossings"] == 1 and abs(rep["crossings"]["m2"] - 24.0) < 0.5
@@ -465,10 +465,10 @@ def test_a_priority_cycle_path_carries_on_across_the_side_street(tmp_path, monke
     cx = [a for a in man["assets"] if a.get("cycle_crossing")]
     assert cx and all(a["kind"] == "drivable" and a["texture"] == cp.KEY for a in cx)
     v = np.concatenate([gltf_to_model(read_glb(ue / a["file"])["positions"]) for a in cx])
-    assert v[:, 0].min() > 18.0 - 1e-6 and v[:, 0].max() < 22.0 + 1e-6 and np.allclose(v[:, 2], 1.0)
+    assert v[:, 0].min() > 30.0 - 1e-6 and v[:, 0].max() < 34.0 + 1e-6 and np.allclose(v[:, 2], 1.0)
     w = _raised_vertices(ue, man)
-    at_edge = (w[:, 0] > 18.0 - 1e-6) & (w[:, 0] < 22.0 + 1e-6) & (np.abs(w[:, 1] - 13.0) < 0.05)
-    far = (w[:, 1] > 13.0 + cp.RAMP_M + 1e-6) | (w[:, 0] < 18.0 - cp.RAMP_M - 1e-6) | (w[:, 0] > 22.0 + cp.RAMP_M + 1e-6)
+    at_edge = (w[:, 0] > 30.0 - 1e-6) & (w[:, 0] < 34.0 + 1e-6) & (np.abs(w[:, 1] - 13.0) < 0.05)
+    far = (w[:, 1] > 13.0 + cp.RAMP_M + 1e-6) | (w[:, 0] < 30.0 - cp.RAMP_M - 1e-6) | (w[:, 0] > 34.0 + cp.RAMP_M + 1e-6)
     assert at_edge.any() and np.allclose(w[at_edge, 2], 1.0, atol=0.005)   # flush with the road at the crossing
     assert far.any() and np.allclose(w[far, 2], 1.15)                  # the pavement beyond the ramp stays raised
     assert rep["crossings"]["ramp_vertices"] > 0
@@ -492,3 +492,13 @@ def test_a_cycle_path_along_the_road_under_a_twin_lane_is_no_crossing(tmp_path, 
     man = json.loads((ue / "manifest.json").read_text())
     assert not any(a.get("cycle_crossing") for a in man["assets"])
     assert np.allclose(_raised_vertices(ue, man)[:, 2], 1.15)
+
+
+def test_a_mid_block_cycle_path_crossing_is_left_alone(tmp_path, monkeypatch):
+    """Only at a junction's mouth (MOUTH_M from a junction's lanes or a road's end): a BGT path across the middle of
+    the 40 m road (x 18-22, 18 m from both ends) gets no red and no ramp."""
+    cp = _tool()
+    band = [[[(18.0, 0.0), (22.0, 0.0), (22.0, 20.0), (18.0, 20.0), (18.0, 0.0)]]]
+    ue = _crossing_export(tmp_path, cp, monkeypatch, band)
+    rep = cp.apply(ue, "NL", tmp_path / "m.xodr", log=lambda *_: None, tex_px=64, tiles=False)
+    assert rep["crossings"] == {}

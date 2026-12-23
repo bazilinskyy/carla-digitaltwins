@@ -172,6 +172,8 @@ DEFAULT_TILE_KINDS = ("sidewalk", "island", "median")
 CROSS_MIN_M2 = 1.0          # smaller parts of the band under a car lane: slivers, not crossings
 CROSS_MAX_M2 = 150.0        # larger: a band along a road under a too wide twin lane, not a mouth
 CROSS_TOUCH_M2 = 0.3        # the band beyond a crossing counts as a side when this much of it is within 0.3 m
+MOUTH_M = 15.0              # a crossing lies at a junction's mouth: this near a junction's lanes or a road's end
+CROSS_ANGLE = 45.0          # and runs across the road: its long axis at least this many degrees off the lane's
 RAMP_M = 1.5                # the raised path, kerb and pavement ramp down to the crossing over this distance
 RAMP_KINDS = ("sidewalk", "island", "median", "verge", "ground", "groundplane", "curb", "riser")
 RAMP_DZ = (0.03, 0.40)      # only vertices this high above the road beside them ramp (kerb height, never walls)
@@ -555,15 +557,41 @@ def cycle_crossings(bgt_polys, xodr, road_list=None):
     cars = xodrlanes.lane_union(xodr, CAR_LANES, road_list=road_list) if road_list is not None else None
     if cars is None or cars.is_empty:
         return None, band
+    import math
+    from shapely.geometry import Point
     under = band.intersection(cars)
     beyond = [o for o in _polygons(band.difference(cars.buffer(0.02))) if o.area >= CROSS_TOUCH_M2]
+    lanes = [ln for ln in xodrlanes.lanes(xodr, CAR_LANES, road_list=road_list) if not ln.polygon.is_empty]
+    mouths = [ln.polygon for ln in lanes if ln.junction not in (None, -1, "-1")]
+    for rd in road_list:
+        for s_ in (0.0, rd.length):
+            x_, y_, _h = rd.ref(s_)
+            mouths.append(Point(x_, y_))
+    mouth = unary_union(mouths).buffer(MOUTH_M) if mouths else None
+    roads = {rd.id: rd for rd in road_list}
     keep = []
     for c in _polygons(under):
         if not CROSS_MIN_M2 <= c.area <= CROSS_MAX_M2:
             continue
+        if mouth is None or not mouth.intersects(c):
+            continue                                   # mid-block: not a junction mouth
         near = c.buffer(0.3)
-        if sum(1 for o in beyond if o.intersects(near) and o.intersection(near).area >= CROSS_TOUCH_M2) >= 2:
-            keep.append(c)
+        if sum(1 for o in beyond if o.intersects(near) and o.intersection(near).area >= CROSS_TOUCH_M2) < 2:
+            continue
+        p = c.representative_point()
+        ln = next((q for q in lanes if q.polygon.contains(p)), None)
+        if ln is not None and ln.road in roads:        # across the road, not along it
+            rd = roads[ln.road]
+            ss = np.linspace(0.0, rd.length, max(2, int(rd.length) + 1))
+            h = min((rd.ref(t) for t in ss), key=lambda r_: (r_[0] - p.x) ** 2 + (r_[1] - p.y) ** 2)[2]
+            rr = np.asarray(c.minimum_rotated_rectangle.exterior.coords)[:4]
+            e1, e2 = rr[1] - rr[0], rr[2] - rr[1]
+            ax = e1 if np.hypot(*e1) >= np.hypot(*e2) else e2
+            long_side, short_side = max(np.hypot(*e1), np.hypot(*e2)), min(np.hypot(*e1), np.hypot(*e2))
+            ang = abs((math.degrees(math.atan2(ax[1], ax[0]) - math.degrees(h)) + 90.0) % 180.0 - 90.0)
+            if long_side > 1.5 * short_side and ang < CROSS_ANGLE:
+                continue
+        keep.append(c)
     return (unary_union(keep) if keep else None), band
 
 
