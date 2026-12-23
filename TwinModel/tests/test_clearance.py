@@ -343,3 +343,50 @@ def test_bike_lane_is_cut_over_its_whole_width(tmp_path):
     assert st["passage"] == 1
     tris, _ = building_tris(build)
     assert blocked_in(tris, box(-60, 6.25, 60, 6.95), 0.2, 2.4) == 0
+
+
+def _footprint(build, bid, x0, y0, x1, y1):
+    """Give building ``bid`` a footprint other than its mesh (city-model walls stray from footprints)."""
+    mp = build / "ue/manifest.json"
+    man = json.loads(mp.read_text())
+    for b in man["buildings"]:
+        if b["id"] == bid:
+            ring = [[x * 100, -y * 100] for x, y in [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]]
+            b["rings_ue"], b["raw_ring_ue"] = [ring], ring
+    mp.write_text(json.dumps(man))
+
+
+def test_trimmed_sliver_closes_up_to_a_facade_past_the_footprint(tmp_path):
+    """TUeCampus's Atlas (film80b 2026-12-23): the mesh's side walls stand 0.11 m past the footprint. The trim
+    cut them away too, but its front stopped at the footprint: open strips 0.1 m wide beside the cut, the full
+    height of the tower. The cut front now runs on to the mesh's own walls: the surface stays closed."""
+    build = make_export(tmp_path, [("S", -10, 2.5, 10, 15, -0.3, 15.0)], bottom=True)
+    _footprint(build, "S", -9.89, 2.5, 9.89, 15)
+    st = C.apply(build, lanes=lanes_along_x(), log=lambda *a: None)
+    assert st["trim"] == 1
+    tris, _ = building_tris(build)
+    corridor = box(-60, -3.5, 60, 3.5 + C.ROAD_BUFFER_M)
+    assert blocked_in(tris, corridor.buffer(-0.05), -1.0, 100.0) == 0
+    assert_closed(build, 20 * 12.5 * 15.3 - 20 * (3.5 + C.ROAD_BUFFER_M - 2.5) * 15.3)
+
+
+def test_no_full_height_trim_beside_a_passage(tmp_path):
+    """A tower a street passes under (its passage on layer -1) that also reaches 0.3 m into a street on layer 0:
+    no sliver trim over its whole height there, the sliver gets a passage too (Atlas over De Zaale)."""
+    build = make_export(tmp_path, [("A", -10, 3.2, 10, 30, -0.3, 40.0)], bottom=True)
+    v, f = _slab(-60, 16.5, 60, 23.5, z=0.0)
+    bb = write_glb(build / "ue/meshes/T_Lm1_drivable_0_0.glb", "T_Lm1_drivable_0_0", v, np.tile([0, 0, 1.0], (4, 1)),
+                   v[:, :2], f, "road")
+    man = json.loads((build / "ue/manifest.json").read_text())
+    man["assets"].append({"file": "meshes/T_Lm1_drivable_0_0.glb", "asset": "T_Lm1_drivable_0_0", "layer": -1,
+                          "kind": "drivable", "material": "road", "tile": [0, 0], "triangles": 2, "bbox_ue": bb})
+    (build / "ue/manifest.json").write_text(json.dumps(man))
+    lanes = merged([lanes_along_x(), lanes_along_x(y=20.0, lane=2)])
+    st = C.apply(build, lanes=lanes, log=lambda *a: None)
+    cuts = json.loads((build / "clearance_cuts.json").read_text()) if (build / "clearance_cuts.json").exists() else []
+    assert st["trim"] == 0 and st["passage"] >= 1, (st, cuts)
+    tris, _ = building_tris(build)
+    assert blocked_in(tris, box(-60, -3.5, 60, 3.5).buffer(-0.05), 0.0, 4.5) == 0
+    high = tris[tris[:, :, 2].min(axis=1) > 10.0]
+    assert high[:, :, 1].min() < 3.25          # its front above the street stays where it stands (y 3.2), not cut back
+    assert_closed(build)
