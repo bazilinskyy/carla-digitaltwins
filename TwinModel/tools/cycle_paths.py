@@ -162,6 +162,20 @@ FOOT_SUFFIX = {"tiles": "fw", "clinker": "fwk", "pavers": "fwp"}
 # sidewalk / island / median surface left over after the red, the edge band and the BGT's footways gets the tiles.
 DEFAULT_TILE_REGIONS = {"NL"}
 DEFAULT_TILE_KINDS = ("sidewalk", "island", "median")
+# Cycle crossings (net80, real74 2026-12-23, EhvCentre ehv_follow_4s): a Dutch cycle path with priority carries on
+# across a side street's mouth (the BGT's fietspad band runs on over the carriageway), but the twin raised the path
+# up to the street's kerb, ended it there with a square 15 cm kerb face and left its crossing plain road. A crossing
+# is a part of the BGT band under the OpenDRIVE's car lanes that the band continues from on two sides or more (a BGT
+# path that runs along the road into a misplaced twin carriageway touches it on one side only: the red spill of
+# twin_eindhoven 2026-11-29 stays out). The crossing and the band within RAMP_M of it are painted red on the
+# carriageway, and the raised surfaces within RAMP_M of the crossing ramp down to it, flush at its edge.
+CROSS_MIN_M2 = 1.0          # smaller parts of the band under a car lane: slivers, not crossings
+CROSS_MAX_M2 = 150.0        # larger: a band along a road under a too wide twin lane, not a mouth
+CROSS_TOUCH_M2 = 0.3        # the band beyond a crossing counts as a side when this much of it is within 0.3 m
+RAMP_M = 1.5                # the raised path, kerb and pavement ramp down to the crossing over this distance
+RAMP_KINDS = ("sidewalk", "island", "median", "verge", "ground", "groundplane", "curb", "riser")
+RAMP_DZ = (0.03, 0.40)      # only vertices this high above the road beside them ramp (kerb height, never walls)
+CARRIAGE_Z_KINDS = ("drivable", "parking", "crossing")
 
 
 def foot_style(plus) -> str:
@@ -521,6 +535,104 @@ def restore(ue: Path) -> bool:
     return True
 
 
+def cycle_crossings(bgt_polys, xodr, road_list=None):
+    """(the crossings, the BGT band) in the model frame: the parts of the BGT cycle paths under the OpenDRIVE's car
+    lanes that the band carries on from on two sides or more (see CROSS_*). (None, band) when there are none."""
+    from shapely.geometry import Polygon
+    from shapely.ops import unary_union
+    parts = []
+    for rings in bgt_polys or []:
+        try:
+            p = Polygon(rings[0], rings[1:]).buffer(0)
+        except Exception:  # noqa: BLE001
+            continue
+        if not p.is_empty and p.area > 0.5:
+            parts.append(p)
+    if not parts or not xodr:
+        return None, None
+    band = unary_union(parts)
+    road_list = road_list if road_list is not None else xodrlanes.roads(xodr)
+    cars = xodrlanes.lane_union(xodr, CAR_LANES, road_list=road_list) if road_list is not None else None
+    if cars is None or cars.is_empty:
+        return None, band
+    under = band.intersection(cars)
+    beyond = [o for o in _polygons(band.difference(cars.buffer(0.02))) if o.area >= CROSS_TOUCH_M2]
+    keep = []
+    for c in _polygons(under):
+        if not CROSS_MIN_M2 <= c.area <= CROSS_MAX_M2:
+            continue
+        near = c.buffer(0.3)
+        if sum(1 for o in beyond if o.intersects(near) and o.intersection(near).area >= CROSS_TOUCH_M2) >= 2:
+            keep.append(c)
+    return (unary_union(keep) if keep else None), band
+
+
+def _nearest_z(q, pts):
+    """z of the nearest point of pts (N, 3) to each of q (M, 2), in chunks."""
+    out = np.empty(len(q))
+    for i in range(0, len(q), 512):
+        d = ((q[i:i + 512, None, :] - pts[None, :, :2]) ** 2).sum(-1)
+        out[i:i + 512] = pts[d.argmin(1), 2]
+    return out
+
+
+def ramp_down(ue, man, crossings, assets, log=print, ramp_m=RAMP_M):
+    """Lower every raised surface vertex (RAMP_KINDS, RAMP_DZ above the road beside it) within ramp_m of a crossing
+    linearly to the road's height at the crossing's edge. The height is a function of the position only, so meshes
+    that share an edge (a pavement and its kerb face) stay joined. -> (assets changed, vertices lowered)."""
+    import shapely
+    zone = crossings.buffer(ramp_m)
+    shapely.prepare(zone)
+    shapely.prepare(crossings)
+    zx0, zy0, zx1, zy1 = zone.bounds
+
+    def boxed(a):
+        bb = a.get("bbox_ue") or {}
+        if not bb:
+            return True
+        x0, x1 = bb["min"][0] / 100.0, bb["max"][0] / 100.0
+        y0, y1 = -bb["max"][1] / 100.0, -bb["min"][1] / 100.0
+        return not (x1 < zx0 or x0 > zx1 or y1 < zy0 or y0 > zy1) and zone.intersects(shapely.box(x0, y0, x1, y1))
+    road = []
+    wide = crossings.buffer(ramp_m + 3.0)
+    shapely.prepare(wide)
+    for a in assets:
+        if a["kind"] in CARRIAGE_Z_KINDS and boxed(a):
+            v = gltf_to_model(read_glb(ue / a["file"])["positions"].astype(float))
+            road.append(v[shapely.contains_xy(wide, v[:, 0], v[:, 1])])
+    road = np.concatenate(road) if road else np.zeros((0, 3))
+    if not len(road):
+        return 0, 0
+    n_assets = n_vert = 0
+    for a in assets:
+        if a["kind"] not in RAMP_KINDS or not boxed(a):
+            continue
+        g = read_glb(ue / a["file"])
+        v = gltf_to_model(g["positions"].astype(float))
+        sel = np.nonzero(shapely.contains_xy(zone, v[:, 0], v[:, 1]))[0]
+        if not len(sel):
+            continue
+        zr = _nearest_z(v[sel, :2], road)
+        dz = v[sel, 2] - zr
+        up = (dz > RAMP_DZ[0]) & (dz < RAMP_DZ[1])
+        if not up.any():
+            continue
+        sel, zr, dz = sel[up], zr[up], dz[up]
+        d = shapely.distance(crossings, shapely.points(v[sel, :2]))
+        v[sel, 2] = zr + dz * np.clip(d / ramp_m, 0.0, 1.0)
+        if not a.get("cycle_path"):
+            _backup(ue, a["file"])
+        tmp = ue / (a["file"] + ".tmp")
+        bbox = write_glb(tmp, a["asset"], v, gltf_to_model(g["normals"].astype(float)), g["uvs"].astype(float),
+                         g["faces"].astype(np.int64), g["material"])
+        tmp.replace(ue / a["file"])
+        a.update(bbox_ue=bbox)
+        n_assets += 1
+        n_vert += int(len(sel))
+    log(f"cycle crossings: {n_vert} raised vertices of {n_assets} meshes ramp down within {ramp_m:g} m")
+    return n_assets, n_vert
+
+
 def _model_box(man: dict):
     """The export's box in the model frame (manifest bbox_ue: UE cm, x east, y south)."""
     import shapely
@@ -656,13 +768,25 @@ def apply(ue: Path, region: str = "NL", xodr=None, bgt=True, log=print, tex_px: 
                 if FOOT_KEY not in man.setdefault("textures", {}):
                     man["textures"][FOOT_KEY] = paving_textures.write(FOOT_STYLE, ue / "textures", man["name"], tex_px)
             foot_report["default_tiles"] = {"assets": len(got), "m2": round(sum(m2.values()), 1)}
+    cross_report = {}
+    if polys and xodr:              # cycle crossings: red across the mouth, the raised path ramps down to it
+        cross, band_all = cycle_crossings(polys, xodr)
+        if cross is not None:
+            paint = band_all.intersection(cross.buffer(RAMP_M)).buffer(0)
+            got, m2 = _paint_pass(ue, man, paint, CARRIAGEWAY_KINDS, KEY, STYLE, "cx", log, {"cycle_crossing": True})
+            new_assets += got
+            n_a, n_v = ramp_down(ue, man, cross, man["assets"] + new_assets, log)
+            cross_report = {"crossings": len(_polygons(cross)), "m2": round(cross.area, 1),
+                            "painted_m2": round(sum(m2.values()), 1), "ramp_meshes": n_a, "ramp_vertices": n_v}
+            log(f"cycle crossings: {cross_report}")
     foot_report["tiles_on"] = bool(tiles)
     n_walk = foot_report.get("bgt_footways", 0)
     man["assets"].extend(new_assets)
     if any(x.get("texture") == KEY for x in new_assets):
         man.setdefault("textures", {})[KEY] = paving_textures.write(STYLE, ue / "textures", man["name"], tex_px)
     report = {"region": region, **where, "painted_m2": {k: round(x, 1) for k, x in sorted(area.items())},
-              "assets": len(new_assets), "seconds": round(time.time() - t0, 1), "footway": foot_report}
+              "assets": len(new_assets), "seconds": round(time.time() - t0, 1), "footway": foot_report,
+              "crossings": cross_report}
     man["cycle_paths"] = {"version": 1, "report": report, "files": [x["file"] for x in new_assets],
                           "credit": [BGT_CREDIT] if where.get("bgt") or n_walk else []}
     mp.write_text(json.dumps(man, indent=1))

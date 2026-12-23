@@ -425,3 +425,70 @@ def test_mark_xodr_keeps_the_line_ends(tmp_path):
     assert "\r\n" in out and out.count("\n") == out.count("\r\n")
     assert 'value="clinker,red_asphalt"' in out
     assert len(out) - len(body) < 80
+
+
+def _crossing_export(tmp_path, cp, monkeypatch, band):
+    """The test road (car lanes y 7-13, z 1.0) with a raised pavement north of it (y 13-20, z 1.15) and the BGT's
+    cycle path `band` (rings) as the only fietspad; no footways."""
+    ue = _export(tmp_path)
+    man = json.loads((ue / "manifest.json").read_text())
+    bb = _square(ue / "meshes" / "T_walk.glb", 0, 13, 40, 20, z=1.15)
+    man["assets"].append({"file": "meshes/T_walk.glb", "asset": "T_walk", "layer": 0, "kind": "sidewalk",
+                          "material": "sidewalk", "semantic": "Sidewalk", "tile": [0, 0], "bbox_ue": bb})
+    (ue / "manifest.json").write_text(json.dumps(man))
+
+    def fake(man, cache, log=print, timeout=120, functie="fietspad", surface="gesloten verharding", with_plus=False):
+        w = band if functie == "fietspad" else []
+        return (w, [None] * len(w)) if with_plus else w
+    monkeypatch.setattr(cp, "fetch_bgt", fake)
+    return ue
+
+
+def _raised_vertices(ue, man):
+    out = []
+    for a in man["assets"]:
+        if a["kind"] in ("sidewalk", "curb", "riser"):
+            out.append(gltf_to_model(read_glb(ue / a["file"])["positions"]))
+    return np.concatenate(out)
+
+
+def test_a_priority_cycle_path_carries_on_across_the_side_street(tmp_path, monkeypatch):
+    """net80 (real74, 2026-12-23, EhvCentre ehv_follow_4s): the BGT's cycle path crosses the street (x 18-22): the
+    part under the car lanes is a crossing (the band carries on north and south of it), painted red on the road, and
+    the raised pavement ramps down to it: flush at the crossing's edge, untouched from RAMP_M on."""
+    cp = _tool()
+    band = [[[(18.0, 0.0), (22.0, 0.0), (22.0, 20.0), (18.0, 20.0), (18.0, 0.0)]]]
+    ue = _crossing_export(tmp_path, cp, monkeypatch, band)
+    rep = cp.apply(ue, "NL", tmp_path / "m.xodr", log=lambda *_: None, tex_px=64, tiles=False)
+    assert rep["crossings"]["crossings"] == 1 and abs(rep["crossings"]["m2"] - 24.0) < 0.5
+    man = json.loads((ue / "manifest.json").read_text())
+    cx = [a for a in man["assets"] if a.get("cycle_crossing")]
+    assert cx and all(a["kind"] == "drivable" and a["texture"] == cp.KEY for a in cx)
+    v = np.concatenate([gltf_to_model(read_glb(ue / a["file"])["positions"]) for a in cx])
+    assert v[:, 0].min() > 18.0 - 1e-6 and v[:, 0].max() < 22.0 + 1e-6 and np.allclose(v[:, 2], 1.0)
+    w = _raised_vertices(ue, man)
+    at_edge = (w[:, 0] > 18.0 - 1e-6) & (w[:, 0] < 22.0 + 1e-6) & (np.abs(w[:, 1] - 13.0) < 0.05)
+    far = (w[:, 1] > 13.0 + cp.RAMP_M + 1e-6) | (w[:, 0] < 18.0 - cp.RAMP_M - 1e-6) | (w[:, 0] > 22.0 + cp.RAMP_M + 1e-6)
+    assert at_edge.any() and np.allclose(w[at_edge, 2], 1.0, atol=0.005)   # flush with the road at the crossing
+    assert far.any() and np.allclose(w[far, 2], 1.15)                  # the pavement beyond the ramp stays raised
+    assert rep["crossings"]["ramp_vertices"] > 0
+    # a re-run restores first: the pavement is raised again before it ramps, nothing doubled
+    cp.apply(ue, "NL", tmp_path / "m.xodr", log=lambda *_: None, tex_px=64, tiles=False)
+    man = json.loads((ue / "manifest.json").read_text())
+    assert len([a for a in man["assets"] if a.get("cycle_crossing")]) == len(cx)
+    w2 = _raised_vertices(ue, man)
+    assert np.isclose(w2[:, 2].max(), 1.15) and np.isclose(w2[:, 2].min(), 1.0, atol=0.005)
+
+
+def test_a_cycle_path_along_the_road_under_a_twin_lane_is_no_crossing(tmp_path, monkeypatch):
+    """The red spill of 2026-11-29 stays out: a BGT path along the road whose edge lies under the twin's car lane
+    (y 12-14 against the lane's edge at 13) touches the band beyond on one side only: no crossing, nothing red on the
+    road, the pavement keeps its kerb."""
+    cp = _tool()
+    band = [[[(0.0, 12.0), (40.0, 12.0), (40.0, 14.0), (0.0, 14.0), (0.0, 12.0)]]]
+    ue = _crossing_export(tmp_path, cp, monkeypatch, band)
+    rep = cp.apply(ue, "NL", tmp_path / "m.xodr", log=lambda *_: None, tex_px=64, tiles=False)
+    assert rep["crossings"] == {}
+    man = json.loads((ue / "manifest.json").read_text())
+    assert not any(a.get("cycle_crossing") for a in man["assets"])
+    assert np.allclose(_raised_vertices(ue, man)[:, 2], 1.15)
