@@ -234,3 +234,24 @@ def test_connect_world_new_client_per_try():
     c, w = pip.connect_world(Carla, "h", 1, "Other", 600, alive=lambda: False, sleep=lambda s: None,
                              clock=lambda: 0.0)
     assert (c, w) == (None, None) and len(made) == 1     # a dead server ends the wait at once
+
+
+def test_wait_port_free_and_stop_group():
+    import subprocess
+    import sys
+    pip = _tool()
+    t, seq = [0.0], [True, True, False]
+    assert pip.wait_port_free("h", 1, taken=lambda h, p: seq.pop(0), sleep=lambda s: t.__setitem__(0, t[0] + s),
+                              clock=lambda: t[0])
+    assert not pip.wait_port_free("h", 1, timeout=10, taken=lambda h, p: True,
+                                  sleep=lambda s: t.__setitem__(0, t[0] + s), clock=lambda: t[0])
+    # a shell whose child outlives it: stop_group returns only when the whole group is gone
+    srv = subprocess.Popen("sleep 300 & sleep 300", shell=True, start_new_session=True)
+    pip.stop_group(srv, grace=20)
+    import os
+    try:
+        os.killpg(srv.pid, 0)
+        alive = True
+    except ProcessLookupError:
+        alive = False
+    assert not alive

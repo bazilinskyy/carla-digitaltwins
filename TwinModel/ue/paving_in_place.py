@@ -725,6 +725,46 @@ def ground_summary(rows, before=None):
     return out
 
 
+def port_taken(host, port):
+    import socket
+    with socket.socket() as so:
+        so.settimeout(2)
+        return so.connect_ex((host, port)) == 0
+
+
+def wait_port_free(host, port, timeout=120, step=2.0, taken=port_taken, sleep=time.sleep, clock=time.time):
+    """True once nothing listens on host:port. A server stopped just before may still be shutting down: the next
+    one then fails to bind the RPC port and exits (2026-12-23: the second ground check got no server)."""
+    t0 = clock()
+    while taken(host, port):
+        if clock() - t0 >= timeout:
+            return False
+        sleep(step)
+    return True
+
+
+def stop_group(srv, grace=60):
+    """Stop a server started in its own session: SIGTERM its whole process group, wait until no process of the group
+    is left (the shell exits long before UnrealEditor does), SIGKILL what is still there after `grace` seconds."""
+    import signal
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(srv.pid, sig)
+        except ProcessLookupError:
+            return
+        t0 = time.time()
+        while time.time() - t0 < grace:
+            try:
+                srv.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                pass
+            try:
+                os.killpg(srv.pid, 0)
+            except ProcessLookupError:
+                return
+            time.sleep(1)
+
+
 def connect_world(carla, host, port, name, wait_s, alive=lambda: True, step=10.0, sleep=time.sleep,
                   clock=time.time):
     """(client, world) once the server on host:port has level `name` loaded, else (None, None) after wait_s or when
@@ -769,6 +809,9 @@ def phase_ground(args):
     log("ground check (%s): %d points on %d meshes, streaming %s" % (args.tag, len(pts), len(assets), streaming))
     srv = None
     if args.server_start:
+        if not wait_port_free(args.host, args.port):
+            log("port %d still taken after 120 s: not starting a server" % args.port)
+            return 4
         srv = subprocess.Popen(args.server_start, shell=True, start_new_session=True, stdin=subprocess.DEVNULL,
                                stdout=open(W / ("ground_server_%s.out" % args.tag), "w"), stderr=subprocess.STDOUT)
     rows, rc = [], 0
@@ -803,17 +846,8 @@ def phase_ground(args):
             if args.server_stop:
                 subprocess.run(args.server_stop, shell=True, stdin=subprocess.DEVNULL)
             else:
-                import signal
-                for sig in (signal.SIGTERM, signal.SIGKILL):
-                    try:
-                        os.killpg(srv.pid, sig)
-                    except ProcessLookupError:
-                        break
-                    try:
-                        srv.wait(timeout=30)
-                        break
-                    except subprocess.TimeoutExpired:
-                        continue
+                stop_group(srv)
+            wait_port_free(args.host, args.port)
     bf = W / "ground_before.json"
     before = json.loads(bf.read_text())["rows"] if (args.tag == "after" and bf.exists()) else None
     summ = ground_summary(rows, before)
