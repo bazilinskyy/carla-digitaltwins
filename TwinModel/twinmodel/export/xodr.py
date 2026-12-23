@@ -374,15 +374,19 @@ def _contact_lanes(road: Road, contact: str) -> tuple[list[Lane], dict[int, int]
 def _lane_centre_offsets(road: Road, contact: str = "start") -> dict[int, tuple[float, Lane]]:
     """OpenDRIVE lane id at ``contact`` -> (signed lateral offset t of the lane centre, lane)."""
     lanes, ids = _contact_lanes(road, contact)
+    s = 0.0 if contact == "start" else road.length
+
+    def w(l: Lane) -> float:       # a connecting lane that tapers (width_end): its width at this end
+        return aux_width_at(l, road, s) if l.tags.get("width_end") is not None and not l.tags.get("aux") else l.width
     out: dict[int, tuple[float, Lane]] = {}
     acc = 0.0
     for l in sorted((l for l in lanes if l.id > 0), key=lambda l: l.id):
-        out[ids[l.id]] = (acc + l.width / 2.0, l)
-        acc += l.width
+        out[ids[l.id]] = (acc + w(l) / 2.0, l)
+        acc += w(l)
     acc = 0.0
     for l in sorted((l for l in lanes if l.id < 0), key=lambda l: -l.id):
-        out[ids[l.id]] = (-(acc + l.width / 2.0), l)
-        acc += l.width
+        out[ids[l.id]] = (-(acc + w(l) / 2.0), l)
+        acc += w(l)
     return out
 
 
@@ -700,6 +704,9 @@ def _write_road(parent, model: TwinModel, road: Road, ids: IdMap, signals: list[
                 if end>start:records.append((start-s0,w0+(w1-w0)*(start-a)/(b-a),(w1-w0)/(b-a)))
             return records or [(0.0,pts[-1][1],0.0)]
         if not lane.tags.get("aux"):
+            if lane.tags.get("width_end") is not None and road.length > AUX_EPS:     # linear along the road
+                w0 = aux_width_at(lane, road, s0)
+                return [(0.0, w0, (float(lane.tags["width_end"]) - float(lane.width)) / road.length)]
             return [(0.0, lane.width, 0.0)]
         t0, t1 = lane.tags.get("taper_s0"), lane.tags.get("taper_s1")
         if t0 is None or t1 is None or float(t1) - float(t0) <= AUX_EPS:
