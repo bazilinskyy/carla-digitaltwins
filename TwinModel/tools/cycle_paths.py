@@ -155,6 +155,13 @@ FOOT_SURFACE = "open verharding"
 # (Eindhoven records none) the 30 x 30 cm tiles. (tiles80, 2026-12-22)
 FOOT_STYLE_OF_PLUS = {"gebakken klinkers": "clinker", "betonstraatstenen": "pavers"}
 FOOT_SUFFIX = {"tiles": "fw", "clinker": "fwk", "pavers": "fwp"}
+# The rest of a Dutch twin's pavements (net80, 2026-12-23): where the BGT has no tiled footway under the twin's
+# pavement (it lies on a yard (erf), a paved verge (berm), a pedestrian area or the BGT's own carriageway: EhvCentre's
+# Augustijnendreef and the ehv_follow corner), the pavement kept the level's generic checkerboard sidewalk next to
+# the new tiles. A plain 30 x 30 cm grey tile is what a Dutch pavement looks like, so in DEFAULT_TILE_REGIONS every
+# sidewalk / island / median surface left over after the red, the edge band and the BGT's footways gets the tiles.
+DEFAULT_TILE_REGIONS = {"NL"}
+DEFAULT_TILE_KINDS = ("sidewalk", "island", "median")
 
 
 def foot_style(plus) -> str:
@@ -514,12 +521,29 @@ def restore(ue: Path) -> bool:
     return True
 
 
+def _model_box(man: dict):
+    """The export's box in the model frame (manifest bbox_ue: UE cm, x east, y south)."""
+    import shapely
+    boxes = [man["bbox_ue"]] if man.get("bbox_ue") else [a["bbox_ue"] for a in man.get("assets", []) if a.get("bbox_ue")]
+    if not boxes:
+        return None
+    x0 = min(b["min"][0] for b in boxes) / 100.0
+    x1 = max(b["max"][0] for b in boxes) / 100.0
+    y0 = -max(b["max"][1] for b in boxes) / 100.0
+    y1 = -min(b["min"][1] for b in boxes) / 100.0
+    return shapely.box(x0 - 1, y0 - 1, x1 + 1, y1 + 1)
+
+
 def apply(ue: Path, region: str = "NL", xodr=None, bgt=True, log=print, tex_px: int = 2048,
-          band: bool = True, tiles=None) -> dict:
-    """tiles: footway tiles on the BGT's tiled footways; None = the region's default (on in FOOTWAY_TILE_REGIONS)."""
+          band: bool = True, tiles=None, default_tiles=None) -> dict:
+    """tiles: footway tiles on the BGT's tiled footways; None = the region's default (on in FOOTWAY_TILE_REGIONS).
+    default_tiles: the same tiles on every other pavement surface (DEFAULT_TILE_KINDS); None = on with the tiles in
+    DEFAULT_TILE_REGIONS."""
     ue = Path(ue)
     if tiles is None:
         tiles = region.upper() in FOOTWAY_TILE_REGIONS
+    if default_tiles is None:
+        default_tiles = bool(tiles) and region.upper() in DEFAULT_TILE_REGIONS
     restore(ue)
     mp = ue / "manifest.json"
     man = json.loads(mp.read_text())
@@ -618,6 +642,20 @@ def apply(ue: Path, region: str = "NL", xodr=None, bgt=True, log=print, tex_px: 
                                                                            tex_px)
             foot_report[style] = {"assets": len(got), "m2": round(sum(m2.values()), 1)}
         foot_report["bgt_footways"] = len(walk)
+        if default_tiles:           # every pavement surface the passes above left: plain tiles
+            reg = _model_box(man)
+            if reg is not None and xodr:
+                road_list = xodrlanes.roads(xodr)
+                cars = xodrlanes.lane_union(xodr, CAR_LANES, road_list=road_list) if road_list is not None else None
+                if cars is not None and not cars.is_empty:
+                    reg = reg.difference(cars.buffer(0.02))
+            got, m2 = _paint_pass(ue, man, reg, DEFAULT_TILE_KINDS, FOOT_KEY, FOOT_STYLE, "fwd", log,
+                                  {"footway": True, "default_tiles": True})
+            if got:
+                new_assets += got
+                if FOOT_KEY not in man.setdefault("textures", {}):
+                    man["textures"][FOOT_KEY] = paving_textures.write(FOOT_STYLE, ue / "textures", man["name"], tex_px)
+            foot_report["default_tiles"] = {"assets": len(got), "m2": round(sum(m2.values()), 1)}
     foot_report["tiles_on"] = bool(tiles)
     n_walk = foot_report.get("bgt_footways", 0)
     man["assets"].extend(new_assets)
@@ -673,6 +711,11 @@ def main(argv=None):
                          "the Netherlands; EhvCentre +250 assets, about +12 min)")
     ft.add_argument("--no-footway-tiles", dest="footway_tiles", action="store_false",
                     help="no footway tiles: the footways keep the pavement's own paving")
+    dt = ap.add_mutually_exclusive_group()
+    dt.add_argument("--default-tiles", dest="default_tiles", action="store_true", default=None,
+                    help="the footway tiles on every other pavement too (the default with the tiles in the Netherlands)")
+    dt.add_argument("--no-default-tiles", dest="default_tiles", action="store_false",
+                    help="pavements without a BGT tiled footway keep the level's own sidewalk material")
     ap.add_argument("--restore", action="store_true")
     args = ap.parse_args(argv)
     ue = Path(args.ue)
@@ -681,7 +724,8 @@ def main(argv=None):
         return 0
     man = json.loads((ue / "manifest.json").read_text())
     region = (args.region or man.get("country") or "").upper()
-    rep = apply(ue, region, args.xodr, bgt=not args.no_bgt, band=not args.no_edge_band, tiles=args.footway_tiles)
+    rep = apply(ue, region, args.xodr, bgt=not args.no_bgt, band=not args.no_edge_band, tiles=args.footway_tiles,
+                default_tiles=args.default_tiles)
     if args.xodr and args.xodr_out and rep.get("painted_m2"):     # red painted (footway tiles alone: no mark)
         print("twinPaving: " + mark_xodr(Path(args.xodr), Path(args.xodr_out)))
     return 0

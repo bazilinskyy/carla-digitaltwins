@@ -271,7 +271,7 @@ def test_footway_tiles_are_on_by_default_in_the_netherlands(tmp_path, monkeypatc
     assert rep["footway"]["tiles_on"] and rep["footway"]["tiles"]["assets"] == 1
     assert ("voetpad", "open verharding") in asked and ("voetpad", "gesloten verharding") not in asked
     man = json.loads((ue / "manifest.json").read_text())
-    fw = [a for a in man["assets"] if a.get("footway")]
+    fw = [a for a in man["assets"] if a.get("footway") and not a.get("default_tiles")]
     assert len(fw) == 1 and fw[0]["texture"] == cp.FOOT_KEY and cp.FOOT_KEY in man["textures"]
     v = gltf_to_model(read_glb(ue / fw[0]["file"])["positions"])
     assert v[:, 1].min() > 1.0 - 1e-6 and v[:, 1].max() < 5.0 - cp.BAND_M + 1e-6 and np.allclose(v[:, 2], 1.0)
@@ -286,6 +286,28 @@ def test_footway_tiles_are_on_by_default_in_the_netherlands(tmp_path, monkeypatc
     cp.main([str(ue)])
     cp.main([str(ue), "--no-footway-tiles"])
     assert calls[0]["tiles"] is None and calls[1]["tiles"] is False
+    assert calls[0]["default_tiles"] is None
+
+
+def test_the_rest_of_a_dutch_pavement_gets_plain_tiles(tmp_path, monkeypatch):
+    """net80 (2026-12-23): the pavement where the BGT has no tiled footway (here y 0-1, the BGT's footway is y 1-4.95)
+    kept the level's checkerboard beside the tiles; now it gets the same plain tiles (default_tiles); off on request
+    and with the tiles off; never on the carriageway."""
+    cp = _tool()
+    _fake_bgt(cp, monkeypatch, [])
+    ue = _walk_export(tmp_path)
+    rep = cp.apply(ue, "NL", tmp_path / "m.xodr", log=lambda *_: None, tex_px=64)
+    assert rep["footway"]["default_tiles"]["assets"] == 1
+    man = json.loads((ue / "manifest.json").read_text())
+    d = [a for a in man["assets"] if a.get("default_tiles")]
+    assert len(d) == 1 and d[0]["texture"] == cp.FOOT_KEY and d[0]["kind"] == "sidewalk"
+    v = gltf_to_model(read_glb(ue / d[0]["file"])["positions"])
+    assert v[:, 1].min() > -1e-6 and v[:, 1].max() < 1.0 + 1e-6            # the strip the BGT footway left
+    assert not any(a.get("default_tiles") and a["kind"] == "drivable" for a in man["assets"])
+    rep = cp.apply(ue, "NL", tmp_path / "m.xodr", log=lambda *_: None, tex_px=64, default_tiles=False)
+    assert "default_tiles" not in rep["footway"]
+    rep = cp.apply(ue, "NL", tmp_path / "m.xodr", log=lambda *_: None, tex_px=64, tiles=False)
+    assert "default_tiles" not in rep["footway"]
 
 
 def test_no_footway_tiles_outside_the_netherlands(tmp_path, monkeypatch):
