@@ -136,3 +136,84 @@ def test_a_map_as_wide_as_the_lanes_or_a_cycle_path_beside_them_changes_nothing(
             m = build_lanegraph(_open_road({"highway": "residential"}), _frame, BBOX, name="t", street_areas=areas)
         r = max((r for r in m.roads if r.junction_id is None), key=lambda r: r.length)
         assert _drv(r) == [3.5, 3.5] and "carriageway_source" not in r.tags
+
+
+def _t_junction(side_tags):
+    """A 240 m secondary road and a residential side street meeting it at (0, 0) from the north, no buildings."""
+    elements, ids = [], {}
+
+    def node(x, y):
+        if (x, y) not in ids:
+            lat, lon = _wgs(x, y)
+            ids[(x, y)] = len(ids) + 1
+            elements.append({"type": "node", "id": ids[(x, y)], "lat": lat, "lon": lon})
+        return ids[(x, y)]
+    elements.append({"type": "way", "id": 100, "tags": {"name": "Main", "highway": "secondary"},
+                     "nodes": [node(-120.0, 0.0), node(-40.0, 0.0), node(0.0, 0.0), node(40.0, 0.0), node(120.0, 0.0)]})
+    elements.append({"type": "way", "id": 101, "tags": {"name": "Side", "highway": "residential", **side_tags},
+                     "nodes": [node(0.0, 0.0), node(0.0, 50.0), node(0.0, 110.0)]})
+    return parse_osm({"elements": elements})
+
+
+def test_a_junction_lane_meets_a_narrow_street_at_its_own_width():
+    """net80 (2026-12-23, EhvCentre ehv_follow): a connecting lane kept its arrival lane's width all the way, so a turn
+    from the 3.3 m main road into a 2.25 m street ended 1.05 m wider than the street's lane and the junction floor
+    stood out past its kerb into its footway (a square kerb face in the junction). Now the connecting lane tapers from
+    the arrival lane's width to the departure lane's, in the model, the OpenDRIVE and the junction's carriageway."""
+    from twinmodel.model import aux_width_at
+    from twinmodel.surfaces import carriageway_extent_at, carriageway_polygon
+    with profiles.use("nl_urban"):
+        m = build_lanegraph(_t_junction({"width": "4.5"}), _frame, BBOX, name="t")
+    roads = {r.id: r for r in m.roads}
+    side = next(r for r in m.roads if r.junction_id is None and r.name == "Side")
+    main = [r for r in m.roads if r.junction_id is None and r.name == "Main"]
+    w_side = _drv(side)[0]
+    w_main = _drv(main[0])[0]
+    assert w_main - w_side > 0.5
+    into = [r for r in m.roads if r.junction_id is not None and r.successor and r.successor.id == side.id]
+    out_of = [r for r in m.roads if r.junction_id is not None and r.predecessor and r.predecessor.id == side.id]
+    assert into and out_of
+    for c in into:
+        lane = c.lanes[0]
+        assert lane.width == pytest.approx(w_main) and lane.tags["width_end"] == pytest.approx(w_side)
+        assert aux_width_at(lane, c, 0.0) == pytest.approx(w_main)
+        assert aux_width_at(lane, c, c.length) == pytest.approx(w_side)
+        assert sum(carriageway_extent_at(c, c.length)) == pytest.approx(w_side)
+        tapered = carriageway_polygon(c).area
+        we = lane.tags.pop("width_end")
+        constant = carriageway_polygon(c).area
+        lane.tags["width_end"] = we
+        assert constant - tapered > 0.15 * c.length * (w_main - w_side)    # straight: half of length x difference
+    for c in out_of:
+        assert c.lanes[0].width == pytest.approx(w_side) and c.lanes[0].tags["width_end"] == pytest.approx(w_main)
+    # main road through: one width, no taper
+    through = [r for r in m.roads if r.junction_id is not None and r.predecessor and r.successor
+               and roads[r.predecessor.id].name == "Main" and roads[r.successor.id].name == "Main"]
+    assert through and all("width_end" not in r.lanes[0].tags for r in through)
+
+
+def test_the_opendrive_of_a_tapering_junction_lane(tmp_path):
+    """The OpenDRIVE's connecting lane: width a at its start and a + b * length = the departure lane's at its end."""
+    import xml.etree.ElementTree as ET
+    from twinmodel.export.xodr import export_xodr
+    with profiles.use("nl_urban"):
+        m = build_lanegraph(_t_junction({"width": "4.5"}), _frame, BBOX, name="t")
+        side = next(r for r in m.roads if r.junction_id is None and r.name == "Side")
+        w_side = _drv(side)[0]
+        out = tmp_path / "t.xodr"
+        export_xodr(m, out)
+    root = ET.parse(out).getroot()
+    n = 0
+    for rd in root.iter("road"):
+        if rd.get("junction") in (None, "-1"):
+            continue
+        L = float(rd.get("length"))
+        for ln in rd.iter("lane"):
+            ws = ln.findall("width")
+            if ln.get("type") != "driving" or not ws:
+                continue
+            a, b = float(ws[0].get("a")), float(ws[0].get("b"))
+            if abs(b) > 1e-6:
+                n += 1
+                assert min(a, a + b * L) == pytest.approx(w_side, abs=0.02)
+    assert n >= 2

@@ -66,6 +66,7 @@ THIN_TOP_M = 0.5           # a building surface less than this above the clearan
 SOFFIT_GRID_M = 1.0        # the soffit is kept where the building's roof is above it, tested on this grid
 WALL_PIECE_M = 0.5         # cut walls are built in pieces this long (their top follows the roof, their neighbour
                            # cut can change along an edge)
+RETURN_PIECE_M = 0.05      # ... and this long past the footprint, where they stop at the building mesh's edge
 ROAD_KINDS = ("drivable", "parking", "crossing")
 WALK_KINDS = ("sidewalk",)
 BUILDING_KINDS = ("building", "building_3dbag", "roof")
@@ -555,6 +556,7 @@ def plan(blds: list, cor: Corridor, graze_m: float = GRAZE_M, sliver_m: float = 
     ``THIN_TOP_M`` above the clearance is cut up to that surface (no thin plate floats over the road)."""
     regions, decisions = [], []
     for bi, b in enumerate(blds):
+        mine = []          # this building's (decision, cells): a sliver trim is settled once all its zones are known
         fb = b.poly.buffer(FOOT_BUFFER_M, join_style="mitre", mitre_limit=2.0)
         zones = []
         for layer in cor.layers():
@@ -606,10 +608,20 @@ def plan(blds: list, cor: Corridor, graze_m: float = GRAZE_M, sliver_m: float = 
                 elif group == "road" and not covered and inside.buffer(-sliver_m / 2.0).is_empty \
                         and len(_polys(b.poly.difference(zone))) <= 1:
                     mode, why = "trim", "sliver"
-                decisions.append({"building": b.id, "layer": layer, "group": group, "mode": mode,
-                                  "why": why, "area_m2": round(inside.area, 1)})
-                for c, floor, clear, _ in cells:
-                    regions.append(Region(c, layer, floor, INF if mode == "trim" else clear, bi, group, mode))
+                mine.append(({"building": b.id, "layer": layer, "group": group, "mode": mode,
+                              "why": why, "area_m2": round(inside.area, 1)}, cells))
+        # a building with a passage over a road is no sliver of another: trimming it over its full height for a
+        # few dm2 at a facade cut slits through a tower the street passes under (TUeCampus's Atlas over De Zaale,
+        # 0.5 m2 on layer 0 beside its layer -1 passage: open strips z 20.9-54.9, film80b 2026-12-23)
+        if any(d["group"] == "road" and d["mode"] == "passage" for d, _ in mine):
+            for d, _ in mine:
+                if d["why"] == "sliver":
+                    d["mode"], d["why"] = "passage", "beside a passage"
+        for d, cells in mine:
+            decisions.append(d)
+            for c, floor, clear, _ in cells:
+                regions.append(Region(c, d["layer"], floor, INF if d["mode"] == "trim" else clear, bi, d["group"],
+                                      d["mode"]))
     # disjoint where the slabs overlap in height (whatever their layer: a lane of one layer can lie on another's
     # mesh): trims and higher cuts first; where a lower slab reaches further down, the higher one is extended
     regions.sort(key=lambda r: (-r.clear, r.layer, r.bld))
@@ -908,6 +920,35 @@ def _wall_uv(v, normal, st):
     return facades.blank_uv(v, normal, st)
 
 
+def _to_mesh_edge(pts: np.ndarray, tz: np.ndarray, top, iters: int = 12) -> tuple:
+    """``pts`` along an edge with their building tops ``tz`` (NaN past the mesh): a point added where the mesh
+    ends between two samples (bisected to ~RETURN_PIECE_M / 2**iters), carrying the top of its inner side, so a
+    return wall stops at the mesh's own edge, not up to a sample short of it."""
+    P, Z = [pts[0]], [tz[0]]
+    for i in range(len(pts) - 1):
+        a, e, za, ze = pts[i], pts[i + 1], tz[i], tz[i + 1]
+        if np.isfinite(za) != np.isfinite(ze):
+            lo, hi = (a, e) if np.isfinite(za) else (e, a)        # lo: on the mesh
+            zlo = za if np.isfinite(za) else ze
+            for _ in range(iters):
+                m = (lo + hi) / 2.0
+                zm = top(m[None, :])[0]
+                if np.isfinite(zm):
+                    lo, zlo = m, zm
+                else:
+                    hi = m
+            # the edge point twice: with the inner top (closes the piece on the mesh) and NaN (opens the next)
+            if np.isfinite(za):
+                P += [lo, lo]
+                Z += [zlo, np.nan]
+            else:
+                P += [lo, lo]
+                Z += [np.nan, zlo]
+        P.append(e)
+        Z.append(ze)
+    return np.asarray(P), np.asarray(Z, float)
+
+
 def close_cut(regions: list, blds: list, top: TopZ, plain: bool, tile_m: float = 250.0,
               cut_blds: Optional[set] = None, tree: Optional[STRtree] = None) -> tuple:
     """Soffits, floors and cut walls that close the cut regions of the buildings in ``cut_blds`` (those that
@@ -922,10 +963,15 @@ def close_cut(regions: list, blds: list, top: TopZ, plain: bool, tile_m: float =
         if cut_blds is not None and r.bld not in cut_blds:
             continue
         b = blds[r.bld]
-        P = r.poly.intersection(b.poly)
-        for p in _polys(P):
-            if p.area < 0.05:
+        # the cut walls reach out to FOOT_BUFFER_M past the footprint, as far as the building's mesh does (its
+        # facade strays from the footprint, and the cut removes it out there too): a cut's return faces closed
+        # only to the footprint left open strips beside it (Atlas: facade 0.11 m out, strips 0.10 m wide)
+        fbuf = b.poly.buffer(FOOT_BUFFER_M, join_style="mitre", mitre_limit=2.0)
+        for pw in _polys(r.poly.intersection(fbuf)):
+            if pw.area < 1e-3:
                 continue
+            p = pw.intersection(b.poly)
+            p = max(_polys(p), key=lambda q: q.area) if not p.is_empty and _polys(p) else pw
             key, st = ("building", None) if plain else plain_key(b.style, b.id)
             keys[key] = st
             cen = p.centroid
@@ -937,9 +983,10 @@ def close_cut(regions: list, blds: list, top: TopZ, plain: bool, tile_m: float =
                 top_rp = b.roof     # the footprint reaches beyond the mesh: the manifest's roof height
             if b.base >= (r.clear if r.clear < INF else top_rp) - 0.05 or top_rp <= r.floor + 0.05:
                 continue        # the building does not reach into this slab
+            inner = [q for q in _polys(pw.intersection(b.poly)) if q.area >= 0.05]
             # soffit: where the building is above the clearance (a footprint can reach beyond its roof)
-            if r.clear < INF:
-                cells = _grid_cells(p, SOFFIT_GRID_M)
+            if r.clear < INF and inner:
+                cells = [c for q in inner for c in _grid_cells(q, SOFFIT_GRID_M)]
                 if cells:
                     # a cell is kept when the building is above any of its corners or its middle
                     pts, own = [], []
@@ -959,15 +1006,15 @@ def close_cut(regions: list, blds: list, top: TopZ, plain: bool, tile_m: float =
                             sink.add(v, (0.0, 0.0, -1.0), _flat_uv(v, st), f)
                             stats["soffit_m2"] += sp.area
             # floor (structure under an elevated road, or the base below the road)
-            if b.base < r.floor - 0.5:
-                v2, f = triangulate_polygon(orient(p, 1.0))
+            for q in (inner if b.base < r.floor - 0.5 else []):
+                v2, f = triangulate_polygon(orient(q, 1.0))
                 if len(f):
                     v = np.column_stack([v2, np.full(len(v2), r.floor)])
                     sink.add(v, (0.0, 0.0, 1.0), _flat_uv(v, st), f)
-                    stats["floor_m2"] += p.area
+                    stats["floor_m2"] += q.area
             # walls where the cut meets uncut building (or a lower cut)
-            fb = b.poly.boundary
-            po = orient(p, 1.0)
+            fb, fo = b.poly.boundary, fbuf.boundary
+            po = orient(pw, 1.0)
             for ring in [po.exterior, *po.interiors]:
                 c = np.asarray(ring.coords)[:, :2]
                 for a, e in zip(c[:-1], c[1:]):
@@ -976,17 +1023,29 @@ def close_cut(regions: list, blds: list, top: TopZ, plain: bool, tile_m: float =
                     if L < 0.02:
                         continue
                     m = (a + e) / 2.0
-                    if fb.distance(Point(m)) < 0.02:
-                        continue        # on the facade: the opening of the passage
+                    if fb.distance(Point(m)) < 0.02 or fo.distance(Point(m)) < 0.02:
+                        continue        # on the facade (or past it): the opening of the passage
+                    out_a, out_e = not b.poly.buffer(1e-6).contains(Point(a)), not b.poly.buffer(1e-6).contains(Point(e))
                     n_in = np.array([-d[1], d[0]]) / L      # interior (the cut) on the left
                     normal = np.array([n_in[0], n_in[1], 0.0])
                     # pieces of at most WALL_PIECE_M: the neighbour can change along a long edge
-                    k = max(1, int(math.ceil(L / WALL_PIECE_M)))
+                    # past the footprint: fine pieces, and a wall only under the building's own mesh
+                    k = max(1, int(math.ceil(L / (RETURN_PIECE_M if (out_a or out_e) else WALL_PIECE_M))))
                     ts = np.linspace(0.0, 1.0, k + 1)
                     pts = a[None, :] + ts[:, None] * d[None, :]
                     tz = top(pts)
-                    tz = np.where(np.isfinite(tz), tz, b.roof)
+                    if out_a or out_e:
+                        pts, tz = _to_mesh_edge(pts, tz, top)
+                        k = len(pts) - 1
+                        ins = shapely.contains_xy(b.poly.buffer(1e-6), pts[:, 0], pts[:, 1])
+                        tz = np.where(np.isfinite(tz) | ~ins, tz, b.roof)
+                    else:
+                        tz = np.where(np.isfinite(tz), tz, b.roof)
                     for i in range(k):
+                        if not (np.isfinite(tz[i]) and np.isfinite(tz[i + 1])):
+                            continue        # past the building's mesh
+                        if np.hypot(*(pts[i + 1] - pts[i])) < 1e-6:
+                            continue
                         mi = (pts[i] + pts[i + 1]) / 2.0
                         lo_hi = [(r.floor, r.clear)]
                         # every cut beside this one, on any layer: its slab needs no wall (looked for a little

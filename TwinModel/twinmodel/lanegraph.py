@@ -58,6 +58,10 @@ log = logging.getLogger("twinmodel.lanegraph")
 # active profile; nothing regional is cached at import time. Only pure numerical
 # tolerances (precision epsilons, sample counts) remain in this module.
 
+# a connecting lane between an arrival and a departure lane whose widths differ by more than this
+# tapers from one to the other (model.aux_width_at, tag width_end); below it, one width (net80)
+CONNECT_TAPER_MIN_M = 0.1
+
 _LEFT_TURNS = {"left", "slight_left", "sharp_left"}
 _RIGHT_TURNS = {"right", "slight_right", "sharp_right"}
 _THROUGH_TURNS = {"through", "merge_to_left", "merge_to_right"}
@@ -2859,9 +2863,13 @@ def build_lanegraph(osm: OsmData, frame: LocalFrame, bbox: tuple[float, float, f
                     log.warning("%s: skipping degenerate connection %s->%s", c.id, inc.road.id, out.road.id)
                     return False
             cid = f"{c.id}c{m}"
+            # as wide as the arrival lane at the start and as the departure lane at the end (net80:
+            # a constant arrival width stood past a narrow street's carriageway into its footway)
+            taper = ({"width_end": float(out_lane.width)}
+                     if abs(float(out_lane.width) - float(in_lane.width)) > CONNECT_TAPER_MIN_M else {})
             cr = Road(id=cid, reference_line=_line3d(coords),
                       lanes=[Lane(id=-1, type="driving", width=in_lane.width, direction="forward",
-                                  speed_limit=in_lane.speed_limit, tags={"turn": turn})],
+                                  speed_limit=in_lane.speed_limit, tags={"turn": turn, **taper})],
                       name=inc.road.name, highway=inc.road.highway, junction_id=c.id,
                       predecessor=RoadLink("road", inc.road.id, inc.contact),
                       successor=RoadLink("road", out.road.id, out.contact),

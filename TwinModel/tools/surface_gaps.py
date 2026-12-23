@@ -26,6 +26,17 @@ the road they extend). Generic: no per-place numbers.
   line, not on the cell staircase.
 * The patches are new assets of that kind (``meshes/gaps/``, ``gap_fill``: true) with the material, texture and UV
   mapping of the neighbouring asset of that kind on the tile. Re-running removes them first (idempotent).
+* Under a roof (2026-12-23, TUeCampus under Atlas and under MetaForum's overhang): the twin lays no ground in a
+  building's footprint (3D BAG's footprint is the roof's outline), so where the ground floor stands back from it (a
+  passage, an arcade, an overhang) the ground plane showed 0.35-0.5 m under the pavement beside it, an open step that
+  looked like a slot along the street. Every bare cell in a footprint within ``UNDER_M`` of a surface is a gap too,
+  closed with the nearest road or pavement (never photo ground, which shows the roof); its inner edge gets the skirt.
+  ``--report-only`` counts them apart (``under_roof``): the check that no such slot is left.
+* Quay copings (2026-12-23, DelftCentre's Oude Delft): the water step's quay walls stopped at the ground plane and
+  the brick street ran to the water's edge with no edge stone. Along the top of every ``quay`` wall a stone coping
+  (``COPING_W`` m inland, ``COPING_LIP`` m over the water, ``COPING_H`` m above the surface behind it and never
+  under the wall's top; the kerb stone material, ``quay_coping``) now caps it, except where a building stands on the wall. BGT draws the wall's
+  top as a ``kademuur`` strip about 0.5 m wide between the parking strip and the water.
 * No patch lies on steps (OSM flights and their landings, tools/osm_detail.py): their footprint is no gap.
 * Stray kerb faces: a kerb face (curb or riser) standing between two surfaces at the same height and sticking up
   out of them is removed. Such a face is the old end of a surface that something later joined on (a road's end
@@ -67,6 +78,7 @@ from twinmodel import xodrlanes  # noqa: E402
 
 RES = 0.2              # m per grid cell
 REACH = 2.5            # m: a gap has road or pavement on two opposite sides within this distance
+UNDER_M = 6.0          # m: bare ground in a building's footprint this near a surface is a gap (an overhang, a passage)
 CRACK = 1.2            # m: thicker gaps in the open get the photo ground instead of the neighbouring surface
 MIN_M2 = 0.1           # smaller specks are rasterisation noise
 OVERLAP = RES / 2 + 0.05  # m the patch reaches past its cells, under the surfaces it meets: a surface's edge
@@ -90,6 +102,10 @@ SLIVER = 0.12         # m: a raised strip this narrow between stray kerb faces g
 STRAY_MAX = 0.6        # m: a face sticking up more than this is a wall, not a kerb (left alone)
 STRAY_AT = (0.2, 0.5, 0.8)   # where along a kerb face its two sides are read (more points near its ends keep real strays)
 GAPS_BACKUP = "gaps_backup"
+COPING_W = 0.4         # m the quay coping reaches inland from the wall's face (BGT kademuur strips: about 0.5 m)
+COPING_LIP = 0.04      # m it overhangs the water
+COPING_H = 0.08        # m its top stands over the surface behind it
+COPING_DOWN = 0.15     # m its faces reach below the surface behind it and the wall's top
 PROVENANCE = "inferred: surface gap closed with the neighbouring surface (tools/surface_gaps.py)"
 
 
@@ -118,10 +134,10 @@ def _load(ue: Path, man: dict, fills=False):
 
 class Grid:
     def __init__(self, tris):
-        self.x0 = float(tris[:, :, 0].min()) - REACH - 1
-        self.y0 = float(tris[:, :, 1].min()) - REACH - 1
-        self.w = int((tris[:, :, 0].max() + REACH + 1 - self.x0) / RES) + 1
-        self.h = int((tris[:, :, 1].max() + REACH + 1 - self.y0) / RES) + 1
+        self.x0 = float(tris[:, :, 0].min()) - REACH - UNDER_M - 1
+        self.y0 = float(tris[:, :, 1].min()) - REACH - UNDER_M - 1
+        self.w = int((tris[:, :, 0].max() + REACH + UNDER_M + 1 - self.x0) / RES) + 1
+        self.h = int((tris[:, :, 1].max() + REACH + UNDER_M + 1 - self.y0) / RES) + 1
 
     def raster_ids(self, tris, ids):
         """int32 grid: id + 1 of the triangle covering each cell centre (0: none); later triangles win."""
@@ -189,7 +205,30 @@ def find(ue: Path, man: dict, fills=False, within=None, grid=None):
     road = rid > 0
     n = int(round(REACH / RES))
     both = (_near(road, n, 0, 1) & _near(road, n, 0, -1)) | (_near(road, n, 1, 0) & _near(road, n, -1, 0))
-    gap = ~cover & both & ~steps_mask(ue, man, grid) & ~water_mask(ue, man, grid)
+    inb = footprint_mask(man, grid)
+    # under a roof: bare cells in a footprint near a surface that no ground-floor wall closes off from it (the
+    # ground plane shows there, 0.35-0.5 m down); measured from the export's own surfaces (with fills, from a patch
+    # the next strip in looked like a new gap)
+    t0 = _load(ue, man, False)[0] if fills else None
+    base = cover if t0 is None else grid.raster_ids(t0, np.arange(len(t0))) > 0
+    near = inb & (ndimage.distance_transform_edt(~base) * RES <= UNDER_M) & road_near(road, grid)
+    roof = np.zeros_like(near)
+    if (near & ~cover).any():
+        zc = np.where(cid > 0, tris[:, :, 2].mean(axis=1)[np.maximum(cid - 1, 0)], np.nan)
+        _, (ir, ic) = ndimage.distance_transform_edt(~cover, return_indices=True)
+        walls = wall_mask(ue, man, grid, zc[ir, ic], within=ndimage.binary_dilation(near, iterations=2))
+        # a facade's ground floor comes in pieces (doors, shop windows): gaps up to 2 WALL_GAP_M count as closed
+        walls = ndimage.binary_closing(walls, iterations=int(WALL_GAP_M / RES), border_value=0)
+        wall = ndimage.binary_dilation(walls)        # a wall on a cell edge: both cells
+        allowed = near & ~cover & ~wall
+        # reached from the surfaces outside the footprints (and those joined to them through no wall: a passage's
+        # road) within UNDER_M walked over bare cells, through no wall: a door or a gap in a facade lets in a
+        # little, not the whole building's edge; a pavement reaching a little past a facade line is no way in
+        out = ndimage.binary_propagation(cover & ~inb & ~wall, mask=cover & ~wall)
+        seed = allowed & ndimage.binary_dilation(out)
+        roof = ndimage.binary_dilation(seed, iterations=int(UNDER_M / RES), mask=allowed) if seed.any() else seed
+    blocked = steps_mask(ue, man, grid) | water_mask(ue, man, grid)
+    gap = ~cover & (both | roof) & ~blocked
     if within is not None:        # later passes: only what is left of the first pass's gaps (patches must not grow)
         gap &= within
     lab, nlab = ndimage.label(gap)
@@ -199,19 +238,13 @@ def find(ue: Path, man: dict, fills=False, within=None, grid=None):
     gap &= ~small[lab]
     lab, nlab = ndimage.label(gap)
     # building footprints (a gap under a building is a passage: never photo ground, which shows the roof)
-    im = Image.new("1", (grid.w, grid.h), 0)
-    d = ImageDraw.Draw(im)
-    for b in man.get("buildings", []) + man.get("buildings_osm", []):
-        for ring in b.get("rings_ue", [])[:1]:
-            pts = [((x / 100.0 - grid.x0) / RES - 0.5, (-y / 100.0 - grid.y0) / RES - 0.5) for x, y in ring]
-            if len(pts) > 2:
-                d.polygon(pts, fill=1)
-    inb = np.array(im, bool)
     idx = np.arange(1, nlab + 1)
     thick = ndimage.maximum(ndimage.distance_transform_edt(gap), lab, index=idx) * 2 * RES if nlab else []
     under = ndimage.mean(inb, lab, index=idx) if nlab else []
-    extend = np.zeros(nlab + 1, bool)
+    extend = np.zeros(nlab + 1, np.int8)         # 0: photo ground, 1: the surfaces around, 2: that under a roof
     extend[1:] = (np.asarray(thick) <= CRACK) | (np.asarray(under) >= 0.5)
+    if nlab:
+        extend[1:][np.asarray(under) >= 0.5] = 2
     pad = int(REACH / RES) + 2
     for i, sl in enumerate(ndimage.find_objects(lab), 1):
         if not extend[i]:     # the same surface at the same height on both sides: a seam in it, not a verge
@@ -221,6 +254,62 @@ def find(ue: Path, man: dict, fills=False, within=None, grid=None):
         if not extend[i]:     # between the carriageway and a pavement: a pavement corner the export left out
             extend[i] = _kerb_corner(rid, lab == i, kind, sl)
     return grid, gap, lab, nlab, tris, kind, layer, src, rid, extend, cid
+
+
+def footprint_mask(man: dict, grid) -> np.ndarray:
+    """The cells inside the buildings' footprints (their first ring)."""
+    im = Image.new("1", (grid.w, grid.h), 0)
+    d = ImageDraw.Draw(im)
+    for b in man.get("buildings", []) + man.get("buildings_osm", []):
+        for ring in b.get("rings_ue", [])[:1]:
+            pts = [((x / 100.0 - grid.x0) / RES - 0.5, (-y / 100.0 - grid.y0) / RES - 0.5) for x, y in ring]
+            if len(pts) > 2:
+                d.polygon(pts, fill=1)
+    return np.array(im, bool)
+
+
+WALL_KINDS = ("building", "landmark")     # asset kinds (prefixes) whose vertical faces are walls
+WALL_GAP_M = 1.0       # m: half the widest opening between ground-floor wall pieces that still closes a facade
+WALL_FOOT_M = 1.5      # m: a building's vertical face reaching below this over the surface beside it closes the floor
+
+
+def wall_mask(ue: Path, man: dict, grid, z_near, within=None) -> np.ndarray:
+    """Cells crossed by a building's ground-floor walls (vertical faces whose foot lies within WALL_FOOT_M of the
+    nearest surface's height, ``z_near`` per cell): an under-roof cell behind one is inside, not open."""
+    im = Image.new("1", (grid.w, grid.h), 0)
+    d = ImageDraw.Draw(im)
+    for a in man.get("assets", []):
+        if not str(a.get("kind", "")).startswith(WALL_KINDS):
+            continue
+        g = read_glb(ue / a["file"])
+        f = g["faces"].astype(np.int64)
+        if not len(f):
+            continue
+        p = gltf_to_model(g["positions"].astype(float))[f]
+        nz = np.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0])
+        nl = np.linalg.norm(nz, axis=1)
+        vert = (nl > 1e-9) & (np.abs(nz[:, 2]) < 0.2 * np.maximum(nl, 1e-12))
+        p = p[vert]
+        if not len(p):
+            continue
+        c = (p[:, :, :2].mean(axis=1) - [grid.x0, grid.y0]) / RES - 0.5
+        r = np.clip(np.round(c[:, 1]).astype(int), 0, grid.h - 1)
+        k = np.clip(np.round(c[:, 0]).astype(int), 0, grid.w - 1)
+        zr = z_near[r, k]
+        keep = np.isfinite(zr) & (p[:, :, 2].min(axis=1) < zr + WALL_FOOT_M)
+        if within is not None:
+            keep &= within[r, k]
+        for t in p[keep]:
+            q = (t[:, :2] - [grid.x0, grid.y0]) / RES - 0.5
+            i, j = max(((0, 1), (1, 2), (0, 2)), key=lambda e: float(np.hypot(*(q[e[0]] - q[e[1]]))))
+            d.line([(q[i, 0], q[i, 1]), (q[j, 0], q[j, 1])], fill=1, width=1)
+    return np.array(im, bool)
+
+
+def road_near(road, grid, reach=None) -> np.ndarray:
+    """Cells within UNDER_M + REACH of a road or pavement (an under-roof patch needs one to extend)."""
+    reach = UNDER_M + REACH if reach is None else reach
+    return ndimage.distance_transform_edt(~road) * RES <= reach
 
 
 PAVEMENT = ("sidewalk", "island", "median")
@@ -472,12 +561,15 @@ def patches(grid, gap, lab, nlab, tris, kind, layer, src, rid, extend, cid=None)
     """[(kind, layer, src asset or -1: photo ground, vertices (n,3), faces (m,3)[, (st, normals): a kerb face])]
     closing every gap."""
     out = []
-    pad = int(REACH / RES) + 3
     for i, sl in enumerate(ndimage.find_objects(lab), 1):
+        # under a roof the nearest road or pavement can lie UNDER_M + REACH away (past a strip of ground)
+        pad = int((UNDER_M + REACH if extend[i] == 2 else REACH) / RES) + 3
         r0, r1 = max(sl[0].start - pad, 0), min(sl[0].stop + pad, gap.shape[0])
         c0, c1 = max(sl[1].start - pad, 0), min(sl[1].stop + pad, gap.shape[1])
         win = rid[r0:r1, c0:c1]
         cells = lab[r0:r1, c0:c1] == i
+        if not (win > 0).any():
+            continue
         # nearest road/pavement triangle for every cell of the window
         _, (ir, ic) = ndimage.distance_transform_edt(win == 0, return_indices=True)
         near_id = win[ir, ic] - 1
@@ -614,6 +706,137 @@ def _fit_uv(v, uv):
     a = np.column_stack([v[:, 0], v[:, 1], np.ones(len(v))])
     coef, *_ = np.linalg.lstsq(a, uv, rcond=None)
     return coef
+
+
+def _quay_tops(ue: Path, man: dict):
+    """The quay walls' top edges: [(a, b, n)]: the two top corners (x, y, z) and the unit normal (x, y) towards the
+    water (the wall's face), one per wall segment."""
+    out = {}
+    for a in man.get("assets", []):
+        if a["kind"] != "quay" or a.get("gap_fill"):
+            continue
+        g = read_glb(ue / a["file"])
+        v = gltf_to_model(g["positions"].astype(float))
+        vn = gltf_to_model(g["normals"].astype(float))     # the wall's face: towards the water
+        f = g["faces"].astype(np.int64)
+        if not len(f):
+            continue
+        key = np.round(v[:, :2], 3)
+        top = {}
+        for (x, y), z in zip(map(tuple, key), v[:, 2]):
+            top[(x, y)] = max(top.get((x, y), -1e9), z)
+        is_top = np.array([abs(z - top[(x, y)]) < 1e-4 for (x, y), z in zip(map(tuple, key), v[:, 2])])
+        for t in f:
+            p = v[t]
+            nz = np.cross(p[1] - p[0], p[2] - p[0])
+            if np.linalg.norm(nz[:2]) < 1e-9 or abs(nz[2]) > 0.3 * np.linalg.norm(nz):
+                continue            # only vertical faces
+            n = vn[t].mean(axis=0)[:2]
+            if np.linalg.norm(n) < 1e-6:
+                continue
+            n = n / np.linalg.norm(n)
+            for i, j in ((0, 1), (1, 2), (2, 0)):
+                if is_top[t[i]] and is_top[t[j]] and np.hypot(*(v[t[i], :2] - v[t[j], :2])) > 1e-3:
+                    k = tuple(sorted((tuple(key[t[i]]), tuple(key[t[j]]))))
+                    if k not in out:
+                        out[k] = (v[t[i]].copy(), v[t[j]].copy(), n)
+    return list(out.values())
+
+
+def quay_coping(ue: Path, man: dict, log=print) -> dict:
+    """A stone coping along the top of every quay wall (see the module notes): new ``curb`` assets
+    (``quay_coping``, ``gap_fill``: removed with the patches on a re-run). -> {"m": length capped, "assets": n}."""
+    segs = _quay_tops(ue, man)
+    if not segs:
+        return {"m": 0.0, "assets": 0}
+    try:
+        tris, kind, _, _ = _load(ue, man, fills=True)
+    except ValueError:
+        tris = np.zeros((0, 3, 3))
+    flat = [i for i in range(len(tris)) if COVER[kind[i]] not in KERBS]
+    tpoly = [Polygon(tris[i][:, :2]) for i in flat]
+    tree = STRtree(tpoly) if tpoly else None
+    fp = [Polygon([(x / 100.0, -y / 100.0) for x, y in r[0]]).buffer(0)
+          for b in man.get("buildings", []) + man.get("buildings_osm", []) for r in [b.get("rings_ue") or []] if r
+          and len(r[0]) > 2]
+    fpt = STRtree(fp) if fp else None
+
+    def behind_z(x, y, z_wall):
+        pt = shapely.Point(x, y)
+        if fpt is not None and any(fp[int(q)].contains(pt) for q in fpt.query(pt)):
+            return None             # a building stands on the wall
+        zs = [_plane_z(tris[flat[int(q)]], x, y) for q in (tree.query(pt) if tree is not None else [])
+              if tpoly[int(q)].intersects(pt)]
+        return max(zs) if zs else z_wall
+
+    curb = next((a for a in man["assets"] if a["kind"] == "curb" and not a.get("gap_fill")), None)
+    groups, length = {}, 0.0
+    for a, b, n in segs:
+        d = b[:2] - a[:2]
+        L = float(np.hypot(*d))
+        if L < 1e-3:
+            continue
+        ins = -n * COPING_W
+        za = behind_z(*(a[:2] + ins - n * 0.15), a[2])
+        zb = behind_z(*(b[:2] + ins - n * 0.15), b[2])
+        if za is None or zb is None:
+            continue
+        ta, tb = max(za + COPING_H, a[2] + 0.02), max(zb + COPING_H, b[2] + 0.02)     # never under the wall's top
+        oa, ob = a[:2] + n * COPING_LIP, b[:2] + n * COPING_LIP
+        qa, qb = a[:2] + ins, b[:2] + ins
+        lo = min(a[2], b[2], za, zb) - COPING_DOWN
+        # top, face over the water, face inland, the two ends: a closed box per wall segment
+        quads = [((oa, ta), (ob, tb), (qb, tb), (qa, ta)),
+                 ((ob, lo), (oa, lo), (oa, ta), (ob, tb)),
+                 ((qa, lo), (qb, lo), (qb, tb), (qa, ta)),
+                 ((oa, lo), (qa, lo), (qa, ta), (oa, ta)),
+                 ((qb, lo), (ob, lo), (ob, tb), (qb, tb))]
+        vs, fs = [], []
+        for qd in quads:
+            base = len(vs)
+            vs += [[p[0], p[1], z] for p, z in qd]
+            fs += [[base, base + 1, base + 2], [base, base + 2, base + 3]]
+        v, f = np.array(vs, float), np.array(fs, np.int64)
+        e1, e2 = v[f[:, 1]] - v[f[:, 0]], v[f[:, 2]] - v[f[:, 0]]
+        cen = v.mean(axis=0)
+        fc = v[f].mean(axis=1)
+        out_dir = np.cross(e1, e2)
+        # outward: away from the box's centre
+        flip = np.einsum("ij,ij->i", out_dir, fc - cen) < 0
+        f[flip] = f[flip][:, [0, 2, 1]]
+        tile = tuple(_tile_index(float(cen[0]), float(cen[1]), man["tile_m"]))
+        groups.setdefault(tile, []).append((v, f))
+        length += L
+    new = []
+    for tile, parts in sorted(groups.items()):
+        vs, fs, off = [], [], 0
+        for v, f in parts:
+            vs.append(v)
+            fs.append(f + off)
+            off += len(v)
+        v, f = np.concatenate(vs), np.concatenate(fs)
+        # flat shading per triangle is enough for a stone edge: split vertices so each face has its own normal
+        v3 = v[f].reshape(-1, 3)
+        f3 = np.arange(len(v3)).reshape(-1, 3)
+        nrm = np.cross(v3[1::3] - v3[0::3], v3[2::3] - v3[0::3])
+        nrm = np.repeat(nrm / np.maximum(np.linalg.norm(nrm, axis=1, keepdims=True), 1e-12), 3, axis=0)
+        horiz = np.abs(nrm[:, 2]) > 0.7
+        uv = np.where(horiz[:, None], v3[:, :2], np.column_stack([v3[:, 0] + v3[:, 1], v3[:, 2]]))
+        asset = f"{man['name']}_gap_coping_{tile[0]}_{tile[1]}_{len(new)}".replace("-", "m")
+        rel = f"meshes/gaps/{asset}.glb"
+        (ue / rel).parent.mkdir(parents=True, exist_ok=True)
+        mat = curb.get("material", "curb") if curb else "curb"
+        bbox = write_glb(ue / rel, asset, v3, nrm, np.asarray(uv, float), f3, mat)
+        e = {kk: vv for kk, vv in (curb or {}).items() if kk in ("material", "semantic", "texture")}
+        e.update(kind="curb", file=rel, asset=asset, layer=0, tile=list(tile), vertices=int(len(v3)),
+                 triangles=int(len(f3)), bbox_ue=bbox, gap_fill=True, quay_coping=True,
+                 provenance="inferred: stone coping on the quay wall's top (tools/surface_gaps.py)")
+        e.setdefault("material", "curb")
+        e.setdefault("semantic", "SideWalk")
+        new.append(e)
+    man["assets"].extend(new)
+    log(f"quay coping: {length:.0f} m of quay wall capped in {len(new)} assets")
+    return {"m": round(length, 1), "assets": len(new)}
 
 
 def remove(ue: Path, man: dict) -> int:
@@ -1048,6 +1271,9 @@ def apply(ue: Path, report_only=False, png: Path | None = None, passes=4, log=pr
         if k == 0:
             first = gap.copy()
             rep.update(gaps=int(nlab), gap_m2=round(float(gap.sum()) * RES * RES, 1))
+            roofed = [i for i in range(1, nlab + 1) if extend[i] == 2]
+            rep["under_roof"] = {"gaps": len(roofed),
+                                 "m2": round(float(np.isin(lab, roofed).sum()) * RES * RES, 1) if roofed else 0.0}
             if png:
                 img = np.zeros(gap.shape + (3,), np.uint8)
                 img[rid > 0] = (90, 90, 90)
@@ -1073,6 +1299,7 @@ def apply(ue: Path, report_only=False, png: Path | None = None, passes=4, log=pr
     if ridges is not None:
         rep["lane_ridges"] = ridges
     rep["stray_kerbs"] = stray_kerbs(ue, man, fix=True, log=log)
+    rep["quay_coping"] = quay_coping(ue, man, log=log)
     man["surface_gaps"] = rep
     (ue / "manifest.json").write_text(json.dumps(man, indent=1))
     log(f"surface gaps: {rep['gaps']} gaps ({rep['gap_m2']} m2) closed in {len(made)} assets {rep['patched_m2']}")

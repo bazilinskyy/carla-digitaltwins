@@ -122,6 +122,12 @@ class Road:
 #   taper_s0 / taper_s1    the sub-interval over which the width changes (merge: full -> 0,
 #                          diverge: 0 -> full); absent for a weave
 # ``Lane.width`` is the full width. Everything else (a lane without ``aux``) spans the road.
+#
+# A junction's connecting lane joins two lanes that can differ in width (net80, 2026-12-23: real widths made minor
+# streets' lanes 2.25-2.75 m against 3.5 m on the main roads; a connecting lane as wide as its arrival lane all the
+# way stood up to 1.55 m past the narrow street's carriageway at its end, and the junction floor took a bite out of
+# that street's footway: EhvCentre's ehv_follow slab). Its width runs linearly from ``Lane.width`` at the road's
+# start to the tag ``width_end`` at its end (absent: constant).
 
 AUX_EPS = 1e-6
 
@@ -140,9 +146,13 @@ def lane_present_at(lane: "Lane", road: "Road", contact: str) -> bool:
 
 
 def aux_width_at(lane: "Lane", road: "Road", s: float) -> float:
-    """Width of ``lane`` at ``s`` (0 where the lane does not exist)."""
+    """Width of ``lane`` at ``s`` (0 where the lane does not exist; a ``width_end`` lane: linear along the road)."""
     if not lane.tags.get("aux"):
-        return float(lane.width)
+        we = lane.tags.get("width_end")
+        if we is None or road.length <= AUX_EPS:
+            return float(lane.width)
+        f = min(1.0, max(0.0, s / road.length))
+        return float(lane.width) + (float(we) - float(lane.width)) * f
     s0, s1 = aux_span(lane, road)
     if s < s0 - AUX_EPS or s > s1 + AUX_EPS:
         return 0.0

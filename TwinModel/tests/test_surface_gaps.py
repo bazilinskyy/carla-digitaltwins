@@ -192,3 +192,99 @@ def test_a_wedge_between_road_and_pavement_is_a_kerb_corner():
     assert mod._kerb_corner(rid, cells, kind, sl)
     kind2 = np.array([mod.COVER.index("ground"), mod.COVER.index("sidewalk")])
     assert not mod._kerb_corner(rid, cells, kind2, sl)
+
+
+def test_bare_ground_under_a_roof_beside_the_pavement_is_paved(tmp_path):
+    """TUeCampus under Atlas / MetaForum (2026-12-23): no ground is laid in a building's footprint, so where the
+    ground floor stands back from it the ground plane showed 0.55 m under the pavement, an open slot along the
+    street. The bare cells in the footprint within UNDER_M of the pavement are paved at its height, the check
+    (report_only's under_roof) counts them before and none after; open ground outside footprints stays."""
+    ue = _export(tmp_path, [("drivable", -20, 20, -3.5, 3.5, 16.2), ("sidewalk", -20, 20, 3.5, 5.5, 16.35)],
+                 ground_z=15.8)
+    man = json.loads((ue / "manifest.json").read_text())
+    ring = [[x * 100.0, -y * 100.0] for x, y in [(-10, 5.5), (10, 5.5), (10, 14), (-10, 14)]]
+    man["buildings"] = [{"id": "b1", "rings_ue": [ring]}]
+    (ue / "manifest.json").write_text(json.dumps(man))
+    before = surface_gaps.apply(ue, report_only=True)
+    assert before["under_roof"]["gaps"] >= 1 and before["under_roof"]["m2"] > 100
+    rep = surface_gaps.apply(ue, log=lambda *a: None)
+    assert rep["patched_m2"].get("sidewalk", 0) > 100 and "ground" not in rep["patched_m2"]
+    zs = np.concatenate([v[:, 2] for v, f, a in _fills(ue)["sidewalk"]])
+    assert abs(np.median(zs) - 16.35) < 0.02
+    xy = np.concatenate([v[:, :2] for v, f, a in _fills(ue)["sidewalk"]])
+    assert xy[:, 0].min() > -10.5 and xy[:, 0].max() < 10.5           # in the footprint only
+    assert xy[:, 1].max() < 5.5 + surface_gaps.UNDER_M + 0.5           # not deeper into the building
+    after = surface_gaps.apply(ue, report_only=True)
+    assert after["under_roof"]["gaps"] == 0
+
+
+def test_open_ground_beside_the_pavement_outside_a_footprint_stays(tmp_path):
+    ue = _export(tmp_path, [("drivable", -20, 20, -3.5, 3.5, 16.2), ("sidewalk", -20, 20, 3.5, 5.5, 16.35)],
+                 ground_z=15.8)
+    rep = surface_gaps.apply(ue, report_only=True)
+    assert rep["gaps"] == 0 and rep["under_roof"]["gaps"] == 0
+
+
+def _quay_export(tmp_path, buildings=()):
+    """A street (y 0-5, z 15.35) on a quay: a brick wall from z 15.0 down to 13.5 along y = 0, facing the water at
+    y < 0 (no coping)."""
+    ue = _export(tmp_path, [("drivable", 0, 10, 0, 5, 15.35)], ground_z=15.0)
+    man = json.loads((ue / "manifest.json").read_text())
+    v = np.array([[0, 0, 13.5], [10, 0, 13.5], [10, 0, 15.0], [0, 0, 15.0]], float)
+    f = np.array([[0, 2, 1], [0, 3, 2]])          # faces -y (the water)
+    rel = "meshes/T_quay.glb"
+    bbox = write_glb(ue / rel, "T_quay", v, np.tile([0, -1.0, 0], (4, 1)), v[:, [0, 2]], f, "quay")
+    man["assets"].append({"file": rel, "asset": "T_quay", "layer": 0, "kind": "quay", "material": "quay",
+                          "semantic": "Wall", "tile": [0, 0], "vertices": 4, "triangles": 2, "bbox_ue": bbox})
+    man["buildings"] = [{"id": f"b{i}", "rings_ue": [[[x * 100.0, -y * 100.0] for x, y in r]]}
+                        for i, r in enumerate(buildings)]
+    (ue / "manifest.json").write_text(json.dumps(man))
+    return ue
+
+
+def test_a_quay_wall_gets_a_stone_coping(tmp_path):
+    """DelftCentre's Oude Delft (2026-12-23): the brick street ran to the water with no edge; the quay wall's top
+    gets a stone coping COPING_W inland, COPING_H over the street, its faces reaching down over the wall's top."""
+    ue = _quay_export(tmp_path)
+    rep = surface_gaps.apply(ue, log=lambda *a: None)
+    assert abs(rep["quay_coping"]["m"] - 10.0) < 0.01
+    man = json.loads((ue / "manifest.json").read_text())
+    cop = [a for a in man["assets"] if a.get("quay_coping")]
+    assert cop and all(a["kind"] == "curb" for a in cop)
+    v = np.concatenate([gltf_to_model(read_glb(ue / a["file"])["positions"].astype(float)) for a in cop])
+    assert abs(v[:, 2].max() - (15.35 + surface_gaps.COPING_H)) < 0.01
+    assert v[:, 2].min() < 15.0                                    # covers the joint down to the wall's top
+    assert abs(v[:, 1].min() + surface_gaps.COPING_LIP) < 0.01 and abs(v[:, 1].max() - surface_gaps.COPING_W) < 0.01
+    surface_gaps.apply(ue, log=lambda *a: None)                    # a re-run replaces it
+    man2 = json.loads((ue / "manifest.json").read_text())
+    assert len([a for a in man2["assets"] if a.get("quay_coping")]) == len(cop)
+
+
+def test_no_coping_where_a_building_stands_on_the_quay(tmp_path):
+    ue = _quay_export(tmp_path, buildings=[[(-1, 0.1), (11, 0.1), (11, 6), (-1, 6)]])
+    assert surface_gaps.apply(ue, log=lambda *a: None)["quay_coping"]["m"] == 0
+
+
+def test_a_closed_building_beside_the_pavement_gets_no_floor(tmp_path):
+    """The same footprint with its ground-floor walls standing on its edge: nothing is open under its roof, so
+    nothing is paved inside it and the check counts no slot."""
+    ue = _export(tmp_path, [("drivable", -20, 20, -3.5, 3.5, 16.2), ("sidewalk", -20, 20, 3.5, 5.5, 16.35)],
+                 ground_z=15.8)
+    man = json.loads((ue / "manifest.json").read_text())
+    ring = [(-10, 5.5), (10, 5.5), (10, 14), (-10, 14)]
+    man["buildings"] = [{"id": "b1", "rings_ue": [[[x * 100.0, -y * 100.0] for x, y in ring]]}]
+    vs, fs = [], []
+    for (x0, y0), (x1, y1) in zip(ring, ring[1:] + ring[:1]):
+        b = len(vs)
+        vs += [[x0, y0, 15.7], [x1, y1, 15.7], [x1, y1, 25.0], [x0, y0, 25.0]]
+        fs += [[b, b + 1, b + 2], [b, b + 2, b + 3]]
+    v, f = np.array(vs, float), np.array(fs)
+    rel = "meshes/T_building.glb"
+    bbox = write_glb(ue / rel, "T_building", v, np.tile([0, 0, 1.0], (len(v), 1)), v[:, :2], f, "building")
+    man["assets"].append({"file": rel, "asset": "T_building", "layer": 0, "kind": "building_3dbag",
+                          "material": "building", "semantic": "Building", "tile": [0, 0], "vertices": len(v),
+                          "triangles": len(f), "bbox_ue": bbox})
+    (ue / "manifest.json").write_text(json.dumps(man))
+    assert surface_gaps.apply(ue, report_only=True)["under_roof"]["gaps"] == 0
+    rep = surface_gaps.apply(ue, log=lambda *a: None)
+    assert rep["patched_m2"].get("sidewalk", 0) < 1.0

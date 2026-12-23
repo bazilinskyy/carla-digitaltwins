@@ -187,9 +187,32 @@ def _aux_lanes(road: Road) -> list[Lane]:
     return [l for l in road.lanes if l.tags.get("aux")]
 
 
+def _tapered(road: Road) -> bool:
+    """Whether a lane of the road changes width along it (a junction's connecting lane, ``width_end``)."""
+    return any(l.tags.get("width_end") is not None and not l.tags.get("aux") for l in road.lanes)
+
+
+def _extent_with_widths(road: Road, s: float) -> tuple[float, float]:
+    """:func:`carriageway_extent` with every lane at its width at ``s``."""
+    wl = wr = 0.0
+    for left, lanes in ((True, road.lanes_left()), (False, road.lanes_right())):
+        cum = 0.0
+        for lane in lanes:
+            cum += aux_width_at(lane, road, s)
+            if lane.type in CARRIAGEWAY_TYPES:
+                if left:
+                    wl = max(wl, cum)
+                else:
+                    wr = max(wr, cum)
+    return wl, wr
+
+
 def carriageway_extent_at(road: Road, s: float) -> tuple[float, float]:
     """:func:`carriageway_extent` at ``s``: an auxiliary lane (``model.aux_span``) only counts
-    with its width there, and the lanes outboard of it move in by the rest."""
+    with its width there, and the lanes outboard of it move in by the rest; a lane that changes
+    width along the road (``width_end``) counts with its width there."""
+    if _tapered(road):
+        return _extent_with_widths(road, s)
     aux = _aux_lanes(road)
     if not aux:
         return carriageway_extent(road)
@@ -270,6 +293,18 @@ def carriageway_polygon(road: Road) -> Polygon | MultiPolygon:
     an auxiliary lane (freeway speed-change lane, lanegraph 7k) is added only where the lane
     exists, as wide as it is there (:func:`aux_wedges`)."""
     ref = _ref2d(road)
+    if _tapered(road) and ref.length > 1e-6:
+        # a lane whose width changes along the road (a connecting lane between a wide and a narrow
+        # lane): the edges at every metre, so the carriageway meets both roads it joins
+        n = max(2, int(math.ceil(ref.length)) + 1)
+        s_arr = np.linspace(0.0, ref.length, n)
+        ext = np.array([_extent_with_widths(road, float(s)) for s in s_arr])
+        left = _variable_offset(ref, s_arr, ext[:, 0])
+        right = _variable_offset(ref, s_arr, -ext[:, 1])
+        poly = Polygon(np.vstack([left, right[::-1]]))
+        if not poly.is_valid:
+            poly = poly.buffer(0)
+        return _clean(poly)
     aux = [l for l in _aux_lanes(road) if l.type in CARRIAGEWAY_TYPES]
     if aux:
         wl, wr = carriageway_extent(road)

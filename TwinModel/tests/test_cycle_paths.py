@@ -271,7 +271,7 @@ def test_footway_tiles_are_on_by_default_in_the_netherlands(tmp_path, monkeypatc
     assert rep["footway"]["tiles_on"] and rep["footway"]["tiles"]["assets"] == 1
     assert ("voetpad", "open verharding") in asked and ("voetpad", "gesloten verharding") not in asked
     man = json.loads((ue / "manifest.json").read_text())
-    fw = [a for a in man["assets"] if a.get("footway")]
+    fw = [a for a in man["assets"] if a.get("footway") and not a.get("default_tiles")]
     assert len(fw) == 1 and fw[0]["texture"] == cp.FOOT_KEY and cp.FOOT_KEY in man["textures"]
     v = gltf_to_model(read_glb(ue / fw[0]["file"])["positions"])
     assert v[:, 1].min() > 1.0 - 1e-6 and v[:, 1].max() < 5.0 - cp.BAND_M + 1e-6 and np.allclose(v[:, 2], 1.0)
@@ -286,6 +286,28 @@ def test_footway_tiles_are_on_by_default_in_the_netherlands(tmp_path, monkeypatc
     cp.main([str(ue)])
     cp.main([str(ue), "--no-footway-tiles"])
     assert calls[0]["tiles"] is None and calls[1]["tiles"] is False
+    assert calls[0]["default_tiles"] is None
+
+
+def test_the_rest_of_a_dutch_pavement_gets_plain_tiles(tmp_path, monkeypatch):
+    """net80 (2026-12-23): the pavement where the BGT has no tiled footway (here y 0-1, the BGT's footway is y 1-4.95)
+    kept the level's checkerboard beside the tiles; now it gets the same plain tiles (default_tiles); off on request
+    and with the tiles off; never on the carriageway."""
+    cp = _tool()
+    _fake_bgt(cp, monkeypatch, [])
+    ue = _walk_export(tmp_path)
+    rep = cp.apply(ue, "NL", tmp_path / "m.xodr", log=lambda *_: None, tex_px=64)
+    assert rep["footway"]["default_tiles"]["assets"] == 1
+    man = json.loads((ue / "manifest.json").read_text())
+    d = [a for a in man["assets"] if a.get("default_tiles")]
+    assert len(d) == 1 and d[0]["texture"] == cp.FOOT_KEY and d[0]["kind"] == "sidewalk"
+    v = gltf_to_model(read_glb(ue / d[0]["file"])["positions"])
+    assert v[:, 1].min() > -1e-6 and v[:, 1].max() < 1.0 + 1e-6            # the strip the BGT footway left
+    assert not any(a.get("default_tiles") and a["kind"] == "drivable" for a in man["assets"])
+    rep = cp.apply(ue, "NL", tmp_path / "m.xodr", log=lambda *_: None, tex_px=64, default_tiles=False)
+    assert "default_tiles" not in rep["footway"]
+    rep = cp.apply(ue, "NL", tmp_path / "m.xodr", log=lambda *_: None, tex_px=64, tiles=False)
+    assert "default_tiles" not in rep["footway"]
 
 
 def test_no_footway_tiles_outside_the_netherlands(tmp_path, monkeypatch):
@@ -378,7 +400,7 @@ def test_brick_footways_get_the_clinker_paving_and_tiles_the_rest(tmp_path, monk
     assert rep["footway"]["footway_styles"] == {"clinker": 1, "tiles": 1}
     assert rep["footway"]["clinker"]["assets"] == 1 and rep["footway"]["tiles"]["assets"] == 1
     man = json.loads((ue / "manifest.json").read_text())
-    fw = {a["texture"]: a for a in man["assets"] if a.get("footway")}
+    fw = {a["texture"]: a for a in man["assets"] if a.get("footway") and not a.get("default_tiles")}
     assert set(fw) == {"paving_clinker", cp.FOOT_KEY} and "paving_clinker" in man["textures"]
     vk = gltf_to_model(read_glb(ue / fw["paving_clinker"]["file"])["positions"])
     vt = gltf_to_model(read_glb(ue / fw[cp.FOOT_KEY]["file"])["positions"])
@@ -387,7 +409,8 @@ def test_brick_footways_get_the_clinker_paving_and_tiles_the_rest(tmp_path, monk
     # a re-run restores first: the same pieces again, nothing doubled
     cp.apply(ue, "NL", tmp_path / "m.xodr", log=lambda *_: None, tex_px=64)
     man = json.loads((ue / "manifest.json").read_text())
-    assert sum(1 for a in man["assets"] if a.get("footway")) == 2
+    assert sum(1 for a in man["assets"] if a.get("footway") and not a.get("default_tiles")) == 2
+    assert sum(1 for a in man["assets"] if a.get("default_tiles")) == 1
 
 
 def test_mark_xodr_keeps_the_line_ends(tmp_path):
@@ -402,3 +425,88 @@ def test_mark_xodr_keeps_the_line_ends(tmp_path):
     assert "\r\n" in out and out.count("\n") == out.count("\r\n")
     assert 'value="clinker,red_asphalt"' in out
     assert len(out) - len(body) < 80
+
+
+def _crossing_export(tmp_path, cp, monkeypatch, band):
+    """The test road (car lanes y 7-13, z 1.0) with a raised pavement north of it (y 13-20, z 1.15) and the BGT's
+    cycle path `band` (rings) as the only fietspad; no footways."""
+    ue = _export(tmp_path)
+    man = json.loads((ue / "manifest.json").read_text())
+    bb = _square(ue / "meshes" / "T_walk.glb", 0, 13, 40, 20, z=1.15)
+    man["assets"].append({"file": "meshes/T_walk.glb", "asset": "T_walk", "layer": 0, "kind": "sidewalk",
+                          "material": "sidewalk", "semantic": "Sidewalk", "tile": [0, 0], "bbox_ue": bb})
+    (ue / "manifest.json").write_text(json.dumps(man))
+
+    def fake(man, cache, log=print, timeout=120, functie="fietspad", surface="gesloten verharding", with_plus=False):
+        w = band if functie == "fietspad" else []
+        return (w, [None] * len(w)) if with_plus else w
+    monkeypatch.setattr(cp, "fetch_bgt", fake)
+    return ue
+
+
+def _raised_vertices(ue, man):
+    out = []
+    for a in man["assets"]:
+        if a["kind"] in ("sidewalk", "curb", "riser"):
+            out.append(gltf_to_model(read_glb(ue / a["file"])["positions"]))
+    return np.concatenate(out)
+
+
+def test_a_priority_cycle_path_carries_on_across_the_side_street(tmp_path, monkeypatch):
+    """net80 (real74, 2026-12-23, EhvCentre ehv_follow_4s): the BGT's cycle path crosses the street (x 18-22): the
+    part under the car lanes is a crossing (the band carries on north and south of it), painted red on the road, and
+    the raised cycle path ramps down to it: flush for FLUSH_M from the crossing's edge, rising over RAMP_M, the
+    pavement beside the band untouched."""
+    cp = _tool()
+    band = [[[(30.0, 0.0), (34.0, 0.0), (34.0, 20.0), (30.0, 20.0), (30.0, 0.0)]]]     # 6 m from the road's end
+    ue = _crossing_export(tmp_path, cp, monkeypatch, band)
+    rep = cp.apply(ue, "NL", tmp_path / "m.xodr", log=lambda *_: None, tex_px=64, tiles=False)
+    assert rep["crossings"]["crossings"] == 1 and abs(rep["crossings"]["m2"] - 24.0) < 0.5
+    man = json.loads((ue / "manifest.json").read_text())
+    cx = [a for a in man["assets"] if a.get("cycle_crossing")]
+    assert cx and all(a["kind"] == "drivable" and a["texture"] == cp.KEY for a in cx)
+    v = np.concatenate([gltf_to_model(read_glb(ue / a["file"])["positions"]) for a in cx])
+    assert v[:, 0].min() > 30.0 - 1e-6 and v[:, 0].max() < 34.0 + 1e-6 and np.allclose(v[:, 2], 1.0)
+    w = _raised_vertices(ue, man)
+    at_edge = (w[:, 0] > 30.0 - 1e-6) & (w[:, 0] < 34.0 + 1e-6) & (np.abs(w[:, 1] - 13.0) < 0.05)
+    top = cp.FLUSH_M + cp.RAMP_M
+    far = (w[:, 1] > 13.0 + top + 1e-6) | (w[:, 0] < 30.0 - 0.3 - 1e-6) | (w[:, 0] > 34.0 + 0.3 + 1e-6)
+    assert at_edge.any() and np.allclose(w[at_edge, 2], 1.0, atol=0.005)   # flush with the road at the crossing
+    assert far.any() and np.allclose(w[far, 2], 1.15)                  # the pavement beyond the ramp stays raised
+    flush = (w[:, 0] > 30.0 + 1e-6) & (w[:, 0] < 34.0 - 1e-6) & (w[:, 1] > 13.0 + 0.05) & (w[:, 1] < 13.0 + cp.FLUSH_M - 1e-6)
+    mid = (w[:, 0] > 30.0 + 1e-6) & (w[:, 0] < 34.0 - 1e-6) & (np.abs(w[:, 1] - (13.0 + cp.FLUSH_M + cp.RAMP_M / 2)) < 1e-3)
+    ramp_top = (w[:, 0] > 30.0 + 1e-6) & (w[:, 0] < 34.0 - 1e-6) & (np.abs(w[:, 1] - (13.0 + top)) < 1e-3)
+    assert np.allclose(w[flush, 2], 1.0, atol=0.005)                   # flush for FLUSH_M ...
+    assert ramp_top.any() and np.allclose(w[ramp_top, 2], 1.15, atol=0.005)   # ... a vertex row at the ramp's top
+    assert not mid.any() or np.allclose(w[mid, 2], 1.075, atol=0.01)   # linear in between
+    assert rep["crossings"]["ramp_vertices"] > 0
+    # a re-run restores first: the pavement is raised again before it ramps, nothing doubled
+    cp.apply(ue, "NL", tmp_path / "m.xodr", log=lambda *_: None, tex_px=64, tiles=False)
+    man = json.loads((ue / "manifest.json").read_text())
+    assert len([a for a in man["assets"] if a.get("cycle_crossing")]) == len(cx)
+    w2 = _raised_vertices(ue, man)
+    assert np.isclose(w2[:, 2].max(), 1.15) and np.isclose(w2[:, 2].min(), 1.0, atol=0.005)
+
+
+def test_a_cycle_path_along_the_road_under_a_twin_lane_is_no_crossing(tmp_path, monkeypatch):
+    """The red spill of 2026-11-29 stays out: a BGT path along the road whose edge lies under the twin's car lane
+    (y 12-14 against the lane's edge at 13) touches the band beyond on one side only: no crossing, nothing red on the
+    road, the pavement keeps its kerb."""
+    cp = _tool()
+    band = [[[(0.0, 12.0), (40.0, 12.0), (40.0, 14.0), (0.0, 14.0), (0.0, 12.0)]]]
+    ue = _crossing_export(tmp_path, cp, monkeypatch, band)
+    rep = cp.apply(ue, "NL", tmp_path / "m.xodr", log=lambda *_: None, tex_px=64, tiles=False)
+    assert rep["crossings"] == {}
+    man = json.loads((ue / "manifest.json").read_text())
+    assert not any(a.get("cycle_crossing") for a in man["assets"])
+    assert np.allclose(_raised_vertices(ue, man)[:, 2], 1.15)
+
+
+def test_a_mid_block_cycle_path_crossing_is_left_alone(tmp_path, monkeypatch):
+    """Only at a junction's mouth (MOUTH_M from a junction's lanes or a road's end): a BGT path across the middle of
+    the 40 m road (x 18-22, 18 m from both ends) gets no red and no ramp."""
+    cp = _tool()
+    band = [[[(18.0, 0.0), (22.0, 0.0), (22.0, 20.0), (18.0, 20.0), (18.0, 0.0)]]]
+    ue = _crossing_export(tmp_path, cp, monkeypatch, band)
+    rep = cp.apply(ue, "NL", tmp_path / "m.xodr", log=lambda *_: None, tex_px=64, tiles=False)
+    assert rep["crossings"] == {}
