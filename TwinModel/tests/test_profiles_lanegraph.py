@@ -138,8 +138,32 @@ def test_default_profile_is_eu_dense_and_switching_is_scoped():
         assert lanes_for_way({}, "residential").center_marking is None
     assert profiles.get().name == "eu_dense"
     spec = lanes_for_way({}, "residential")
-    assert spec.center_marking is not None and spec.center_marking.color == "white"
+    assert spec.center_marking is None          # European residential streets: no centre line (net80, 2026-12-23)
     assert [l.type for l in spec.lanes] == ["sidewalk", "driving", "driving", "sidewalk"]
+    spec = lanes_for_way({}, "tertiary")
+    assert spec.center_marking is not None and spec.center_marking.color == "white"
+
+
+def test_osm_lane_markings_decide_the_centre_line():
+    """A white line ran down the middle of Delft's narrow brick streets (Hovenierstraat, Molenstraat), where OSM says
+    lane_markings=no and Dutch residential streets carry none: residential, living and service streets have no
+    centre line in the European profiles unless OSM says lane_markings=yes (or names a painted divider), and
+    lane_markings=no removes it from any class."""
+    for prof in ("eu_dense", "nl_urban"):
+        with profiles.use(prof):
+            for hw in ("residential", "living_street", "service"):
+                assert lanes_for_way({}, hw).center_marking is None, (prof, hw)
+                assert lanes_for_way({"lane_markings": "yes"}, hw).center_marking is not None, (prof, hw)
+                assert lanes_for_way({"divider": "dashed_line"}, hw).center_marking is not None, (prof, hw)
+            for hw in ("tertiary", "unclassified", "secondary"):
+                assert lanes_for_way({}, hw).center_marking is not None, (prof, hw)
+                assert lanes_for_way({"lane_markings": "no"}, hw).center_marking is None, (prof, hw)
+    with profiles.use("us_suburban"):
+        assert lanes_for_way({"lane_markings": "yes"}, "residential").center_marking is not None
+        assert lanes_for_way({"lane_markings": "no"}, "secondary").center_marking is None
+    # a oneway road's reference line is its carriageway edge: lane_markings does not take its edge line away
+    with profiles.use("nl_urban"):
+        assert lanes_for_way({"oneway": "yes", "lane_markings": "no"}, "residential").center_marking is not None
 
 
 # --------------------------------------------------------------------------- (b) US suburban

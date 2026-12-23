@@ -689,9 +689,21 @@ def lanes_for_way(tags: dict[str, str], highway: str) -> LaneSpec:
     if oneway:
         center: Optional[Marking] = Marking("solid", mk.edge_color)  # the left carriageway edge
     else:
-        center = Marking("solid", mk.center_color) if cls.center_marking else None
+        lm = center_line_tag(tags)
+        center = Marking("solid", mk.center_color) if (cls.center_marking if lm is None else lm) else None
     return LaneSpec(lanes=left[::-1] + right, center_marking=center, oneway=oneway,
                     n_forward=n_f, n_backward=n_b)
+
+
+def center_line_tag(tags: dict) -> Optional[bool]:
+    """What OSM says about a two-way road's centre line: ``lane_markings=no`` none, ``lane_markings=yes`` one (or a
+    ``divider`` tag that names a painted line), else None (the profile's class decides)."""
+    lm = (tags.get("lane_markings") or "").strip().lower()
+    if lm in ("no", "none"):
+        return False
+    if lm == "yes" or (tags.get("divider") or "").strip().lower() in ("line", "dashed_line", "solid_line", "double_line"):
+        return True
+    return None
 
 
 def _parking_aisle_lanes(tags: dict[str, str]) -> LaneSpec:
@@ -1799,7 +1811,7 @@ def build_lanegraph(osm: OsmData, frame: LocalFrame, bbox: tuple[float, float, f
     _ROAD_TAG_KEYS = ("oneway", "lanes", "width", "maxspeed", "surface", "lit", "sidewalk",
                       "sidewalk:both", "sidewalk:left", "sidewalk:right", "cycleway", "cycleway:left",
                       "cycleway:right", "cycleway:both", "turn:lanes", "lanes:forward",
-                      "lanes:backward", "placement", "junction", "service", "access",
+                      "lanes:backward", "placement", "junction", "service", "access", "lane_markings", "divider",
                       # vertical position: needed by the elevation (a bridge deck interpolates
                       # between its abutments) and by the layer-aware road datum
                       "layer", "bridge", "tunnel")

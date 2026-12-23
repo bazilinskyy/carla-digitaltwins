@@ -1008,7 +1008,9 @@ def _default_center_marking(road: Road) -> Optional[Marking]:
     if li.type == "driving" and ri.type == "driving":
         if li.direction == ri.direction:
             return Marking("broken", M.lane_color, M.width)
-        if road.highway and not P.lane.for_class(road.highway).center_marking:
+        from .lanegraph import center_line_tag
+        lm = center_line_tag(road.tags)
+        if lm is False or (lm is None and road.highway and not P.lane.for_class(road.highway).center_marking):
             return None
         return Marking("solid", M.center_color, M.width)
     return Marking("solid", M.edge_color, M.width)
