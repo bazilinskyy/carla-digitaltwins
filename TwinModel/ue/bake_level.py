@@ -990,9 +990,29 @@ def spawn(world, cls, loc, rot, label=None, folder=None):
     return actor
 
 
-def place(world, manifest, mesh_paths, name, extras=True):
+def level_keeps_twin_loaded():
+    """True when the open World Partition level keeps its twin meshes always loaded (bake_far_ring.load_whole_twin):
+    most of its SM_* StaticMeshActors are not spatially loaded. Read from the actor descriptors, so it also sees the
+    actors a commandlet has not loaded. None when the level has no such actors yet."""
+    try:
+        descs = unreal.WorldPartitionBlueprintLibrary.get_intersecting_actor_descs(
+            unreal.Box(unreal.Vector(-1e8, -1e8, -1e7), unreal.Vector(1e8, 1e8, 1e7)))
+    except Exception as exc:
+        warn("actor descriptors: %s" % exc)
+        return None
+    flags = [bool(d.get_editor_property("is_spatially_loaded")) for d in descs
+             if "StaticMeshActor" in str(d.get_editor_property("native_class"))
+             and str(d.get_editor_property("label")).startswith("SM_")]
+    if not flags:
+        return None
+    return 2 * sum(1 for f in flags if not f) > len(flags)
+
+
+def place(world, manifest, mesh_paths, name, extras=True, always_loaded=False):
     """One StaticMeshActor per imported asset; with ``extras`` also the spawn points, PlayerStart and sky
-    (a chunked bake's later chunks only add meshes)."""
+    (a chunked bake's later chunks only add meshes). ``always_loaded``: the new actors are not spatially loaded,
+    like the twin meshes of a whole-twin level they are added to (append: before 2026-12-23 they kept the default
+    and a server streamed them only near the spectator, the holes of tiles80's TUeCampusWin stills)."""
     placed = []
     for a in manifest["assets"]:
         path = mesh_paths.get(a["asset"])
@@ -1008,6 +1028,8 @@ def place(world, manifest, mesh_paths, name, extras=True):
         smc.set_editor_property("mobility", unreal.ComponentMobility.STATIC)
         if not smc.set_static_mesh(mesh):
             smc.set_editor_property("static_mesh", mesh)
+        if always_loaded:
+            _always_loaded(actor)
         if a["kind"] in WATER_KINDS:
             try:
                 smc.set_collision_profile_name("OverlapAll")
@@ -1960,7 +1982,12 @@ def main(argv):
         len(report["assets"]), sum(1 for i in report["assets"].values() if i.get("nanite"))))
 
     world = open_level(map_path) if append else new_level(map_path)
-    placed, n_sp = place(world, manifest, mesh_paths, name, extras=not append)
+    keep = level_keeps_twin_loaded() if append else None
+    if append:
+        report["append_always_loaded"] = bool(keep)
+        log("append: the level %s its twin meshes always loaded: the new actors %s" % (
+            "keeps" if keep else "streams", "too" if keep else "stream too"))
+    placed, n_sp = place(world, manifest, mesh_paths, name, extras=not append, always_loaded=bool(keep))
     report["actors_placed"] = len(placed)
     report["spawn_points_placed"] = n_sp
     if append:

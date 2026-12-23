@@ -101,6 +101,13 @@ def test_tile_blocks_give_the_same_result_as_one_run(tmp_path, monkeypatch):
     assert {a.get("texture") for a in pieces["assets"]} == set(pieces["textures"])
     assert "paving_clinker" in pieces["textures"] and "paving_red_asphalt" in pieces["textures"]
     assert all(a["asset"] not in changed for a in pieces["assets"])
+    ab = out["area_check"]          # each re-cut mesh: area before = after + its pieces
+    assert ab["meshes"] == 4 and ab["bad"] == [] and ab["orphans"] == [] and ab["lost_m2"] > 0
+    assert abs(ab["lost_m2"] - ab["pieces_m2"]) < 0.5
+    one_piece = next(a for a in pieces["assets"] if pip.source_of(a["asset"]) == "T_sidewalk_1")
+    _square(x / one_piece["file"], 20, 1, 21, 2)                    # a piece written short
+    ab2 = pip.area_balance(x, json.loads((x / "manifest.json").read_text()), set(changed), pieces["assets"])
+    assert [b[0] for b in ab2["bad"]] == ["T_sidewalk_1"]
     marked = (W / "marked.xodr").read_bytes().decode()
     assert 'twinPaving" value="clinker,red_asphalt"' in marked and "\r\n" in marked
     # pack: only what the editor step reads
@@ -154,3 +161,97 @@ def test_windows_paths_for_the_editor():
     assert pip.winpath("/mnt/c/cc58/x/manifest.json", True) == "C:/cc58/x/manifest.json"
     assert pip.winpath("/mnt/c/cc58/x/manifest.json", False) == "/mnt/c/cc58/x/manifest.json"
     assert pip.winpath("/home/a/b", True) == "/home/a/b"
+
+
+def test_ground_gate_parts():
+    """The ground phase's verdicts: a ray meeting the surface is ok, something above it covered, nothing or only
+    something far below (the void of the tiles80 stills) a hole; points that met it before and nothing now."""
+    pip = _tool()
+    assert pip.classify(10.1, 10.0) == "ok" and pip.classify(14.0, 10.0) == "covered"
+    assert pip.classify(None, 10.0) == "hole" and pip.classify(2.0, 10.0) == "hole"
+    assert pip.source_of("T_L0_ground_2_m1_cy") == "T_L0_ground_2_m1"
+    assert pip.source_of("T_L0_groundplane_0_0_fwk") == "T_L0_groundplane_0_0"
+    before = [("a", 1.0, 2.0, 3.0, "ok"), ("b", 5.0, 6.0, 3.0, "ok"), ("c", 9.0, 9.0, 3.0, "hole")]
+    after = [("a", 1.0, 2.0, 3.0, "ok"), ("b", 5.0, 6.0, 3.0, "hole"), ("c", 9.0, 9.0, 3.0, "hole")]
+    s = pip.ground_summary(after, before)
+    assert s["hole"] == 2 and s["hole_meshes"] == 2 and s["lost_since_before"] == 1
+    cells = pip.cells_of([("a", 10.0, 10.0, 0.0), ("b", 260.0, 10.0, 0.0), ("c", -5.0, 10.0, 0.0)])
+    assert sorted(cells) == [(-1, 0), (0, 0), (1, 0)]
+
+
+def test_match_streaming_plan():
+    """Appended actors follow the level: a whole-twin level (its older twin meshes always loaded) switches the
+    spatially loaded new ones; a streamed level leaves them streaming."""
+    spec = importlib.util.spec_from_file_location("match_streaming_tool", TOOL.parent / "match_streaming.py")
+    ms = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ms)
+    rows = [("SM_a", False), ("SM_b", False), ("SM_c", True), ("SM_a_cy", True), ("SM_b_fw", False)]
+    p = ms.plan(rows, {"SM_a_cy", "SM_b_fw", "SM_gone_eb"})
+    assert p["whole_twin"] and p["switch"] == ["SM_a_cy"] and p["added_missing"] == 1
+    p = ms.plan([("SM_a", True), ("SM_b", True), ("SM_a_cy", True)], {"SM_a_cy"})
+    assert not p["whole_twin"] and p["switch"] == []
+
+
+def test_connect_world_new_client_per_try():
+    """A client made before the server listens stays failed (rpclib): connect_world must make a new one per try."""
+    pip = _tool()
+    made = []
+
+    class Map:
+        name = "Carla/Maps/Twins/Lvl/Lvl"
+
+    class World:
+        def get_map(self):
+            return Map()
+
+    class Client:
+        def __init__(self, host, port):
+            made.append(self)
+            self.n = len(made)
+
+        def set_timeout(self, t):
+            pass
+
+        def get_world(self):
+            if self.n < 3:                      # the server is not up for the first two clients ...
+                raise RuntimeError("time-out")
+            return World()                      # ... the third, made after it is up, connects
+
+    class Carla:
+        pass
+
+    Carla.Client = Client
+    t = [0.0]
+    c, w = pip.connect_world(Carla, "h", 1, "Lvl", 600, sleep=lambda s: t.__setitem__(0, t[0] + s),
+                             clock=lambda: t[0])
+    assert w is not None and c is made[-1] and len(made) == 3
+    made.clear()
+    t[0] = 0.0
+    c, w = pip.connect_world(Carla, "h", 1, "Other", 25, sleep=lambda s: t.__setitem__(0, t[0] + s),
+                             clock=lambda: t[0])
+    assert (c, w) == (None, None)
+    made.clear()
+    c, w = pip.connect_world(Carla, "h", 1, "Other", 600, alive=lambda: False, sleep=lambda s: None,
+                             clock=lambda: 0.0)
+    assert (c, w) == (None, None) and len(made) == 1     # a dead server ends the wait at once
+
+
+def test_wait_port_free_and_stop_group():
+    import subprocess
+    import sys
+    pip = _tool()
+    t, seq = [0.0], [True, True, False]
+    assert pip.wait_port_free("h", 1, taken=lambda h, p: seq.pop(0), sleep=lambda s: t.__setitem__(0, t[0] + s),
+                              clock=lambda: t[0])
+    assert not pip.wait_port_free("h", 1, timeout=10, taken=lambda h, p: True,
+                                  sleep=lambda s: t.__setitem__(0, t[0] + s), clock=lambda: t[0])
+    # a shell whose child outlives it: stop_group returns only when the whole group is gone
+    srv = subprocess.Popen("sleep 300 & sleep 300", shell=True, start_new_session=True)
+    pip.stop_group(srv, grace=20)
+    import os
+    try:
+        os.killpg(srv.pid, 0)
+        alive = True
+    except ProcessLookupError:
+        alive = False
+    assert not alive
