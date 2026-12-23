@@ -56,6 +56,15 @@ MIN_FLAT = 0.5          # |normal z| below this: a kerb face or a wall, never pa
 MIN_PIECE_M2 = 0.02     # a side of a cut smaller than this (and than MIN_PIECE_FRAC of its triangle) is not cut off
 MIN_PIECE_FRAC = 0.02   # (the whole triangle goes to the other side: no sliver, and never a hole)
 MIN_TRI_M2 = 1e-7       # triangles of a cut piece below this are degenerate (zero area) and left out
+# Leaner cuts (tiles80, real74 2026-12-23: EhvCity's tiles step grew its 3236 re-cut meshes from 6.1M to 18.0M
+# triangles and added 18.7M in pieces, 2.15x the twin, while its frame rate and video memory are the problem). The BGT
+# draws its arcs at centimetre steps (EhvCity: median segment 1-3 cm, 1.4M cycle path + 6.7M footway vertices), and a
+# cut's triangles follow its outline vertex by vertex; every pass then re-cut the small triangles of the pass before.
+BGT_SIMPLIFY_M = 0.01   # BGT outlines simplified by this much (far below the BGT's own accuracy) in the model frame
+MERGE_Z_M = 5e-4        # coplanar merge: a triangle joins a group when its corners are this close to the group's plane,
+MERGE_UV = 5e-4         # its uvs to the group's uv map
+MERGE_N = 1e-3          # and its normals to the group's normal map (the cut meshes went through float32 in between)
+MERGE_SIMPLIFY_M = 3e-4  # collinear outline points (cut crossings of older edges) within this are dropped
 TILE_M = paving_textures.TILE_M
 BGT_API = "https://api.pdok.nl/kadaster/bgt/ogc/v1/collections/wegdeel/items"
 BGT_CREDIT = "BGT via PDOK (CC BY 4.0)"
@@ -66,6 +75,22 @@ PROVENANCE = "red cycle paths: BGT fietspad / OpenDRIVE biking lanes, procedural
 
 def _model_proj(man: dict) -> str:
     return re.sub(r"\s*\+geoidgrids=\S+|\s*\+vunits=\S+", "", man["geo_reference"])
+
+
+def simplify_rings(rings, tol=None):
+    """A polygon's rings (model metres) simplified by BGT_SIMPLIFY_M: the BGT's centimetre arc steps would each become
+    a triangle corner in every mesh the outline cuts. Rings that do not make a valid polygon are returned as they are."""
+    import shapely
+    from shapely.geometry import Polygon
+    tol = BGT_SIMPLIFY_M if tol is None else tol
+    try:
+        p = Polygon(rings[0], rings[1:])
+        q = shapely.simplify(p, tol, preserve_topology=True)
+    except Exception:  # noqa: BLE001
+        return rings
+    if q.is_empty or q.geom_type != "Polygon" or not q.is_valid and p.is_valid:
+        return rings
+    return [list(q.exterior.coords)] + [list(r.coords) for r in q.interiors]
 
 
 def fetch_bgt(man: dict, cache: Path, log=print, timeout=120, functie: str = "fietspad",
@@ -127,7 +152,7 @@ def fetch_bgt(man: dict, cache: Path, log=print, timeout=120, functie: str = "fi
         for ring in poly:
             xs, ys = tr.transform([c[0] for c in ring], [c[1] for c in ring])
             rr.append(list(zip(xs, ys)))
-        out.append(rr)
+        out.append(simplify_rings(rr))
     if with_plus:
         return out, list(data.get("plus") or [None] * len(out))
     return out
@@ -418,7 +443,7 @@ def local_region(region, v, margin=1.0):
     shapely.prepare(loc)
     return loc
 
-def split_mesh(v, n, uv, f, red, prepared=None):
+def split_mesh(v, n, uv, f, red, prepared=None, merge=True):
     """Cut a mesh (model-space vertices v, normals n, uvs, faces f) along the red region.
     Returns ((v, n, uv, f) of the rest, (v, n, f) of the red part, red m2): flat triangles inside go red, those across
     the outline are split, steep ones (kerb faces) stay."""
@@ -499,7 +524,120 @@ def split_mesh(v, n, uv, f, red, prepared=None):
         return np.concatenate(lst) if lst else np.zeros((0, w))
     rest = (cat(rest_v, 3), cat(rest_n, 3), cat(rest_uv, 2), cat(rest_f, 3).astype(np.int64))
     redp = (cat(red_v, 3), cat(red_n, 3), cat(red_f, 3).astype(np.int64))
+    if merge and across.any():
+        rest = merge_coplanar(*rest)
+        rv, rn, _, rf = merge_coplanar(redp[0], redp[1], np.zeros((len(redp[0]), 2)), redp[2])
+        redp = (rv, rn, rf)
+        if len(rf):
+            t = rv[rf]
+            red_area = float(0.5 * np.linalg.norm(np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0]), axis=1).sum())
     return rest, redp, red_area
+
+
+def merge_coplanar(v, n, uv, f, ztol=None, uvtol=None, ntol=None, simplify=None):
+    """Fewer triangles for the same surface: flat triangles that share a corner and lie in one plane with one uv map
+    and one normal map are joined, their outline simplified by MERGE_SIMPLIFY_M (the collinear points where a cut
+    crossed older edges) and triangulated again (constrained Delaunay); position, uv and normal of every new corner
+    come from the group's maps, so the surface, its texture and its shading stay as they were. A group is checked
+    against its largest triangle's maps and kept only when its area comes out the same; steep triangles (kerb faces,
+    walls) are never touched. -> (v, n, uv, f)"""
+    import shapely
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    ztol = MERGE_Z_M if ztol is None else ztol
+    uvtol = MERGE_UV if uvtol is None else uvtol
+    ntol = MERGE_N if ntol is None else ntol
+    simplify = MERGE_SIMPLIFY_M if simplify is None else simplify
+    F = len(f)
+    if F < 3:
+        return v, n, uv, f
+    t = v[f]
+    t2 = t[:, :, :2]
+    d1, d2 = t2[:, 1] - t2[:, 0], t2[:, 2] - t2[:, 0]
+    a2 = 0.5 * np.abs(d1[:, 0] * d2[:, 1] - d1[:, 1] * d2[:, 0])                   # plan area
+    fn = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])
+    ln = np.linalg.norm(fn, axis=1)
+    flat = (np.abs(fn[:, 2]) >= MIN_FLAT * np.maximum(ln, 1e-12)) & (a2 > MIN_TRI_M2)
+    vals = np.concatenate([t[:, :, 2:3], uv[f], n[f]], axis=2)                    # (F, 3, 6): z, u, v, nx, ny, nz
+    A = np.concatenate([t2, np.ones((F, 3, 1))], axis=2)
+    C = np.zeros((F, 3, 6))
+    good = flat & (np.abs(np.linalg.det(A)) > 1e-12)
+    C[good] = np.linalg.solve(A[good], vals[good])                                # affine maps (x, y, 1) -> vals
+    tol = np.array([ztol, uvtol, uvtol, ntol, ntol, ntol])
+
+    def fits(maps_of, tri):                    # do the corners of triangles `tri` fit the maps of `maps_of`?
+        pred = np.einsum("tij,tjk->tik", A[tri], C[maps_of])
+        return (np.abs(pred - vals[tri]) <= tol).all(axis=(1, 2))
+    # corners shared by position (the cut emits each piece with its own vertices)
+    key = np.round(v[:, :2] / 1e-5).astype(np.int64)
+    _, vid = np.unique(key, axis=0, return_inverse=True)
+    tv = vid.reshape(-1)[f]
+    cand = np.nonzero(good)[0]
+    if len(cand) < 3:
+        return v, n, uv, f
+    # a coarse key of each triangle's plane and uv map: at a corner, triangles pair with the largest of their own kind
+    # (the largest there may lie in a neighbouring plane); every pair is checked against the maps below
+    grad = np.concatenate([C[:, 0, :3], C[:, 1, :3]], axis=1)                      # dz/dx, du/dx, dv/dx, dz/dy, ...
+    _, kind = np.unique(np.round(grad / 0.02).astype(np.int64), axis=0, return_inverse=True)
+    kind = kind.reshape(-1)
+    rows = np.repeat(cand, 3)
+    cols = tv[cand].reshape(-1)
+    order = np.lexsort((-a2[rows], kind[rows], cols))   # by corner and kind, the largest triangle first
+    rows, cols = rows[order], cols[order]
+    first = np.r_[True, (cols[1:] != cols[:-1]) | (kind[rows[1:]] != kind[rows[:-1]])]
+    big = rows[first][np.cumsum(first) - 1]    # each triangle with the largest one at that corner
+    sel = rows != big
+    pa, pb = big[sel], rows[sel]
+    if not len(pa):
+        return v, n, uv, f
+    ok = fits(pa, pb)
+    pa, pb = pa[ok], pb[ok]
+    g = coo_matrix((np.ones(len(pa)), (pa, pb)), shape=(F, F))
+    ncomp, lab = connected_components(g, directed=False)
+    keep = np.ones(F, bool)
+    nv, nn, nuv, nf, base = [], [], [], [], 0
+    lc = lab[cand]
+    order = np.argsort(lc, kind="stable")
+    cuts = np.nonzero(np.diff(lc[order]))[0] + 1
+    for mem in np.split(cand[order], cuts):
+        if len(mem) < 3:
+            continue
+        seed = mem[np.argmax(a2[mem])]
+        mem = mem[fits(np.full(len(mem), seed), mem)]
+        if len(mem) < 3:
+            continue
+        u = shapely.union_all(shapely.polygons(t2[mem]))
+        perim = float(u.length)
+        if simplify:
+            u = shapely.simplify(u, simplify, preserve_topology=True)
+        tris = np.asarray(_triangles(u)) if not u.is_empty else np.zeros((0, 3, 2))
+        if len(tris) == 0 or len(tris) >= len(mem):
+            continue
+        e1, e2 = tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0]
+        a_new = float(0.5 * np.abs(e1[:, 0] * e2[:, 1] - e1[:, 1] * e2[:, 0]).sum())
+        a_old = float(a2[mem].sum())
+        if abs(a_new - a_old) > 1e-6 * a_old + perim * simplify:   # dropping points within `simplify` of the outline
+            continue
+        p2 = tris.reshape(-1, 2)
+        val = np.column_stack([p2, np.ones(len(p2))]) @ C[seed]
+        nrm = val[:, 3:] / np.maximum(np.linalg.norm(val[:, 3:], axis=1, keepdims=True), 1e-9)
+        ff = np.arange(len(p2)).reshape(-1, 3)
+        # the source winding: CCW seen from the group's normal side
+        e1 = np.column_stack([e1, np.zeros(len(e1))]); e2 = np.column_stack([e2, np.zeros(len(e2))])
+        up = np.cross(e1, e2)[:, 2] * np.sign(fn[seed, 2]) < 0
+        ff[up] = ff[up][:, [0, 2, 1]]
+        nv.append(np.column_stack([p2, val[:, 0]])); nn.append(nrm); nuv.append(val[:, 1:3]); nf.append(ff + base)
+        base += len(p2)
+        keep[mem] = False
+    if not nf:
+        return v, n, uv, f
+    kf = f[keep]
+    used, inv = np.unique(kf.reshape(-1), return_inverse=True)
+    v2 = np.concatenate([v[used]] + nv)
+    n2 = np.concatenate([n[used]] + nn)
+    uv2 = np.concatenate([uv[used]] + nuv)
+    f2 = np.concatenate([inv.reshape(-1, 3)] + [x + len(used) for x in nf]).astype(np.int64)
+    return v2, n2, uv2, f2
 
 
 # --------------------------------------------------------------------------- export
@@ -652,7 +790,7 @@ def _densify(ue, assets, rings, zone):
             loc = local_region(r, v)
             if loc is None:
                 continue
-            (rv, rn, ruv, rf), part, _m2 = split_mesh(v, nrm, uv, f, loc, prepared=True)
+            (rv, rn, ruv, rf), part, _m2 = split_mesh(v, nrm, uv, f, loc, prepared=True, merge=False)   # the rows stay
             if len(part[2]) == 0 or len(rf) == 0:
                 continue
             v = np.concatenate([rv, part[0]]); nrm = np.concatenate([rn, part[1]])
