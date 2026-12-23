@@ -117,3 +117,137 @@ def test_no_paved_strip_between_asphalt_carriageways():
     g = box(0, 0, 6, 40).union(box(6, 10, 9, 11.5))
     o = road_paving.open_narrow(g)
     assert not o.contains(Point(8, 10.7)) and o.contains(Point(3, 20)) and abs(o.area - 240) < 0.5
+
+
+def _xodr(tmp_path, roads):
+    """A minimal OpenDRIVE: roads = [(id, junction, x0, y0, hdg, length, [(lane id, width)], twin id, pred, succ)]."""
+    out = ['<?xml version="1.0"?>', "<OpenDRIVE>", '  <header name="T"/>']
+    for rid, j, x0, y0, hdg, length, lanes, tid, pred, succ in roads:
+        link = ""
+        if pred is not None or succ is not None:
+            link = "<link>" + (f'<predecessor elementType="road" elementId="{pred}" contactPoint="end"/>' if pred is not None else "") \
+                + (f'<successor elementType="road" elementId="{succ}" contactPoint="start"/>' if succ is not None else "") + "</link>"
+        left = "".join(f'<lane id="{i}" type="driving"><width sOffset="0" a="{w}" b="0" c="0" d="0"/></lane>'
+                       for i, w in lanes if i > 0)
+        right = "".join(f'<lane id="{i}" type="driving"><width sOffset="0" a="{w}" b="0" c="0" d="0"/></lane>'
+                        for i, w in lanes if i < 0)
+        out.append(f'  <road id="{rid}" junction="{j}" length="{length}">{link}'
+                   f'<planView><geometry s="0" x="{x0}" y="{y0}" hdg="{hdg}" length="{length}"><line/></geometry></planView>'
+                   f'<lanes><laneSection s="0"><left>{left}</left><center><lane id="0" type="none"/></center>'
+                   f'<right>{right}</right></laneSection></lanes>'
+                   + (f'<userData><twin roadId="{tid}" junctionId=""/></userData>' if tid else "") + "</road>")
+    out.append("</OpenDRIVE>")
+    p = tmp_path / "T.xodr"
+    p.write_text("\n".join(out))
+    return p
+
+
+def test_paving_follows_the_built_lanes_not_the_class_width(tmp_path):
+    # Delft j30 (net80, 2026-12-23): Coenderstraat (asphalt tertiary) is built wider than road_paving's class-default
+    # half width (3.8 m), and the brick pedestrian way beside it claimed its edge: a clinker triangle on the asphalt.
+    # The built OpenDRIVE's lanes decide now: the asphalt road's own lanes stay asphalt, the brick road's are brick.
+    from shapely.geometry import LineString, Point
+    main = {"id": 1, "line": LineString([(-50, 0), (50, 0)]), "style": None, "rank": 5, "half": 3.8, "layer": 0}
+    ped = {"id": 2, "line": LineString([(-50, 8), (50, 8)]), "style": "clinker", "rank": 1, "half": 3.0, "layer": 0}
+    xodr = _xodr(tmp_path, [(1, -1, -50, 0, 0, 100, [(1, 6.0), (-1, 6.0)], "r1", None, None),
+                            (2, -1, -50, 9, 0, 100, [(1, 1.5), (-1, 1.5)], "r2", None, None)])
+    old = road_paving.style_regions([main, ped], 0)["clinker"]
+    assert old.contains(Point(0, 5.0))                     # the old OSM buffers: brick on the asphalt road's edge
+    for ways in ({"r1": [1], "r2": [2]}, {}):              # by the model's road -> way map, or by geometry
+        new = road_paving.lane_regions(xodr, [main, ped], 0, ways)["clinker"]
+        assert not new.contains(Point(0, 5.0)) and not new.contains(Point(0, 5.9))
+        assert new.contains(Point(0, 9.0)) and new.contains(Point(0, 7.8)) and new.contains(Point(0, 10.3))
+        assert new.contains(Point(0, 11.2))                # the mesh just past the brick lane (no lane there) is brick
+        assert not new.contains(Point(0, 13.0))
+
+
+def test_a_junction_takes_the_paving_both_ends_share(tmp_path):
+    # a connecting road between a brick side street and the asphalt main road is asphalt (the junction keeps the main
+    # road's surface); between two brick streets it is brick; the side street's mouth (its own road) stays brick
+    from shapely.geometry import LineString, Point
+    main = {"id": 1, "line": LineString([(-50, 0), (50, 0)]), "style": None, "rank": 5, "half": 3.8, "layer": 0}
+    side = {"id": 3, "line": LineString([(0, 10), (0, 60)]), "style": "clinker", "rank": 4, "half": 3.2, "layer": 0}
+    other = {"id": 7, "line": LineString([(0, -10), (0, -60)]), "style": "clinker", "rank": 4, "half": 3.2, "layer": 0}
+    import math
+    xodr = _xodr(tmp_path, [
+        (1, -1, -50, 0, 0, 40, [(1, 3.5), (-1, 3.5)], "r1", None, 5),
+        (3, -1, 0, 10, math.pi / 2, 50, [(1, 3.0), (-1, 3.0)], "r3", 6, None),
+        (7, -1, 0, -10, -math.pi / 2, 50, [(1, 3.0), (-1, 3.0)], "r7", 6, None),
+        (5, 1, -10, 0, 0, 20, [(1, 3.5), (-1, 3.5)], None, 1, 3),       # main -> side: asphalt
+        (6, 1, 0, -10, math.pi / 2, 20, [(1, 3.0), (-1, 3.0)], None, 7, 3)])   # brick -> brick: brick
+    st = road_paving.road_styles(xodr, [main, side, other], {"r1": [1], "r3": [3], "r7": [7]})
+    assert st[1][0] is None and st[3][0] == "clinker" and st[7][0] == "clinker"
+    assert st[5][0] is None and st[6][0] == "clinker"
+    reg = road_paving.lane_regions(xodr, [main, side, other], 0, {"r1": [1], "r3": [3], "r7": [7]}, st)["clinker"]
+    assert reg.contains(Point(0, 12)) and reg.contains(Point(0, 40))        # the side street's mouth and body
+    assert not reg.contains(Point(-5, 0)) and not reg.contains(Point(-15, 0))   # asphalt wins where lanes overlap
+
+
+def test_a_square_without_lanes_keeps_its_osm_paving(tmp_path):
+    # road mesh no OpenDRIVE lane reaches (a paved square, a parking area) keeps the OSM regions (Delft's Markt)
+    from shapely.geometry import LineString, Point
+    main = {"id": 1, "line": LineString([(-50, 0), (50, 0)]), "style": None, "rank": 5, "half": 3.8, "layer": 0}
+    sq = {"id": 9, "line": LineString([(-20, 30), (20, 30)]), "style": "clinker", "rank": 1, "half": 6.0, "layer": 0}
+    xodr = _xodr(tmp_path, [(1, -1, -50, 0, 0, 100, [(1, 3.5), (-1, 3.5)], "r1", None, None)])
+    reg = road_paving.lane_regions(xodr, [main, sq], 0, {"r1": [1]})["clinker"]
+    assert reg.contains(Point(0, 30)) and reg.contains(Point(0, 25))
+    assert not reg.contains(Point(0, 2))
+
+
+def test_a_junction_corner_without_lanes_goes_with_its_nearest_lane(tmp_path):
+    # a junction of two brick streets: the corner the connecting lanes leave open is brick, not asphalt (Delft j946)
+    import math
+    from shapely.geometry import LineString, Point
+    a = {"id": 1, "line": LineString([(-60, 0), (-10, 0)]), "style": "clinker", "rank": 4, "half": 3.0, "layer": 0}
+    b = {"id": 2, "line": LineString([(0, 10), (0, 60)]), "style": "clinker", "rank": 4, "half": 3.0, "layer": 0}
+    xodr = _xodr(tmp_path, [(1, -1, -60, 0, 0, 50, [(1, 3.0), (-1, 3.0)], "r1", None, 3),
+                            (2, -1, 0, 10, math.pi / 2, 50, [(1, 3.0), (-1, 3.0)], "r2", 3, None),
+                            (3, 1, -10, 0, math.pi / 4, 14.2, [(1, 3.0), (-1, 3.0)], None, 1, 2),
+                            (4, 1, -10, -3, 0, 13, [(-1, 0.5)], None, 1, 2)])
+    reg = road_paving.lane_regions(xodr, [a, b], 0, {"r1": [1], "r2": [2]})["clinker"]
+    assert reg.contains(Point(-1, -1.5))       # inside the junction's outline, beyond the lanes' reach
+
+
+def test_a_road_built_from_ways_of_different_surfaces_is_paved_stretch_by_stretch(tmp_path):
+    # one model road often joins several OSM ways (Helsinki's Aleksanterinkatu: sett and pavers; Amsterdam's
+    # Herengracht: asphalt and klinkers): each stretch takes its own way's surface, a junction its end's
+    from shapely.geometry import LineString, Point
+    w1 = {"id": 1, "line": LineString([(-50, 0), (0, 0)]), "style": None, "rank": 3, "half": 3.2, "layer": 0}
+    w2 = {"id": 2, "line": LineString([(0, 0), (50, 0)]), "style": "clinker", "rank": 3, "half": 3.2, "layer": 0}
+    w3 = {"id": 3, "line": LineString([(70, 0), (120, 0)]), "style": "clinker", "rank": 3, "half": 3.2, "layer": 0}
+    xodr = _xodr(tmp_path, [(1, -1, -50, 0, 0, 100, [(1, 3.0), (-1, 3.0)], "r1", None, 5),
+                            (3, -1, 70, 0, 0, 50, [(1, 3.0), (-1, 3.0)], "r3", 5, None),
+                            (5, 1, 50, 0, 0, 20, [(1, 3.0), (-1, 3.0)], None, 1, 3)])
+    ways = {"r1": [1, 2], "r3": [3]}
+    st = road_paving.road_styles(xodr, [w1, w2, w3], ways)
+    assert st[1][0] is None and [x[2] for x in st[1][2]] == [None, "clinker"]
+    assert st[5][0] == "clinker"                        # r1 ends brick, r3 is brick: the connection is brick
+    reg = road_paving.lane_regions(xodr, [w1, w2, w3], 0, ways, st)["clinker"]
+    assert reg.contains(Point(25, 1)) and reg.contains(Point(60, -1))
+    assert not reg.contains(Point(-25, 1)) and not reg.contains(Point(-3, 0))
+
+
+def test_an_asphalt_way_folded_into_a_paved_road_keeps_its_carriageway(tmp_path):
+    # Amsterdam's Damrak: the model built one klinker road over the busway in its middle (no road of its own); the
+    # busway stays asphalt. An asphalt way beside the road (outside its lanes) changes nothing.
+    from shapely.geometry import LineString, Point
+    dam = {"id": 1, "line": LineString([(-50, 0), (50, 0)]), "style": "clinker", "rank": 4, "half": 3.8, "layer": 0}
+    bus = {"id": 2, "line": LineString([(-50, 0.5), (50, 0.5)]), "style": None, "rank": 2, "half": 3.2, "layer": 0}
+    svc = {"id": 3, "line": LineString([(-50, 14), (50, 14)]), "style": None, "rank": 2, "half": 2.8, "layer": 0}
+    xodr = _xodr(tmp_path, [(1, -1, -50, 0, 0, 100, [(2, 4.0), (1, 4.0), (-1, 4.0), (-2, 4.0)], "r1", None, None)])
+    reg = road_paving.lane_regions(xodr, [dam, bus, svc], 0, {"r1": [1]})["clinker"]
+    assert not reg.contains(Point(0, 1)) and not reg.contains(Point(0, -2))
+    assert reg.contains(Point(0, 6)) and reg.contains(Point(0, -6)) and reg.contains(Point(0, 9.2))
+
+
+def test_the_main_roads_connecting_lanes_do_not_take_a_brick_mouth(tmp_path):
+    # a junction's asphalt connecting lane reaching over the end of a brick side street leaves the mouth brick
+    import math
+    from shapely.geometry import LineString, Point
+    main = {"id": 1, "line": LineString([(-50, 0), (50, 0)]), "style": None, "rank": 5, "half": 3.8, "layer": 0}
+    side = {"id": 3, "line": LineString([(0, 4), (0, 60)]), "style": "sett", "rank": 4, "half": 3.2, "layer": 0}
+    xodr = _xodr(tmp_path, [(1, -1, -50, 0, 0, 40, [(1, 3.5), (-1, 3.5)], "r1", None, 5),
+                            (3, -1, 0, 4, math.pi / 2, 56, [(1, 3.0), (-1, 3.0)], "r3", 5, None),
+                            (5, 1, -10, 0, 0, 20, [(1, 6.0), (-1, 3.5)], None, 1, 3)])   # its left lane reaches y = 6
+    reg = road_paving.lane_regions(xodr, [main, side], 0, {"r1": [1], "r3": [3]})["sett"]
+    assert reg.contains(Point(0, 5.5)) and not reg.contains(Point(-5, 1))

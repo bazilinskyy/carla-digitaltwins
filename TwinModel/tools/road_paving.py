@@ -9,12 +9,18 @@ each triangle belongs to and gives the paved pieces their own textured material 
 * ``sett``: granite setts in courses (sett, cobblestone).
 
 The geometry is the export's own road surface, so the paving is as smooth as the asphalt it replaces (overlays laid
-on the road showed their edges, steps and seams). The road surface belongs to the highest-class car road whose
-carriageway (its estimated half width + 0.5 m) covers it, else to the highest-class car road within 12 m: an asphalt
-main road keeps its surface through a junction and a brick side street starts at its edge, as in the street. The
-meshes are cut along those outlines (style_regions, cycle_paths.split_mesh): until 2026-11-29 whole triangles went by
-their centre, and a brick street's paving ended in a sawtooth reaching into the junction (twin_eindhoven 19 s, where
-it read as red spilling over the carriageway).
+on the road showed their edges, steps and seams). The road surface belongs to the **built OpenDRIVE road and lane it
+lies in** (lane_regions, net80 2026-12-23): each road of the twin's OpenDRIVE takes the surface of the OSM way it was
+built from (the model's ``roads.geojson``: twin road id -> OSM way ids; else the nearest OSM car way along its
+reference line), a junction's connecting road the paving of the road it continues when both ends agree, else asphalt;
+asphalt lanes win where lanes overlap, the road mesh just outside every lane (up to LANE_REACH_M) goes with the
+nearest paved lane, road mesh no lane reaches (squares, parking areas) keeps the OSM regions below, and a junction's
+corners beyond every lane's reach take the paving of the junction's nearest lane; an asphalt OSM car way the model
+folded into a paved road (no road of its own, at least half of it inside the paved lanes) keeps its carriageway. Until then the regions came from OSM buffers with class-default half widths (style_regions, still
+the fallback without an OpenDRIVE): where a road was built wider than its estimate (Delft's Coenderstraat at j30), the
+nearest brick way took its edge, and a brick way between two asphalt carriageways left strips in the asphalt. The
+meshes are cut along those outlines (cycle_paths.split_mesh): until 2026-11-29 whole triangles went by their centre,
+and a brick street's paving ended in a sawtooth reaching into the junction (twin_eindhoven 19 s).
 
 UVs are metres / TILE_M (2 m) in world axes; herringbone reads the same in every direction. The bake needs no change:
 the new assets keep their kind, material and semantic and carry a ``texture`` key (bake_level.asset_key). With
@@ -48,6 +54,11 @@ import paving_textures  # noqa: E402
 from twinmodel.export.ue import gltf_to_model, read_glb, write_glb  # noqa: E402
 
 BACKUP = "paving_backup"
+# the OpenDRIVE lanes the road meshes (drivable, parking, crossing) cover, and how far past them a paved lane claims
+# the mesh no lane covers (gap patches, junction corners)
+LANE_TYPES = ("driving", "parking", "bidirectional", "entry", "exit", "onRamp", "offRamp", "connectingRamp", "bus",
+              "taxi", "shoulder", "stop", "restricted", "HOV", "roadWorks")
+LANE_REACH_M = 1.5
 MIN_PAVED_M = 2.0     # a paved region's pieces narrower than this stay asphalt (open_narrow)
 ROAD_KINDS = ("drivable", "parking", "crossing")
 TILE_M = paving_textures.TILE_M
@@ -114,6 +125,223 @@ def street_layer(tags: dict) -> int:
     if layer < 0 and (tags.get("tunnel") == "building_passage" or tags.get("covered") == "yes"):
         return 0
     return layer
+
+
+def model_roads(xodr: Path) -> dict:
+    """{twin road id: [OSM way ids]} from the model next to the OpenDRIVE (<out>/<Name>.twin/roads.geojson), or {}."""
+    xodr = Path(xodr)
+    for p in (xodr.parent / f"{xodr.stem}.twin" / "roads.geojson",):
+        if p.exists():
+            try:
+                feats = json.loads(p.read_text())["features"]
+            except (ValueError, KeyError):
+                return {}
+            return {f["properties"]["id"]: list(f["properties"].get("osm_way_ids") or []) for f in feats
+                    if f.get("properties", {}).get("id")}
+    return {}
+
+
+SEG_M = 2.0       # a road built from OSM ways of different surfaces takes them stretch by stretch, every SEG_M
+
+
+def _segments(rd, cand: list) -> list:
+    """[(s0, s1, style)] along OpenDRIVE road ``rd``: every SEG_M the style of the nearest of ``cand`` (the car ways
+    the road was built from), runs of one style merged."""
+    import math
+    n = max(1, int(math.ceil(rd.length / SEG_M)))
+    out = []
+    for k in range(n):
+        s0, s1 = rd.length * k / n, rd.length * (k + 1) / n
+        p = Point(*rd.ref(0.5 * (s0 + s1))[:2])
+        st = min(cand, key=lambda r: r["line"].distance(p))["style"]
+        if out and out[-1][2] == st:
+            out[-1] = (out[-1][0], s1, st)
+        else:
+            out.append((s0, s1, st))
+    return out
+
+
+def road_styles(xodr: Path, roads: list, ways: dict | None = None) -> dict:
+    """{OpenDRIVE road id: (style or None, OSM layer, segments or None)} for every road of the file.
+
+    A road takes the style of the OSM car ways it was built from (``ways``: twin road id -> OSM way ids,
+    model_roads); when those ways differ in surface (one model road often joins several OSM ways: Helsinki's
+    Aleksanterinkatu, sett and pavers), ``segments`` [(s0, s1, style)] give it stretch by stretch (_segments) and the
+    style is None. Without a mapping, the nearest car way along its reference line (within its half width + 3 m). A
+    junction's connecting road takes the style its two ends share (the incoming roads' style at the contact end), else
+    asphalt (None): a brick side street's mouth is its own road and stays brick, the junction keeps the main road's
+    asphalt."""
+    import xml.etree.ElementTree as ET
+    from twinmodel import xodrlanes
+    ways = ways or {}
+    by_id = {r["id"]: r for r in roads}
+    root = ET.parse(str(xodr)).getroot()
+    geo = {rd.id: rd for rd in xodrlanes.roads(xodr)}
+    out, links = {}, {}
+    for el in root.iter("road"):
+        rid = int(el.get("id"))
+        lk = el.find("link")
+
+        def end(tag):
+            e = lk.find(tag) if lk is not None else None
+            if e is None or e.get("elementType") != "road":
+                return None
+            return int(e.get("elementId")), e.get("contactPoint", "start")
+        links[rid] = (int(el.get("junction", "-1") or -1), end("predecessor"), end("successor"))
+        if links[rid][0] != -1:
+            continue
+        tw = el.find("userData/twin")
+        cand = [by_id[i] for i in ways.get(tw.get("roadId") if tw is not None else None, []) if i in by_id]
+        if cand:
+            sts = {r["style"] for r in cand}
+            if len(sts) == 1 or rid not in geo:
+                out[rid] = (sts.pop() if len(sts) == 1 else None, cand[0]["layer"], None)
+            else:
+                segs = _segments(geo[rid], cand)
+                out[rid] = ((segs[0][2] if len(segs) == 1 else None), cand[0]["layer"], segs if len(segs) > 1 else None)
+            continue
+        rd = geo.get(rid)
+        if rd is None or not roads:
+            out[rid] = (None, 0, None)
+            continue
+        pts = [Point(*rd.ref(rd.length * k / 4.0)[:2]) for k in range(5)]
+        best = min(roads, key=lambda r: sum(r["line"].distance(p) for p in pts))
+        d = sum(best["line"].distance(p) for p in pts) / len(pts)
+        out[rid] = (best["style"] if d <= best["half"] + 3.0 else None, best["layer"], None)
+
+    def at(ref):
+        if ref is None or ref[0] not in out:
+            return None, None
+        st, layer, segs = out[ref[0]]
+        if segs:
+            st = segs[0][2] if ref[1] == "start" else segs[-1][2]
+        return st, layer
+    for rid, (j, pr, su) in links.items():
+        if j == -1:
+            continue
+        (a, la), (b, lb) = at(pr), at(su)
+        out[rid] = (a if a == b else None, la if la is not None else (lb or 0), None)
+    return out
+
+
+def _pieces(lanes: list, styles: dict) -> list:
+    """[(polygon, style, layer, junction)]: each lane, cut stretch by stretch where its road has segments."""
+    out = []
+    for ln in lanes:
+        v = tuple(styles.get(ln.road) or (None, 0))
+        st, layer, segs = (v + (None,))[:3]
+        if not segs:
+            out.append((ln.polygon, st, layer, ln.junction))
+            continue
+        for s0, s1, sst in segs:
+            if s1 <= ln.s0 or s0 >= ln.s1:
+                continue
+            a, b = max(s0, ln.s0), min(s1, ln.s1)
+            cell = _cell(styles["__roads__"][ln.road], a, b)
+            piece = ln.polygon.intersection(cell)
+            if not piece.is_empty and piece.area > 1e-3:
+                out.append((piece, sst, layer, ln.junction))
+    return out
+
+
+def _cell(rd, s0: float, s1: float, w: float = 25.0):
+    """The band across road ``rd`` between s0 and s1 (w metres to each side of its reference line)."""
+    import math
+    from shapely.geometry import Polygon as _P
+    import numpy as _np
+    n = max(2, int(math.ceil((s1 - s0) / 0.5)) + 1)
+    left, right = [], []
+    for s in _np.linspace(s0, s1, n):
+        x, y, h = rd.ref(s)
+        nx, ny = -math.sin(h), math.cos(h)
+        left.append((x + nx * w, y + ny * w))
+        right.append((x - nx * w, y - ny * w))
+    g = _P(left + right[::-1])
+    return g if g.is_valid else g.buffer(0)
+
+
+def lane_regions(xodr: Path, roads: list, layer: int, ways: dict | None = None, styles: dict | None = None,
+                 reach: float = None) -> dict:
+    """{style: (multi)polygon} of the paved road surface on this OSM layer from the built OpenDRIVE's lanes (see the
+    module doc): the lanes of each paved road (road_styles, stretch by stretch where it has segments) minus every
+    asphalt lane, plus the band up to ``reach`` (LANE_REACH_M) around them that no lane covers, plus style_regions
+    beyond every lane's reach and outside every junction's outline, where a junction's corners take the paving of its
+    nearest lane, without pieces narrower than MIN_PAVED_M (open_narrow)."""
+    import shapely
+    from twinmodel import xodrlanes
+    reach = LANE_REACH_M if reach is None else reach
+    styles = dict(road_styles(xodr, roads, ways) if styles is None else styles)
+    rlist = xodrlanes.roads(xodr)
+    styles["__roads__"] = {rd.id: rd for rd in rlist}
+    lanes = [ln for ln in xodrlanes.lanes(xodr, LANE_TYPES, road_list=rlist)
+             if not ln.polygon.is_empty and ln.polygon.area > 1e-3]
+    on = [p for p in _pieces(lanes, styles) if p[2] == layer]
+    if not on:
+        return style_regions(roads, layer)
+    by = {}
+    for poly, st, _l, _j in on:
+        by.setdefault(st, []).append(poly.buffer(0.01))
+    every = shapely.union_all([p for ps in by.values() for p in ps])
+    # asphalt wins where lanes overlap, except a junction's connecting lanes over a paved street's own lanes: a brick
+    # side street's mouth stays brick where the main road's connecting lanes reach over it (Helsinki's Snellmaninkatu)
+    a_road = [p[0].buffer(0.01) for p in on if p[1] is None and p[3] == -1]
+    a_junc = [p[0].buffer(0.01) for p in on if p[1] is None and p[3] != -1]
+    b_road = [p[0].buffer(0.01) for p in on if p[1] and p[3] == -1]
+    asphalt = shapely.union_all(a_road) if a_road else None
+    if a_junc:
+        aj = shapely.union_all(a_junc)
+        if b_road:
+            aj = aj.difference(shapely.union_all(b_road))
+        asphalt = aj if asphalt is None else asphalt.union(aj)
+    # road mesh no lane reaches (squares, parking areas, plazas the OpenDRIVE has no lanes for) keeps the OSM regions;
+    # a junction's outline (the hull of its connecting lanes) goes by its lanes, never by OSM buffers
+    junc = {}
+    for poly, _s, _l, j in on:
+        if j != -1:
+            junc.setdefault(j, []).append(poly)
+    near = every.buffer(reach, join_style="mitre")
+    hulls = [shapely.union_all(ps).convex_hull for ps in junc.values()]
+    cover = shapely.union_all([near] + hulls)
+    osm = {st: g.difference(cover) for st, g in style_regions(roads, layer).items()}
+    # a junction's corners beyond every lane's reach take the paving of the nearest lane of that junction
+    if hulls:
+        tree = shapely.STRtree([p[0] for p in on])
+        rest = shapely.union_all(hulls).difference(near)
+        for piece in getattr(rest, "geoms", [rest]):
+            if piece.is_empty or piece.area < 0.05:
+                continue
+            st = on[int(tree.nearest(piece.representative_point()))][1]
+            if st:
+                osm[st] = osm[st].union(piece) if st in osm else piece
+    # an asphalt OSM car way the model did not build as a road of its own but folded into a paved road (at least half
+    # its length inside the paved lanes: Amsterdam's Damrak busway inside the klinker Damrak) keeps its carriageway
+    carve = None
+    built = {w for ids in (ways or {}).values() for w in ids}
+    if built:
+        paved = shapely.union_all([p for st, ps in by.items() if st for p in ps]) if any(st for st in by) else None
+        folded = [r["line"].buffer(r["half"], cap_style="flat") for r in roads
+                  if paved is not None and r["style"] is None and r["layer"] == layer and r["id"] not in built
+                  and r["line"].length > 0 and r["line"].intersection(paved).length >= 0.5 * r["line"].length]
+        carve = shapely.union_all(folded) if folded else None
+    out, claimed = {}, None
+    for st in sorted({st for st in by if st} | set(osm)):
+        g = shapely.union_all(by[st]) if by.get(st) else shapely.Polygon()
+        if asphalt is not None:
+            g = g.difference(asphalt)
+        if claimed is not None:
+            g = g.difference(claimed)
+        g = g.union(g.buffer(reach, join_style="mitre").difference(every)) if not g.is_empty else g
+        if claimed is not None:
+            g = g.difference(claimed)
+        claimed = g if claimed is None else claimed.union(g)
+        if st in osm and not osm[st].is_empty:
+            g = g.union(osm[st])
+        if carve is not None:
+            g = g.difference(carve)
+        g = open_narrow(g)
+        if not g.is_empty:
+            out[st] = g
+    return out
 
 
 def style_regions(roads: list, layer: int, reach: float = 12.0) -> dict:
@@ -236,7 +464,7 @@ def _subset(v, n, f, keep):
     return v[used], n[used], inv.reshape(-1, 3)
 
 
-def apply(ue: Path, region: str = "NL", log=print) -> dict:
+def apply(ue: Path, region: str = "NL", log=print, xodr: Path | None = None) -> dict:
     ue = Path(ue)
     restore(ue)
     mp = ue / "manifest.json"
@@ -254,6 +482,16 @@ def apply(ue: Path, region: str = "NL", log=print) -> dict:
     from cycle_paths import split_mesh
     regions_by_layer = {}
     name = man["name"]
+    if xodr is None and man.get("xodr") and Path(man["xodr"]).exists():
+        xodr = Path(man["xodr"])
+    styles = ways = None
+    if xodr is not None and Path(xodr).exists():
+        ways = model_roads(Path(xodr))
+        styles = road_styles(Path(xodr), roads, ways)
+        log(f"road paving: regions from the OpenDRIVE's lanes ({Path(xodr).name}: {len(styles)} roads, "
+            f"{sum(1 for v in styles.values() if v[0])} paved; {len(ways)} roads mapped to OSM ways by the model)")
+    else:
+        log("road paving: no OpenDRIVE: regions from OSM buffers")
     styles_used, area, new_assets = set(), {}, []
     for a in [a for a in man["assets"] if a["kind"] in ROAD_KINDS]:
         g = read_glb(ue / a["file"])
@@ -270,7 +508,8 @@ def apply(ue: Path, region: str = "NL", log=print) -> dict:
                    and r["line"].bounds[3] > y0 for r in paved):
             continue
         if a["layer"] not in regions_by_layer:
-            regions_by_layer[a["layer"]] = style_regions(roads, a["layer"])
+            regions_by_layer[a["layer"]] = (lane_regions(Path(xodr), roads, a["layer"], ways, styles) if styles is not None
+                                            else style_regions(roads, a["layer"]))
         bb = _box(x0, y0, x1, y1)
         parts = {st: shapely.intersection(reg, bb) for st, reg in regions_by_layer[a["layer"]].items()
                  if reg.intersects(bb)}
@@ -311,7 +550,8 @@ def apply(ue: Path, region: str = "NL", log=print) -> dict:
     for s in sorted(styles_used):
         man.setdefault("textures", {})[f"paving_{s}"] = paving_textures.write(s, tex_dir, name)
     report = {"paved_m2": {k: round(v_, 1) for k, v_ in sorted(area.items())}, "assets": len(new_assets),
-              "region": region, "roads": {s: sum(1 for r in paved if r["style"] == s) for s in sorted(styles_used)}}
+              "region": region, "roads": {s: sum(1 for r in paved if r["style"] == s) for s in sorted(styles_used)},
+              "regions": "opendrive lanes" if styles is not None else "osm buffers"}
     man["paving"] = {"version": 1, "report": report, "files": [a["file"] for a in new_assets]}
     mp.write_text(json.dumps(man, indent=1))
     log(f"road paving: {report}")
@@ -343,7 +583,7 @@ def main(argv=None):
     if args.restore:
         print("restored" if restore(Path(args.ue)) else "nothing to restore")
         return
-    rep = apply(Path(args.ue), args.region)
+    rep = apply(Path(args.ue), args.region, xodr=Path(args.xodr[0]) if args.xodr else None)
     if args.xodr and rep.get("paved_m2"):
         mark_xodr(Path(args.xodr[0]), Path(args.xodr[1]), rep["paved_m2"].keys())
         print("xodr marked:", args.xodr[1])
