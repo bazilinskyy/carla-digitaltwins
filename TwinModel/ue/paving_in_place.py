@@ -725,6 +725,27 @@ def ground_summary(rows, before=None):
     return out
 
 
+def connect_world(carla, host, port, name, wait_s, alive=lambda: True, step=10.0, sleep=time.sleep,
+                  clock=time.time):
+    """(client, world) once the server on host:port has level `name` loaded, else (None, None) after wait_s or when
+    alive() turns False. A NEW carla.Client per try: one made before the server listens never connects later
+    (its rpc connection stays failed), which kept the 2026-12-23 ground check waiting on a running server."""
+    t0 = clock()
+    while clock() - t0 < wait_s:
+        try:
+            c = carla.Client(host, port)
+            c.set_timeout(30)
+            w = c.get_world()
+            if w.get_map().name.split("/")[-1] == name:
+                return c, w
+        except RuntimeError:
+            pass
+        if not alive():
+            break
+        sleep(step)
+    return None, None
+
+
 def phase_ground(args):
     """Downward rays from a running server at points on every re-cut mesh and every new piece. Gate of the editor
     step: holes -> restore (unless --no-restore), else the step is done. --tag before: the same points on the level
@@ -753,20 +774,8 @@ def phase_ground(args):
     rows, rc = [], 0
     try:
         import carla
-        c = carla.Client(args.host, args.port)
-        c.set_timeout(30)
-        w, t0 = None, time.time()
-        while time.time() - t0 < args.server_wait_min * 60:
-            try:
-                w = c.get_world()
-                if w.get_map().name.split("/")[-1] == args.name:
-                    break
-                w = None
-            except RuntimeError:
-                pass
-            if srv is not None and srv.poll() is not None and not args.server_stop:
-                break
-            time.sleep(10)
+        alive = (lambda: srv.poll() is None) if (srv is not None and not args.server_stop) else (lambda: True)
+        c, w = connect_world(carla, args.host, args.port, args.name, args.server_wait_min * 60, alive)
         if w is None:
             log("no server with %s on %s:%d" % (args.name, args.host, args.port))
             rc = 4

@@ -190,3 +190,47 @@ def test_match_streaming_plan():
     assert p["whole_twin"] and p["switch"] == ["SM_a_cy"] and p["added_missing"] == 1
     p = ms.plan([("SM_a", True), ("SM_b", True), ("SM_a_cy", True)], {"SM_a_cy"})
     assert not p["whole_twin"] and p["switch"] == []
+
+
+def test_connect_world_new_client_per_try():
+    """A client made before the server listens stays failed (rpclib): connect_world must make a new one per try."""
+    pip = _tool()
+    made = []
+
+    class Map:
+        name = "Carla/Maps/Twins/Lvl/Lvl"
+
+    class World:
+        def get_map(self):
+            return Map()
+
+    class Client:
+        def __init__(self, host, port):
+            made.append(self)
+            self.n = len(made)
+
+        def set_timeout(self, t):
+            pass
+
+        def get_world(self):
+            if self.n < 3:                      # the server is not up for the first two clients ...
+                raise RuntimeError("time-out")
+            return World()                      # ... the third, made after it is up, connects
+
+    class Carla:
+        pass
+
+    Carla.Client = Client
+    t = [0.0]
+    c, w = pip.connect_world(Carla, "h", 1, "Lvl", 600, sleep=lambda s: t.__setitem__(0, t[0] + s),
+                             clock=lambda: t[0])
+    assert w is not None and c is made[-1] and len(made) == 3
+    made.clear()
+    t[0] = 0.0
+    c, w = pip.connect_world(Carla, "h", 1, "Other", 25, sleep=lambda s: t.__setitem__(0, t[0] + s),
+                             clock=lambda: t[0])
+    assert (c, w) == (None, None)
+    made.clear()
+    c, w = pip.connect_world(Carla, "h", 1, "Other", 600, alive=lambda: False, sleep=lambda s: None,
+                             clock=lambda: 0.0)
+    assert (c, w) == (None, None) and len(made) == 1     # a dead server ends the wait at once
