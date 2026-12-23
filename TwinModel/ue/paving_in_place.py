@@ -335,7 +335,8 @@ def finish_cycle(cp, W, x, xodr):
                                    text=True).stdout.strip() or None}
 
 
-PIECE_SUFFIX = re.compile(r"_(cy|eb|fw|fwk|fwp)$")
+# red, edge band, footway tiles / clinker / pavers, the default tiles, cycle crossings (tools/cycle_paths.py)
+PIECE_SUFFIX = re.compile(r"_(cy|eb|fw|fwk|fwp|fwd|cx)$")
 
 
 def source_of(piece):
@@ -403,6 +404,10 @@ def phase_pack(args):
         for f in (v.values() if isinstance(v, dict) else []):
             if isinstance(f, str) and (x / f).is_file():
                 need.add(f)
+    # the re-cut meshes as they were: the editor step's dry run checks the level against them (2026-12-23: missing in
+    # the copy on win5090, the step stopped there and restored)
+    need |= {"cycle_backup/" + a["file"] for a in man["assets"] if a["asset"] in changed}
+    need.add("cycle_backup/manifest.json")
     for f in sorted(need):
         (pk / "x" / f).parent.mkdir(parents=True, exist_ok=True)
         os.link(x / f, pk / "x" / f)

@@ -115,6 +115,21 @@ def test_tile_blocks_give_the_same_result_as_one_run(tmp_path, monkeypatch):
     files = {str(p.relative_to(W / "pack")) for p in (W / "pack").rglob("*") if p.is_file()}
     assert "x/manifest.json" in files and "x/pieces.json" in files and "marked.xodr" in files
     assert "x/meshes/T_building.glb" not in files and "x/meshes/T_drivable_0.glb" in files
+    # ... with the re-cut meshes as they were, which its dry run compares the level with
+    assert "x/cycle_backup/manifest.json" in files
+    assert {"x/cycle_backup/meshes/%s.glb" % n for n in changed} <= files
+
+
+def test_every_piece_suffix_leads_to_its_mesh():
+    """The area check finds the mesh of a piece of every pass of tools/cycle_paths.py: a new pass's suffix must be in
+    PIECE_SUFFIX (net80's default tiles and crossings were not)."""
+    import re
+    pip = _tool()
+    src = (TOOL.parents[1] / "tools" / "cycle_paths.py").read_text()
+    used = set(re.findall(r'_paint_pass\([^"]*?"(\w+)", log', src)) | set(pip.cp_module().FOOT_SUFFIX.values())
+    assert {"fwd", "cx", "fw"} <= used
+    for sfx in used:
+        assert pip.source_of("T_sidewalk_0_" + sfx) == "T_sidewalk_0"
 
 
 def test_restore_puts_the_tree_back(tmp_path):
