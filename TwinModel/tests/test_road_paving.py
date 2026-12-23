@@ -90,3 +90,30 @@ def test_a_paved_building_passage_continues_the_street_on_its_level():
     roads = road_paving.car_roads(data, lambda lat, lon: (lon, lat), "NL")
     cl = road_paving.style_regions(roads, 0)["clinker"]
     assert all(cl.contains(Point(x, y)) for x in (2.0, 5.0, 10.0, 18.0) for y in (-3.0, 0.0, 3.0))
+
+
+def test_no_paved_strip_between_asphalt_carriageways():
+    # Delft j24 (net80, 2026-12-23): a brick street's way between Phoenixstraat's asphalt carriageways left a 1 m
+    # strip of clinkers in the middle of the asphalt; pieces narrower than MIN_PAVED_M stay asphalt, a real brick
+    # street keeps its full width and square corners
+    from shapely.geometry import LineString, Point
+    a = {"line": LineString([(-50, 0), (50, 0)]), "style": None, "rank": 5, "half": 3.8, "layer": 0}
+    b = {"line": LineString([(-50, 9.6), (50, 9.6)]), "style": None, "rank": 5, "half": 3.8, "layer": 0}
+    mid = {"line": LineString([(-50, 4.3), (50, 4.3)]), "style": "clinker", "rank": 4, "half": 3.2, "layer": 0}
+    side = {"line": LineString([(0, 14), (0, 70)]), "style": "clinker", "rank": 4, "half": 3.2, "layer": 0}
+    old = road_paving.open_narrow
+    try:
+        road_paving.open_narrow = lambda g, width=None: g          # what the claims alone leave
+        raw = road_paving.style_regions([a, b, mid, side], 0)["clinker"]
+    finally:
+        road_paving.open_narrow = old
+    assert raw.contains(Point(-30, 4.8))                           # the 1 m strip between the carriageways
+    cl = road_paving.style_regions([a, b, mid, side], 0)["clinker"]
+    assert not cl.contains(Point(-30, 4.8)) and not cl.intersects(LineString([(-45, 4.8), (-6, 4.8)]))
+    assert cl.contains(Point(0, 30)) and cl.contains(Point(3.0, 30)) and cl.contains(Point(-3.0, 30))
+    assert cl.contains(Point(3.0, 69.0))                           # the street's square end corner stays
+    # a 1.5 m spur off a paved street goes, the street stays
+    from shapely.geometry import box
+    g = box(0, 0, 6, 40).union(box(6, 10, 9, 11.5))
+    o = road_paving.open_narrow(g)
+    assert not o.contains(Point(8, 10.7)) and o.contains(Point(3, 20)) and abs(o.area - 240) < 0.5
