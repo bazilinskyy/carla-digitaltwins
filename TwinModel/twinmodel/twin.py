@@ -316,6 +316,8 @@ def twin(args) -> int:
         say("note", "place", note)
     summary.update(name=name, place=label, bbox=bbox, country=iso2, out=str(out))
     skip = set((args.skip or "").split(",")) - {""}
+    if "paving" in skip:        # the junctions step (2026-12-23) goes with the paving: older --skip lists keep working
+        skip.add("junctions")
     py = sys.executable
 
     def step(key, cmd, done_test, text_fn, watchdog=None, nice=0, ok_rc=(0,), outputs=None):
