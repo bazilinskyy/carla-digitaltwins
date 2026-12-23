@@ -488,6 +488,54 @@ def test_a_priority_cycle_path_carries_on_across_the_side_street(tmp_path, monke
     assert np.isclose(w2[:, 2].max(), 1.15) and np.isclose(w2[:, 2].min(), 1.0, atol=0.005)
 
 
+def test_the_crossing_red_reaches_over_the_asphalt_beside_it(tmp_path, monkeypatch):
+    """net80 (real74, 2026-12-23, EhvCentre crossing j2179): the carriageway mesh spreads under the cycle path beyond
+    the car lanes (here y 0-5, south of the biking lane): that band is red too within CROSS_SPILL_M of the crossing,
+    so the red does not end mid-band in a notch at RAMP_M; its end is a straight cut across the band."""
+    cp = _tool()
+    band = [[[(30.0, 0.0), (34.0, 0.0), (34.0, 20.0), (30.0, 20.0), (30.0, 0.0)]]]
+    ue = _crossing_export(tmp_path, cp, monkeypatch, band)
+    cp.apply(ue, "NL", tmp_path / "m.xodr", log=lambda *_: None, tex_px=64, tiles=False)
+    man = json.loads((ue / "manifest.json").read_text())
+    v = np.concatenate([gltf_to_model(read_glb(ue / a["file"])["positions"]) for a in man["assets"]
+                        if a.get("cycle_crossing")])
+    assert v[:, 0].min() > 30.0 - 1e-6 and v[:, 0].max() < 34.0 + 1e-6
+    assert abs(v[:, 1].min() - (7.0 - cp.CROSS_SPILL_M)) < 0.05       # the crossing's south edge is y 7
+    south = v[v[:, 1] < 7.0 - cp.RAMP_M - 0.5]
+    assert len(south) and np.allclose(south[:, 2], 1.0)
+    # the band on the car lanes away from the crossing stays out: only the band is red
+    from shapely.geometry import Polygon, box
+    paint = cp.crossing_paint(box(30, 7, 34, 13), Polygon(band[0][0]), cars=box(0, 7, 40, 13))
+    assert paint.within(Polygon(band[0][0]).buffer(1e-6)) and abs(paint.bounds[1] - 1.0) < 1e-6
+
+
+def test_a_kerb_across_the_band_drops_with_it(tmp_path, monkeypatch):
+    """net80 (real74, 2026-12-23, EhvCentre j2227/j2179): a kerb along the road edge that crosses the band in one long
+    face (no vertex on the band) is cut at the band's edge and lies flush across it; beyond the band it keeps its
+    height, with a short drop at the edge instead of a tilted corner."""
+    cp = _tool()
+    band = [[[(30.0, 0.0), (34.0, 0.0), (34.0, 20.0), (30.0, 20.0), (30.0, 0.0)]]]
+    ue = _crossing_export(tmp_path, cp, monkeypatch, band)
+    man = json.loads((ue / "manifest.json").read_text())
+    bb = _square(ue / "meshes" / "T_kerb.glb", 0, 13.0, 40, 13.15, z=1.15)
+    man["assets"].append({"file": "meshes/T_kerb.glb", "asset": "T_kerb", "layer": 0, "kind": "curb",
+                          "material": "curb", "semantic": "Sidewalk", "tile": [0, 0], "bbox_ue": bb})
+    (ue / "manifest.json").write_text(json.dumps(man))
+    cp.apply(ue, "NL", tmp_path / "m.xodr", log=lambda *_: None, tex_px=64, tiles=False)
+    k = gltf_to_model(read_glb(ue / "meshes" / "T_kerb.glb")["positions"])
+    on = (k[:, 0] > 30.0 - 0.3 + cp.KERB_EDGE_M - 1e-3) & (k[:, 0] < 34.0 + 0.3 - cp.KERB_EDGE_M + 1e-3)
+    off = (k[:, 0] < 30.0 - 0.3 - 1e-3) | (k[:, 0] > 34.0 + 0.3 + 1e-3)
+    assert on.sum() >= 4 and np.allclose(k[on, 2], 1.0, atol=0.005)    # flush across the band
+    assert off.any() and np.allclose(k[off, 2], 1.15)                  # full height beyond it
+    edge = (np.abs(k[:, 0] - 29.69) < 0.02) | (np.abs(k[:, 0] - 34.31) < 0.02)
+    assert edge.any() and np.allclose(k[edge, 2], 1.15)                # the drop lies within KERB_EDGE_M
+    # a re-run restores the kerb first
+    cp.apply(ue, "NL", tmp_path / "m.xodr", log=lambda *_: None, tex_px=64, tiles=False)
+    k2 = gltf_to_model(read_glb(ue / "meshes" / "T_kerb.glb")["positions"])
+    assert np.isclose(k2[:, 2].max(), 1.15) and np.isclose(k2[:, 2].min(), 1.0, atol=0.005)
+    assert len(k2) == len(k)
+
+
 def test_a_cycle_path_along_the_road_under_a_twin_lane_is_no_crossing(tmp_path, monkeypatch):
     """The red spill of 2026-11-29 stays out: a BGT path along the road whose edge lies under the twin's car lane
     (y 12-14 against the lane's edge at 13) touches the band beyond on one side only: no crossing, nothing red on the

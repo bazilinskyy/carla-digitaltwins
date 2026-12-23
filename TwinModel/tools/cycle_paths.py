@@ -174,6 +174,9 @@ CROSS_MAX_M2 = 150.0        # larger: a band along a road under a too wide twin 
 CROSS_TOUCH_M2 = 0.3        # the band beyond a crossing counts as a side when this much of it is within 0.3 m
 MOUTH_M = 15.0              # a crossing lies at a junction's mouth: this near a junction's lanes or a road's end
 CROSS_ANGLE = 45.0          # and runs across the road: its long axis at least this many degrees off the lane's
+CROSS_SPILL_M = 6.0         # the band on the carriageway beside a crossing but off the car lanes (a junction corner's
+                            # asphalt) is red too this far from it: cut at RAMP_M, its red ended mid-band in a notch
+KERB_EDGE_M = 0.2           # a kerb across a crossing's band drops within this of the band's edge (its own vertices)
 RAMP_M = 1.5                # the raised cycle path ramps down over this length ...
 FLUSH_M = 0.5               # ... after lying flush with the road this far from the crossing (the kerb line's offset)                # the raised path, kerb and pavement ramp down to the crossing over this distance
 RAMP_KINDS = ("sidewalk", "island", "median", "verge", "ground", "groundplane", "curb", "riser")
@@ -596,6 +599,20 @@ def cycle_crossings(bgt_polys, xodr, road_list=None):
     return (unary_union(keep) if keep else None), band
 
 
+def crossing_paint(cross, band, xodr=None, cars=None):
+    """The red of the crossings on the carriageway meshes: the band within RAMP_M of a crossing (over its car lanes and
+    the ramps), and the band off the car lanes within CROSS_SPILL_M of it (the asphalt of a junction corner that the
+    carriageway mesh spreads under the cycle path). A cut at RAMP_M alone left the band beyond it grey and the red's
+    end followed the crossing's lane-edge shape: a zigzag notch across the band (EhvCentre crossing j2179, real74
+    2026-12-23)."""
+    if cars is None and xodr:
+        cars = xodrlanes.lane_union(xodr, CAR_LANES)
+    near = cross.buffer(RAMP_M)
+    if cars is not None and not cars.is_empty:
+        near = near.union(cross.buffer(CROSS_SPILL_M).difference(cars.buffer(0.02)))
+    return band.intersection(near).buffer(0)
+
+
 def _nearest_z(q, pts):
     """z of the nearest point of pts (N, 3) to each of q (M, 2), in chunks."""
     out = np.empty(len(q))
@@ -606,17 +623,29 @@ def _nearest_z(q, pts):
 
 
 def _densify(ue, assets, rings, zone):
-    """Cut the raised cycle-path meshes (RAMP_KINDS with cycle_path) along each region of `rings` and keep the pieces
-    in the same asset, so a ramp has vertices at its foot and top (a big triangle would tilt as one)."""
+    """Cut the raised meshes (RAMP_KINDS: the red cycle-path pieces, and kerbs and pavements reaching into `zone`)
+    along each region of `rings` and keep the pieces in the same asset, so a ramp has vertices at its foot and top and
+    a kerb across the band at the band's edge (a big triangle would tilt as one). Others than red pieces are backed up
+    first (restore puts them back)."""
     import shapely
+    zb = zone.bounds
     for a in assets:
-        if a["kind"] not in RAMP_KINDS or not a.get("cycle_path") or a.get("cycle_crossing"):
+        if a["kind"] not in RAMP_KINDS or a.get("cycle_crossing"):
+            continue
+        bb = a.get("bbox_ue") or {}
+        if bb and (bb["max"][0] / 100.0 < zb[0] or bb["min"][0] / 100.0 > zb[2] or -bb["min"][1] / 100.0 < zb[1]
+                   or -bb["max"][1] / 100.0 > zb[3]):
             continue
         g = read_glb(ue / a["file"])
         v = gltf_to_model(g["positions"].astype(float))
-        if not shapely.contains_xy(zone, v[:, 0], v[:, 1]).any():
-            continue
+        if a.get("cycle_path"):
+            if not shapely.contains_xy(zone, v[:, 0], v[:, 1]).any():
+                continue
+        else:   # a kerb or pavement left out of the red (no vertex inside the zone when it spans the band in one face)
+            if not shapely.intersects(zone, shapely.MultiPoint(v[:, :2]).convex_hull):
+                continue
         nrm, uv, f = gltf_to_model(g["normals"].astype(float)), g["uvs"].astype(float), g["faces"].astype(np.int64)
+        cut = False
         for r in rings:
             loc = local_region(r, v)
             if loc is None:
@@ -626,6 +655,11 @@ def _densify(ue, assets, rings, zone):
                 continue
             v = np.concatenate([rv, part[0]]); nrm = np.concatenate([rn, part[1]])
             uv = np.concatenate([ruv, part[0][:, :2] / TILE_M]); f = np.concatenate([rf, part[2] + len(rv)])
+            cut = True
+        if not cut:
+            continue
+        if not a.get("cycle_path"):
+            _backup(ue, a["file"])
         tmp = ue / (a["file"] + ".tmp")
         bbox = write_glb(tmp, a["asset"], v, nrm, uv, f, g["material"])
         tmp.replace(ue / a["file"])
@@ -641,7 +675,11 @@ def ramp_down(ue, man, crossings, assets, log=print, ramp_m=RAMP_M, band=None, f
     zone = crossings.buffer(flush_m + ramp_m)
     if band is not None:
         zone = zone.intersection(band.buffer(0.3))
-        _densify(ue, assets, [crossings.buffer(flush_m), crossings.buffer(flush_m + ramp_m)], zone)
+        # vertex rows at the ramp's foot and top, and along the band's edge: a kerb across the band (one long face,
+        # no vertex on the band) stayed up there and tilted into corners at its ends (EhvCentre j2227/j2179)
+        near = crossings.buffer(flush_m + ramp_m + 1.0)
+        edges = [band.buffer(0.3 - KERB_EDGE_M).intersection(near), band.buffer(0.31).intersection(near)]
+        _densify(ue, assets, [crossings.buffer(flush_m), crossings.buffer(flush_m + ramp_m)] + edges, zone)
     shapely.prepare(zone)
     shapely.prepare(crossings)
     zx0, zy0, zx1, zy1 = zone.bounds
@@ -832,7 +870,7 @@ def apply(ue: Path, region: str = "NL", xodr=None, bgt=True, log=print, tex_px: 
     if polys and xodr:              # cycle crossings: red across the mouth, the raised path ramps down to it
         cross, band_all = cycle_crossings(polys, xodr)
         if cross is not None:
-            paint = band_all.intersection(cross.buffer(RAMP_M)).buffer(0)
+            paint = crossing_paint(cross, band_all, xodr)
             got, m2 = _paint_pass(ue, man, paint, CARRIAGEWAY_KINDS, KEY, STYLE, "cx", log, {"cycle_crossing": True})
             new_assets += got
             n_a, n_v = ramp_down(ue, man, cross, man["assets"] + new_assets, log, band=band_all)
