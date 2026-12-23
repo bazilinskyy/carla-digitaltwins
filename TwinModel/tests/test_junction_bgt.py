@@ -1,0 +1,144 @@
+"""tools/junction_bgt.py: a Dutch junction's road surface clipped to the BGT's carriageway."""
+import hashlib
+import json
+import sys
+from pathlib import Path
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+
+import junction_bgt  # noqa: E402
+from twinmodel.export.ue import gltf_to_model, read_glb, write_glb  # noqa: E402
+
+LANES = ('<left><lane id="1" type="driving"><width sOffset="0" a="3" b="0" c="0" d="0"/></lane></left>'
+         '<center><lane id="0" type="none"/></center>'
+         '<right><lane id="-1" type="driving"><width sOffset="0" a="3" b="0" c="0" d="0"/></lane></right>')
+
+
+def _road(rid, j, x, y, hdg, length):
+    return (f'<road id="{rid}" length="{length}" junction="{j}"><planView><geometry s="0" x="{x}" y="{y}" '
+            f'hdg="{hdg}" length="{length}"><line/></geometry></planView>'
+            f'<lanes><laneSection s="0">{LANES}</laneSection></lanes></road>')
+
+
+XODR = ('<?xml version="1.0"?><OpenDRIVE><header revMajor="1" revMinor="4"/>'
+        + _road(1, -1, 0, 10, 0, 20) + _road(2, 1, 20, 10, 0, 20) + _road(3, 1, 30, -10, 1.5707963267948966, 40)
+        + "</OpenDRIVE>")
+
+
+def _square(path, x0, y0, x1, y1, z, mat):
+    v = np.array([[x0, y0, z], [x1, y0, z], [x1, y1, z], [x0, y1, z]], float)
+    return write_glb(path, path.stem, v, np.tile([0.0, 0.0, 1.0], (4, 1)), v[:, :2] * 0.1,
+                     np.array([[0, 1, 2], [0, 2, 3]]), mat)
+
+
+def _export(tmp_path):
+    ue = tmp_path / "ue"
+    (ue / "meshes").mkdir(parents=True)
+    assets = []
+    for name, kind, mat, sem, box, z in (("road", "drivable", "road", "Road", (0, -20, 60, 40), 1.0),
+                                         ("walk", "sidewalk", "sidewalk", "SideWalk", (100, 0, 110, 10), 1.15),
+                                         ("riser", "riser", "riser", "SideWalk", (100, 20, 110, 21), 1.0),
+                                         ("ground", "ground", "ground", "Terrain", (120, 0, 130, 10), 0.9)):
+        bb = _square(ue / "meshes" / f"T_{name}.glb", *box, z, mat)
+        assets.append({"file": f"meshes/T_{name}.glb", "asset": f"T_{name}", "layer": 0, "kind": kind,
+                       "material": mat, "semantic": sem, "tile": [0, 0], "bbox_ue": bb})
+    man = {"name": "T", "country": "NL", "tile_m": 250.0, "bbox_wgs84": [51.39, 5.39, 51.41, 5.41],
+           "geo_reference": "+proj=tmerc +lat_0=51.4 +lon_0=5.4 +k=1 +x_0=0 +y_0=0", "assets": assets}
+    (ue / "manifest.json").write_text(json.dumps(man))
+    (tmp_path / "m.xodr").write_text(XODR)
+    return ue
+
+
+def _bgt(monkeypatch):
+    from shapely.geometry import box
+    import shapely
+    reg = {"carriageway": shapely.union_all([box(0, 7, 60, 13), box(27, -20, 33, 40)]),
+           "island": box(34, 14, 37.5, 18), "footway": box(23.5, 18, 26, 24), "ground": box(34, 2, 38, 5)}
+    monkeypatch.setattr(junction_bgt, "fetch", lambda *a, **k: [])
+    monkeypatch.setattr(junction_bgt, "regions", lambda *a, **k: reg)
+    return reg
+
+
+def _area(ue, rel):
+    g = read_glb(ue / rel)
+    t = gltf_to_model(g["positions"].astype(float))[g["faces"]]
+    return float(0.5 * np.linalg.norm(np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0]), axis=1).sum())
+
+
+def _hash(ue):
+    return {p.relative_to(ue).as_posix(): hashlib.sha1(p.read_bytes()).hexdigest() for p in ue.rglob("*") if p.is_file()}
+
+
+def test_the_junction_outside_the_bgt_carriageway_becomes_island_pavement_and_ground(tmp_path, monkeypatch):
+    ue = _export(tmp_path)
+    _bgt(monkeypatch)
+    rep = junction_bgt.apply(ue, "NL", tmp_path / "m.xodr", log=lambda *_: None)
+    ch = rep["changed_m2"]
+    assert abs(ch["island"] - 14.0) < 0.5 and abs(ch["ground"] - 12.0) < 0.5 and ch["footway"] > 5.0
+    assert rep["gates"] == {"lane_m2_touched": 0.0, "island_kerb_m_on_lanes": 0.0}
+    assert abs(_area(ue, "meshes/T_road.glb") - (3600.0 - sum(ch.values()))) < 0.5
+    man = json.loads((ue / "manifest.json").read_text())
+    new = {a["junction_bgt"]: a for a in man["assets"] if a.get("junction_bgt")}
+    assert set(new) == {"island", "footway", "ground", "kerb"}
+    zi = gltf_to_model(read_glb(ue / new["island"]["file"])["positions"].astype(float))[:, 2]
+    assert np.allclose(zi, 1.0 + junction_bgt.ISLAND_H)                  # kerbed: above the road
+    zf = gltf_to_model(read_glb(ue / new["footway"]["file"])["positions"].astype(float))[:, 2]
+    assert np.allclose(zf, 1.0)                                          # flush pavement, no new kerb on a route
+    assert new["island"]["material"] == "sidewalk" and new["footway"]["material"] == "sidewalk"
+    assert new["ground"]["material"] == "ground" and new["kerb"]["material"] == "riser"
+    kv = gltf_to_model(read_glb(ue / new["kerb"]["file"])["positions"].astype(float))
+    assert kv[:, 2].min() > 0.99 and kv[:, 2].max() < 1.0 + junction_bgt.ISLAND_H + 1e-6
+
+
+def test_lanes_and_crossings_keep_their_surface(tmp_path, monkeypatch):
+    from shapely.geometry import box
+    ue = _export(tmp_path)
+    reg = _bgt(monkeypatch)
+    reg["carriageway"] = box(0, 7, 20, 13)                               # BGT knows only the street, not the junction
+    reg["ground"] = box(-100, -100, 200, 200)                            # and grass all over it
+    rep = junction_bgt.apply(ue, "NL", tmp_path / "m.xodr", log=lambda *_: None)
+    assert rep["gates"]["lane_m2_touched"] == 0.0
+    g = read_glb(ue / "meshes/T_road.glb")
+    import shapely
+    t = gltf_to_model(g["positions"].astype(float))[g["faces"]][:, :, :2]
+    left = shapely.union_all(shapely.polygons(t))
+    # both connecting roads' lanes are still road over their full width
+    assert left.buffer(1e-6).covers(box(20, 7, 40, 13)) and left.buffer(1e-6).covers(box(27, -10, 33, 30))
+
+
+def test_a_rerun_and_restore_start_from_the_export(tmp_path, monkeypatch):
+    ue = _export(tmp_path)
+    _bgt(monkeypatch)
+    before = _hash(ue)
+    r1 = junction_bgt.apply(ue, "NL", tmp_path / "m.xodr", log=lambda *_: None)
+    r2 = junction_bgt.apply(ue, "NL", tmp_path / "m.xodr", log=lambda *_: None)
+    assert r1["changed_m2"] == r2["changed_m2"]
+    assert junction_bgt.restore(ue)
+    man = json.loads((ue / "manifest.json").read_text())
+    assert not any(a.get("junction_bgt") for a in man["assets"]) and "junction_bgt" not in man
+    after = _hash(ue)
+    assert {k: v for k, v in after.items() if k != "manifest.json"} == \
+        {k: v for k, v in before.items() if k != "manifest.json"}
+
+
+def test_only_dutch_twins_change_byte_for_byte(tmp_path, monkeypatch):
+    ue = _export(tmp_path)
+    _bgt(monkeypatch)
+    before = _hash(ue)
+    for region in ("CH", "ES", "FI", "JP", "US", "", None):
+        assert "skipped" in junction_bgt.apply(ue, region, tmp_path / "m.xodr", log=lambda *_: None)
+    assert "skipped" in junction_bgt.apply(ue, "NL", None, log=lambda *_: None)
+    assert _hash(ue) == before
+
+
+def test_bgt_parts_map_to_their_targets():
+    t = junction_bgt.target_of
+    assert t({"c": "wegdeel", "f": "rijbaan lokale weg", "s": ""}) == "carriageway"
+    assert t({"c": "wegdeel", "f": "fietspad", "s": ""}) == "carriageway"     # cycle_paths paints it red
+    assert t({"c": "wegdeel", "f": "voetpad", "s": ""}) == "footway"
+    assert t({"c": "ondersteunendwegdeel", "f": "verkeerseiland", "s": "open verharding"}) == "island"
+    assert t({"c": "ondersteunendwegdeel", "f": "berm", "s": "groenvoorziening"}) == "ground"
+    assert t({"c": "ondersteunendwegdeel", "f": "berm", "s": "half verhard"}) is None
+    assert t({"c": "begroeidterreindeel", "f": "", "s": "grasland overig"}) == "ground"

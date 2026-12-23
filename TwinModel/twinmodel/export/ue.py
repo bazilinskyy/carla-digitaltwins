@@ -900,7 +900,7 @@ def _profile_building_rules() -> tuple[float, int]:
 # again: each restores its backup first. They belong to the export they were taken of, so a new export drops them;
 # kept, the next stage put the previous export's meshes back over the new ones (``twin --force`` into a used folder:
 # Salamanca +119 lane holes from the code before, 2026-12-05)
-STAGE_BACKUPS = ("landmarks_backup", "steps_backup", "gaps_backup", "paving_backup", "cycle_backup")
+STAGE_BACKUPS = ("landmarks_backup", "steps_backup", "gaps_backup", "junction_backup", "paving_backup", "cycle_backup")
 
 
 def drop_stage_backups(out_dir: Path | str) -> list[str]:
