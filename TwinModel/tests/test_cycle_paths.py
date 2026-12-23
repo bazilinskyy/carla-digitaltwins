@@ -509,6 +509,30 @@ def test_the_crossing_red_reaches_over_the_asphalt_beside_it(tmp_path, monkeypat
     assert paint.within(Polygon(band[0][0]).buffer(1e-6)) and abs(paint.bounds[1] - 1.0) < 1e-6
 
 
+def test_a_zebra_crossing_over_the_band_takes_the_red(tmp_path, monkeypatch):
+    """net80 (real74, 2026-12-23, EhvCentre crossing j2179): a pedestrian crossing's mesh (kind crossing) that lies over
+    the cycle crossing was left out of the red and cut notches into it; the band over it is red now, the zebra
+    beside the band stays."""
+    cp = _tool()
+    band = [[[(30.0, 0.0), (34.0, 0.0), (34.0, 20.0), (30.0, 20.0), (30.0, 0.0)]]]
+    ue = _crossing_export(tmp_path, cp, monkeypatch, band)
+    man = json.loads((ue / "manifest.json").read_text())
+    bb = _square(ue / "meshes" / "T_zebra.glb", 31.0, 7.0, 36.0, 13.0, z=1.01)
+    man["assets"].append({"file": "meshes/T_zebra.glb", "asset": "T_zebra", "layer": 0, "kind": "crossing",
+                          "material": "road", "semantic": "RoadLine", "tile": [0, 0], "bbox_ue": bb})
+    (ue / "manifest.json").write_text(json.dumps(man))
+    cp.apply(ue, "NL", tmp_path / "m.xodr", log=lambda *_: None, tex_px=64, tiles=False)
+    man = json.loads((ue / "manifest.json").read_text())
+    red = [a for a in man["assets"] if a.get("cycle_crossing") and a["kind"] == "crossing"]
+    assert red and red[0]["texture"] == cp.KEY
+    v = gltf_to_model(read_glb(ue / red[0]["file"])["positions"])
+    assert v[:, 0].min() > 31.0 - 1e-6 and v[:, 0].max() < 34.0 + 1e-6
+    z = gltf_to_model(read_glb(ue / "meshes" / "T_zebra.glb")["positions"])
+    g = read_glb(ue / "meshes" / "T_zebra.glb")
+    c = z[g["faces"].astype(int)].mean(1)
+    assert len(c) and (c[:, 0] > 34.0 - 1e-6).all()                   # what is left of the zebra lies beside the band
+
+
 def test_a_kerb_across_the_band_drops_with_it(tmp_path, monkeypatch):
     """net80 (real74, 2026-12-23, EhvCentre j2227/j2179): a kerb along the road edge that crosses the band in one long
     face (no vertex on the band) is cut at the band's edge and lies flush across it; beyond the band it keeps its

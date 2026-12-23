@@ -134,6 +134,8 @@ def fetch_bgt(man: dict, cache: Path, log=print, timeout=120, functie: str = "fi
 
 
 CARRIAGEWAY_KINDS = ("drivable", "parking")
+CROSSING_PAINT_KINDS = CARRIAGEWAY_KINDS + ("crossing",)   # a zebra crossing's mesh over the band takes the
+                                                          # red too: left out it cut notches into it (j2179)
 
 # The footway beside a Dutch cycle path (cycle77, 2026-12-12): the ground beyond the red was plain grey, with no
 # edge between path and footway, so walkers seemed to share the path and a sign standing on the real verge looked
@@ -871,7 +873,7 @@ def apply(ue: Path, region: str = "NL", xodr=None, bgt=True, log=print, tex_px: 
         cross, band_all = cycle_crossings(polys, xodr)
         if cross is not None:
             paint = crossing_paint(cross, band_all, xodr)
-            got, m2 = _paint_pass(ue, man, paint, CARRIAGEWAY_KINDS, KEY, STYLE, "cx", log, {"cycle_crossing": True})
+            got, m2 = _paint_pass(ue, man, paint, CROSSING_PAINT_KINDS, KEY, STYLE, "cx", log, {"cycle_crossing": True})
             new_assets += got
             n_a, n_v = ramp_down(ue, man, cross, man["assets"] + new_assets, log, band=band_all)
             cross_report = {"crossings": len(_polygons(cross)), "m2": round(cross.area, 1),
