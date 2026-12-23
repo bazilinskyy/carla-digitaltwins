@@ -694,6 +694,9 @@ def static_mesh_subsystem():
     return _SMS[0]
 
 
+DISTANCE_FIELD_SCALE = 1.0     # StaticMesh LOD 0 distance field resolution scale of the twins' meshes (finish_mesh)
+
+
 def finish_mesh(mesh, mic, kind, nanite=True):
     """Material slot 0, Nanite (full-res fallback), complex-as-simple collision."""
     info = {}
@@ -720,19 +723,17 @@ def finish_mesh(mesh, mic, kind, nanite=True):
     else:
         mesh.set_editor_property("nanite_settings", ns)
         info["nanite"] = bool(mesh.get_editor_property("nanite_settings").get_editor_property("enabled"))
-    # Lumen: a twin tile is one huge merged Nanite mesh; with the default card budget (12)
-    # and default distance-field resolution the Lumen surface cache barely covers it, so
-    # shadow-side faces get no indirect light at all and render pitch black (the iter2/iter3
-    # captures). More cards + a denser mesh distance field give the software-Lumen path
-    # (r.Lumen.TraceMeshSDFs, see DefaultEngine.ini) something to work with.
-    # (StaticMesh.MaxLumenMeshCards is not exposed to editor Python in UE 5.8; the distance
-    # field bump below is what actually fixed the black faces.)
+    # Distance fields at the engine's own resolution. They were built 8 times denser until fps82 (2026-12-23), as
+    # software Lumen left the shade between buildings black without them. Hardware ray tracing with hit lighting
+    # lights that shade since shade79 (2026-12-21), and the dense fields only cost: about 5 s and 6 MB per building
+    # mesh at the first load or cook (DelftCentre: half an hour of all cores, 8 GB) and video memory while driving.
     if sms is not None:
         try:
             bsettings = sms.get_lod_build_settings(mesh, 0)
-            bsettings.set_editor_property("distance_field_resolution_scale", 8.0)
-            sms.set_lod_build_settings(mesh, 0, bsettings)
-            info["distance_field_scale"] = 8.0
+            if abs(bsettings.get_editor_property("distance_field_resolution_scale") - DISTANCE_FIELD_SCALE) > 1e-3:
+                bsettings.set_editor_property("distance_field_resolution_scale", DISTANCE_FIELD_SCALE)
+                sms.set_lod_build_settings(mesh, 0, bsettings)
+            info["distance_field_scale"] = DISTANCE_FIELD_SCALE
         except Exception as exc:
             warn("distance field scale: %s" % exc)
     # collision
