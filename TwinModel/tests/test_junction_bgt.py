@@ -108,6 +108,25 @@ def test_lanes_and_crossings_keep_their_surface(tmp_path, monkeypatch):
     assert left.buffer(1e-6).covers(box(20, 7, 40, 13)) and left.buffer(1e-6).covers(box(27, -10, 33, 30))
 
 
+def test_no_kerb_where_there_is_no_road_surface(tmp_path, monkeypatch):
+    """The junction outline reaches past the road mesh (HULL_PAD, a pavement beside it): an island of the BGT there gets
+    neither top nor kerb, and one half on the road gets its kerb round the half on the road only."""
+    from shapely.geometry import box
+    ue = _export(tmp_path)
+    reg = _bgt(monkeypatch)
+    _square(ue / "meshes/T_road.glb", 0, -20, 36, 40, 1.0, "road")       # the road ends at x = 36
+    junction_bgt.apply(ue, "NL", tmp_path / "m.xodr", log=lambda *_: None)
+    man = json.loads((ue / "manifest.json").read_text())
+    new = {a["junction_bgt"]: a for a in man["assets"] if a.get("junction_bgt")}
+    kv = gltf_to_model(read_glb(ue / new["kerb"]["file"])["positions"].astype(float))
+    assert 33.9 < kv[:, 0].min() and kv[:, 0].max() < 36.05
+    assert abs(_area(ue, new["island"]["file"]) - 8.0) < 0.3
+    reg["island"] = box(36.5, 14, 39.5, 18)                              # wholly beside the road
+    rep = junction_bgt.apply(ue, "NL", tmp_path / "m.xodr", log=lambda *_: None)
+    man = json.loads((ue / "manifest.json").read_text())
+    assert not {"island", "kerb"} & {a.get("junction_bgt") for a in man["assets"]} and "island" not in rep["planned_m2"]
+
+
 def test_a_rerun_and_restore_start_from_the_export(tmp_path, monkeypatch):
     ue = _export(tmp_path)
     _bgt(monkeypatch)

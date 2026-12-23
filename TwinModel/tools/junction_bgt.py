@@ -176,12 +176,36 @@ def protected(xodr: Path, man: dict, ue: Path):
     return hulls, shapely.union_all(keep), lanes
 
 
-def plan(man: dict, bgt: dict, hulls, keep, layer_ok=lambda a: a["layer"] == 0):
-    """{target: region} to change: inside a junction outline, beyond the carriageway (CW_TOL), outside ``keep``,
-    over a BGT part of that target, pieces of MIN_M2 or more."""
+def road_footprint(man: dict, ue: Path, hulls):
+    """The ground plan of the layer 0 road meshes (ROAD_KINDS) near the junction outlines: outside it there is no road
+    surface to change, and an island planned there would leave a kerb round nothing (a wall 0.12 m high on a pavement
+    or lawn beside the junction)."""
+    import shapely
+    shapely.prepare(hulls)
+    tris = []
+    for a in man["assets"]:
+        if a["kind"] not in ROAD_KINDS or a["layer"] != 0:
+            continue
+        g = read_glb(ue / a["file"])
+        f = g["faces"].astype(np.int64)
+        if not len(f):
+            continue
+        t = shapely.polygons(gltf_to_model(g["positions"].astype(float))[f][:, :, :2])
+        t = t[shapely.intersects(hulls, t) & (shapely.area(t) > 1e-6)]
+        if len(t):
+            tris.append(shapely.union_all(t, grid_size=0.001))
+    if not tris:
+        return shapely.Polygon()
+    return shapely.union_all(tris).buffer(0.01, join_style="mitre").buffer(-0.01, join_style="mitre")   # seams between triangles
+
+
+def plan(bgt: dict, hulls, keep, road=None):
+    """{target: region} to change: inside a junction outline and on road surface (``road``: road_footprint), beyond the
+    carriageway (CW_TOL), outside ``keep``, over a BGT part of that target, pieces of MIN_M2 or more."""
     import shapely
     cw = bgt.get("carriageway")
-    zone = hulls.difference(cw.buffer(CW_TOL)) if cw is not None else hulls
+    zone = hulls if road is None else hulls.intersection(road)
+    zone = zone.difference(cw.buffer(CW_TOL)) if cw is not None else zone
     zone = zone.difference(keep)
     out, claimed = {}, None
     for t in ("island", "footway", "ground"):        # an island over a verge is an island
@@ -259,7 +283,7 @@ def apply(ue: Path, region: str = "NL", xodr: Path | None = None, report_only: b
         return {"skipped": f"no BGT: {err}"}
     bgt = regions(man, parts, 0)
     hulls, keep, lanes = protected(Path(xodr), man, ue)
-    todo = plan(man, bgt, hulls, keep)
+    todo = plan(bgt, hulls, keep, road_footprint(man, ue, hulls))
     rep = {"region": "NL", "planned_m2": {t: round(g.area, 1) for t, g in todo.items()}}
     if report_only or not todo:
         log(f"junctions: {rep}")
