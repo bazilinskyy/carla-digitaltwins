@@ -36,7 +36,10 @@ the road they extend). Generic: no per-place numbers.
   the brick street ran to the water's edge with no edge stone. Along the top of every ``quay`` wall a stone coping
   (``COPING_W`` m inland, ``COPING_LIP`` m over the water, ``COPING_H`` m above the surface behind it and never
   under the wall's top; the kerb stone material, ``quay_coping``) now caps it, except where a building stands on the wall. BGT draws the wall's
-  top as a ``kademuur`` strip about 0.5 m wide between the parking strip and the water.
+  top as a ``kademuur`` strip about 0.5 m wide between the parking strip and the water. Nor where a street or path
+  goes on over the water side (a bridge, a culvert, a ramp: a paved surface ``COPING_OPEN`` m beyond the wall, no
+  lower than its top less ``COPING_DROP``): ZurichHB's round-82 bake had copings standing 0.07-0.7 m across 25 lane
+  crossings of bridges over the Limmat and the Schanzengraben (surface_check walls 17 -> 42).
 * No patch lies on steps (OSM flights and their landings, tools/osm_detail.py): their footprint is no gap.
 * Stray kerb faces: a kerb face (curb or riser) standing between two surfaces at the same height and sticking up
   out of them is removed. Such a face is the old end of a surface that something later joined on (a road's end
@@ -106,6 +109,9 @@ COPING_W = 0.4         # m the quay coping reaches inland from the wall's face (
 COPING_LIP = 0.04      # m it overhangs the water
 COPING_H = 0.08        # m its top stands over the surface behind it
 COPING_DOWN = 0.15     # m its faces reach below the surface behind it and the wall's top
+COPING_OPEN = 0.5      # m beyond the wall's face where a paved surface means the street goes on (a bridge): no coping
+COPING_DROP = 0.3      # m: a surface lower than the wall's top by more than this is the water side's (no bridge)
+COPING_PIECE = 1.0     # m: wall tops are capped in pieces this long at most, so a bridge's mouth is left open alone
 PROVENANCE = "inferred: surface gap closed with the neighbouring surface (tools/surface_gaps.py)"
 
 
@@ -769,12 +775,26 @@ def quay_coping(ue: Path, man: dict, log=print) -> dict:
               if tpoly[int(q)].intersects(pt)]
         return max(zs) if zs else z_wall
 
-    curb = next((a for a in man["assets"] if a["kind"] == "curb" and not a.get("gap_fill")), None)
-    groups, length = {}, 0.0
+    def goes_on(a, b, n):
+        """A paved surface over the water side of this piece of wall, about as high as its top: a bridge."""
+        pt = shapely.Point(*((a[:2] + b[:2]) / 2 + n * COPING_OPEN))
+        lo = min(a[2], b[2]) - COPING_DROP
+        return any(COVER[kind[flat[int(q)]]] in FILL and _plane_z(tris[flat[int(q)]], pt.x, pt.y) >= lo
+                   for q in (tree.query(pt) if tree is not None else []) if tpoly[int(q)].intersects(pt))
+
+    pieces = []
     for a, b, n in segs:
+        k = max(1, int(np.ceil(float(np.hypot(*(b[:2] - a[:2]))) / COPING_PIECE)))
+        pieces += [(a + (b - a) * i / k, a + (b - a) * (i + 1) / k, n) for i in range(k)]
+    curb = next((a for a in man["assets"] if a["kind"] == "curb" and not a.get("gap_fill")), None)
+    groups, length, open_m = {}, 0.0, 0.0
+    for a, b, n in pieces:
         d = b[:2] - a[:2]
         L = float(np.hypot(*d))
         if L < 1e-3:
+            continue
+        if goes_on(a, b, n):
+            open_m += L
             continue
         ins = -n * COPING_W
         za = behind_z(*(a[:2] + ins - n * 0.15), a[2])
@@ -835,8 +855,9 @@ def quay_coping(ue: Path, man: dict, log=print) -> dict:
         e.setdefault("semantic", "SideWalk")
         new.append(e)
     man["assets"].extend(new)
-    log(f"quay coping: {length:.0f} m of quay wall capped in {len(new)} assets")
-    return {"m": round(length, 1), "assets": len(new)}
+    log(f"quay coping: {length:.0f} m of quay wall capped in {len(new)} assets ({open_m:.0f} m left open where a street "
+        f"goes on over it)")
+    return {"m": round(length, 1), "assets": len(new), "open_m": round(open_m, 1)}
 
 
 def remove(ue: Path, man: dict) -> int:
