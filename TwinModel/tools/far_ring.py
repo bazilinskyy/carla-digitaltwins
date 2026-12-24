@@ -286,6 +286,24 @@ def attribution(name: str, providers: list, extra_lines=()) -> str:
 
 # --------------------------------------------------------------------------- main
 
+def terrain_shift(args, ue_dir) -> float:
+    """Metres added to the ring's DEM layers (not to the sea): --terrain-shift, else, for a twin built on its own
+    height file, the offset its build found between the file and the DEM chain round it (report.json
+    elevation.height_file.fallback_offset_m; HelsinkiSenate: the global tiles stand ~24 m above the city's
+    terrain model), so the ring meets the twin's ground instead of rising 24 m beside it."""
+    if getattr(args, "terrain_shift", None) is not None:
+        return float(args.terrain_shift)
+    if ue_dir is None:
+        return 0.0
+    try:
+        rep = json.loads((Path(ue_dir).parent / "report.json").read_text())
+    except (OSError, ValueError):
+        return 0.0
+    el = rep.get("elevation") or (rep.get("build") or {}).get("elevation") or {}
+    off = (el.get("height_file") or {}).get("fallback_offset_m") if isinstance(el, dict) else None
+    return float(off) if off else 0.0
+
+
 def build(args) -> int:
     t0 = time.time()
     logging.basicConfig(level=logging.INFO, format="[far_ring] %(name)s: %(message)s")
@@ -362,8 +380,9 @@ def build(args) -> int:
     dem_mid = fd.dem_layer(frame, mid_box, 60.0, iso2, cache, coarse=dem_apron)
     dem_near = fd.dem_layer(frame, near_box, 15.0, iso2, cache, coarse=dem_mid)
     layers = [l for l in (dem_near, dem_mid, dem_apron, dem_horizon) if l is not None]
-    if args.z_offset:
-        layers = [fr.Layer(l.z + args.z_offset, l.x0, l.y1, l.res, l.name) for l in layers]
+    shift = terrain_shift(args, ue_dir)
+    if args.z_offset or shift:
+        layers = [fr.Layer(l.z + args.z_offset + shift, l.x0, l.y1, l.res, l.name) for l in layers]
     seam_default = float(np.median(twin_pts[:, 2])) if twin_pts is not None and len(twin_pts) else args.seam_z
     dem = fr.Layers(layers, blend_m=1000.0, default=seam_default if seam_default is not None else 0.0)
     dem_providers = []
@@ -594,7 +613,7 @@ def build(args) -> int:
         tris[a_["kind"]] = tris.get(a_["kind"], 0) + a_["triangles"]
     tex_mb = sum(t["px"] ** 2 for t in tex.values()) * 0.5 * 4 / 3 / 1e6     # BC1 with mips
     rec = {"schema": "twinmodel-farring/1", "name": name, "origin": {"lat": origin[0], "lon": origin[1]},
-           "geo_reference": frame.proj4, "z_offset": args.z_offset, "country": iso2, "spec": spec.as_dict(),
+           "geo_reference": frame.proj4, "z_offset": args.z_offset, "terrain_shift": shift, "country": iso2, "spec": spec.as_dict(),
            "regions": [{"key": rg.key, "kind": rg.kind, "assign": [round(v, 2) for v in rg.assign],
                         "tex": [round(v, 2) for v in rg.tex], "px": rg.px} for rg in regs],
            "assets": assets, "textures": tex, "haze": haze, "providers": providers,
@@ -654,6 +673,8 @@ def main(argv=None) -> int:
                     help="model xy = projected xy - offset (OpenDRIVE header <offset>)")
     ap.add_argument("--z-offset", type=float, default=0.0,
                     help="added to the terrain heights (a map whose heights are relative to a base: minus the base)")
+    ap.add_argument("--terrain-shift", type=float, default=None,
+                    help="metres added to the DEM layers only (default: the twin's height-file offset, else 0)")
     ap.add_argument("--country", help="ISO alpha-2 (default: the export's)")
     ap.add_argument("--radius-km", type=float, default=20.0)
     ap.add_argument("--apron-km", type=float, default=60.0, help="end of the apron photo")

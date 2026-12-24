@@ -352,3 +352,20 @@ def test_canopy_looks_are_autumn_and_bare_colours_of_the_same_woods(tmp_path):
                     assets, look="autumn")
     tool.write_part(tmp_path, "X_FR_ground_n0", part, "fr_n0", "farring_ground", "fr_n0", assets)
     assert assets[0]["look"] == "autumn" and "look" not in assets[1]
+
+
+def test_the_ring_takes_the_twins_height_file_offset(tmp_path):
+    """HelsinkiSenate on the city's terrain model (net80 2026-12-24): the global tiles round it stand ~24 m higher;
+    the ring's DEM layers take the offset the build found (report.json), --terrain-shift overrides, the sea does not move."""
+    from types import SimpleNamespace
+    spec = importlib.util.spec_from_file_location("far_ring_tool", Path(__file__).parents[1] / "tools" / "far_ring.py")
+    tool = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tool)
+    ue = tmp_path / "ue"
+    ue.mkdir()
+    assert tool.terrain_shift(SimpleNamespace(terrain_shift=None), ue) == 0.0          # no report: no shift
+    (tmp_path / "report.json").write_text(json.dumps({"elevation": {"source": "geotiff", "height_file": {
+        "file": "t.tif", "credit": "x", "fallback": "aws_terrain", "fallback_offset_m": -23.9}}}))
+    assert tool.terrain_shift(SimpleNamespace(terrain_shift=None), ue) == -23.9
+    assert tool.terrain_shift(SimpleNamespace(terrain_shift=1.5), ue) == 1.5
+    assert tool.terrain_shift(SimpleNamespace(terrain_shift=None), None) == 0.0
