@@ -252,3 +252,36 @@ def test_open_ground_between_two_plates_stays_where_it_was(tmp_path):
     for y in np.linspace(4.5, 19.5, 16):
         assert slab_lower._tri_z_top(gt, tree, np.array([[10.0, y]]))[0] == pytest.approx(-0.35, abs=1e-3)
     assert ue._tri_z_min(gt, tree, np.array([[5.0, 2.0]]))[0] < -2.0          # under the road it went down
+
+
+def test_a_wall_standing_above_the_old_slab_keeps_its_opening(tmp_path):
+    """A plate edge whose wall ends 3 m above the old slab (an opening there before any lowering): the slab goes
+    down under the road beside it, but the wall is not taken down to it and gets no strip, else it becomes a
+    3 m block (ZurichHB spot 5, net80 2026-12-24)."""
+    import json, sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+    import slab_lower
+    u = tmp_path / "ue"
+    (u / "meshes").mkdir(parents=True)
+    v = np.array([[0, 0, -0.35], [20, 0, -0.35], [20, 20, -0.35], [0, 20, -0.35]], float)
+    f = np.array([[0, 1, 2], [0, 2, 3]])
+    b1 = ue.write_glb(u / "meshes/gp.glb", "gp", v, np.tile([0, 0, 1.0], (4, 1)), v[:, :2] / 10, f, "groundplane")
+    rv = np.array([[0, 0, -2.0], [20, 0, -2.0], [20, 11.5, -2.0], [0, 11.5, -2.0]], float)
+    b2 = ue.write_glb(u / "meshes/road.glb", "road", rv, np.tile([0, 0, 1.0], (4, 1)), rv[:, :2], f, "drivable")
+    pv = np.array([[0, 12, 3.5], [20, 12, 3.5], [20, 20, 3.5], [0, 20, 3.5]], float)
+    b3 = ue.write_glb(u / "meshes/plate.glb", "plate", pv, np.tile([0, 0, 1.0], (4, 1)), pv[:, :2], f, "ground")
+    sv = np.array([[0, 12, 3.5], [20, 12, 3.5], [20, 12, 2.85], [0, 12, 2.85]], float)     # 3.2 m above the slab
+    b4 = ue.write_glb(u / "meshes/riser.glb", "riser", sv, np.tile([0, -1.0, 0], (4, 1)),
+                      np.array([[0, 0.85], [20, 0.85], [20, 0.994], [0, 0.994]]), f, "riser")
+    man = {"name": "T", "assets": [
+        dict(kind="groundplane", asset="gp", file="meshes/gp.glb", layer=0, tile=[0, 0], bbox_ue=b1),
+        dict(kind="drivable", asset="road", file="meshes/road.glb", layer=0, tile=[0, 0], bbox_ue=b2),
+        dict(kind="ground", asset="plate", file="meshes/plate.glb", layer=0, tile=[0, 0], bbox_ue=b3),
+        dict(kind="riser", asset="riser", file="meshes/riser.glb", layer=0, tile=[0, 0], bbox_ue=b4)]}
+    (u / "manifest.json").write_text(json.dumps(man))
+    res = slab_lower.apply(u)
+    assert res["stats"]["slab_vertices_lowered"] > 0
+    g = ue.read_glb(u / "meshes/riser.glb")
+    w = ue.gltf_to_model(g["positions"].astype(float))
+    assert len(g["faces"]) == 2 and w[:, 2].min() == pytest.approx(2.85, abs=1e-4)

@@ -108,6 +108,7 @@ class _NoDatum:
 
 UNDER_SKIRT_STEP_M = 0.25   # m between the points where a wall's lower edge is checked against the lowered slab
 UNDER_SKIRT_PIECE_M = 1.0   # m: the strip under a wall goes down in pieces this long, each to its own lowest point
+WALL_ON_SLAB_M = 0.05      # m: a wall's lower end at most this far above the old slab stood on it
 GAP_REPORT_M = 0.1          # m: an opening under a wall deeper than this counts in the report
 
 
@@ -323,6 +324,9 @@ def plan(ue: Path, man: dict, log=print) -> dict:
         np.maximum.at(hi, inv, v[:, 2])
         bottom = (v[:, 2] <= lo[inv] + 1e-4) & (hi[inv] > lo[inv] + 0.02)
         ok = bottom & np.isfinite(zo) & np.isfinite(zn) & (zn < zo - LOWER_MIN_M)
+        # only lower ends that reached the old slab follow it down: a wall that stood above it (a plate edge over open
+        # ground) keeps its opening as it was; taken down to the slab it became a 6-8 m block (ZurichHB spot 5)
+        ok &= v[:, 2] <= zo + WALL_ON_SLAB_M
         tgt = zn - SKIRT_INTO_SLAB_M
         ok &= v[:, 2] > tgt + LOWER_MIN_M
         f = g["faces"].astype(np.int64)
@@ -335,6 +339,10 @@ def plan(ue: Path, man: dict, log=print) -> dict:
         # strips only where one would see under the wall: against the ground as seen (caps over the lowered slab);
         # against the bare lowered slab they hung 4-5 m walls over ZurichHB's roads (spot 5, net80 12-24)
         ge = _edge_gaps(v, edges, vis_t, tvis, top=True)
+        # ... and strips only where the lowering opened the gap: where the edge stood above the old slab already the
+        # opening was there before the swap and stays (a strip there is the same block)
+        ge = [(s_, p_, z_, np.where(z_ <= _tri_z_min(old_t, to, p_) + WALL_ON_SLAB_M, zs_, np.nan))
+              for (s_, p_, z_, zs_) in ge]
         gaps_new += _edge_gaps(v, edges, new_t, tn, cover=cover)
         uv, nrm = g["uvs"].astype(float), gltf_to_model(g["normals"].astype(float))
         strip = _under_skirt(v, f, uv, nrm, edges, ge)
