@@ -1028,8 +1028,11 @@ def _build_pipeline(args: argparse.Namespace, osm, bbox, frame: LocalFrame, out:
             model.elevation = Elevation.from_npz(Path(args.dem_file))
         else:
             from .ingest.elevation import fetch_dem
+            dem_sources = tuple(P.sources.dem)
+            if getattr(args, 'dem_geotiff', None):      # the twin's own height file first, the chain fills around it
+                dem_sources = (f"geotiff:{Path(args.dem_geotiff).resolve()}",) + dem_sources
             model.elevation = _call_with_sources(fetch_dem, frame, bbox, cache_dir=cache,
-                                                 sources=P.sources.dem)
+                                                 sources=dem_sources)
             if model.elevation is None:
                 build_meta["notes"].append("dem: no source reachable, z=0")
         model.metadata["elevation"] = _json_safe(apply_elevation(model))
@@ -1371,6 +1374,8 @@ def _build_parser() -> argparse.ArgumentParser:
     b.add_argument("--no-imagery", action="store_true")
     b.add_argument("--no-dem", action="store_true")
     b.add_argument('--dem-file', help='Pinned elevation NPZ; bypass DEM acquisition')
+    b.add_argument('--dem-geotiff', help='The twin\'s own height file (GeoTIFF, any CRS; credit from SOURCE.txt '
+                   'beside it); the profile\'s DEM chain fills and blends in where it does not cover')
     b.add_argument('--imagery-file', help='Pinned local-frame imagery GeoTIFF; bypass acquisition')
     b.add_argument("--no-refine", action="store_true")
     b.add_argument("--no-street-areas", action="store_true",

@@ -554,9 +554,17 @@ which can be baked later on a machine that has one. Paths can also come from `TW
 | BE | Digitaal Vlaanderen orthophoto 25 cm, Flanders only (Modellicentie Gratis Hergebruik) | global | Overture |
 | CH | swisstopo SWISSIMAGE 10 cm | swisstopo swissALTI3D 0.5 m | Overture |
 | US | NYS orthos 15 cm in New York State, else USDA NAIP 60 cm (public domain) | USGS 3DEP 1 m (public domain) | NYC 3D model in NYC, else Overture |
-| FI | City of Helsinki 5 cm in Helsinki, else the National Land Survey (MML) 0.5 m through the keyless kartat.kapsi.fi mirror (CC BY 4.0; MML's own service needs a key) | global | Overture |
+| FI | City of Helsinki 5 cm in Helsinki, else the National Land Survey (MML) 0.5 m through the keyless kartat.kapsi.fi mirror (CC BY 4.0; MML's own service needs a key) | global; HelsinkiSenate: City of Helsinki 1 m terrain model (below) | Overture |
 | JP | GSI seamless photo (GSI terms, CC BY 4.0 compatible) | GSI DEM 5 m | PLATEAU LoD 2 with its own photo textures (listed wards), else Overture |
 | elsewhere | none: CARLA's ground materials, plain roofs | AWS Terrain Tiles, Copernicus GLO-30 | Overture Maps (ODbL / CDLA Permissive 2.0), else OSM |
+
+A twin can bring its own terrain file: `--dem-geotiff FILE` (a GeoTIFF in any CRS) goes before the country's chain.
+Where the file does not cover the grid, the chain fills in, shifted by its median difference to the file near the
+file's edge and blended in over 200 m, so the two meet without a step. The credit line of `SOURCE.txt` beside the
+file goes into the build report and the twin's ATTRIBUTION. HelsinkiSenate uses the City of Helsinki's terrain model
+2021, 1 m (WCS coverage `avoindata:Korkeusmalli_2021_1m`, N2000 heights). Credit: (c) City of Helsinki, City Survey
+Services, CC BY 4.0. The global tiles there stand about 24 m above it at the streets and still carry buildings and
+trees.
 
 There is no openly licensed global aerial photo at street scale (ESRI, Google and Bing imagery may not be used;
 Sentinel-2's 10 m pixels are too coarse for a street), so outside these countries the ground keeps CARLA's

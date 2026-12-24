@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import datetime as _dt
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Optional
 
 # ISO 3166-1 alpha-2 of the countries that drive on the left (the same list as coupled-carla's map maker)
@@ -224,6 +225,8 @@ SOURCES = {
 
 
 def source_line(name: str) -> str:
+    if name.startswith("credit:"):              # a credit line as its provider asks for it (local height files)
+        return f"- Terrain heights: {name[len('credit:'):]}."
     what, lic, url = SOURCES.get(name, (name, "see the provider", ""))
     return f"- {what}. Licence: {lic}." + (f" {url}" if url else "")
 
@@ -238,7 +241,13 @@ def used_sources(report: Optional[dict], manifest: Optional[dict]) -> list:
         used.append(img["source"])
     el = (rep.get("elevation") or (b or {}).get("elevation") or {})
     if isinstance(el, dict) and el.get("source"):
-        used.append(el["source"])
+        hf = el.get("height_file") or {}
+        if el["source"] == "geotiff":           # a twin's own height file: its credit, as SOURCE.txt gives it
+            used.append("credit:" + (hf.get("credit") or Path(hf.get("file") or "height file").name))
+            if hf.get("fallback"):
+                used.append(hf["fallback"])
+        else:
+            used.append(el["source"])
     sa = (b or {}).get("street_areas") or {}
     if sa.get("source") in SOURCES:          # twinmodel.ingest.street_areas (the lane graph's canyon leftovers)
         used.append(sa["source"])

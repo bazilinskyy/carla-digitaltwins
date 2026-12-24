@@ -39,6 +39,13 @@ Sources are tried in order; the first that yields a raster wins. Every source de
    national lidar in some countries, SRTM elsewhere), smoothed over 4 px (SRTM is a surface model).
 10. ``None`` -> pipeline uses z = 0.
 
+A twin may also name its own height file: ``geotiff:<path>`` as the first entry of the chain (the CLI's
+``--dem-geotiff``). The file (any CRS, heights as they are) is warped onto the grid; where it does not cover
+the grid the rest of the chain fills in, shifted by its median difference to the file in a GEOTIFF_RING_M
+band inside the file's edge and blended over GEOTIFF_BLEND_M (a global DEM that stands 24 m off, as
+aws_terrain does north of 60 N, then meets the file without a step). The credit comes from ``SOURCE.txt``
+beside the file (its ``licence: ... Credit: ...`` line), and goes into the twin's report and ATTRIBUTION.
+
 Each provider is skipped without a request where ``twinmodel.regions.COVERAGE`` says it has no data.
 
 ``fetch_dem(..., sources=(...))`` walks the chain in the given order (the profile's
@@ -554,9 +561,69 @@ PROVIDERS = {
     "aws_terrain": lambda frame, bbox, grid, spacing: _aws_terrain(frame, bbox, grid),
 }
 
-def _cache_path(cache_dir: Path, bbox_swne, res: float) -> Path:
+def _cache_path(cache_dir: Path, bbox_swne, res: float, tag: str = "") -> Path:
     s, w, n, e = bbox_swne
-    return cache_dir / f"dem_{s:.5f}_{w:.5f}_{n:.5f}_{e:.5f}_{res:g}m.npz"
+    return cache_dir / f"dem_{s:.5f}_{w:.5f}_{n:.5f}_{e:.5f}_{res:g}m{tag}.npz"
+
+
+# --------------------------------------------------------------------------- a twin's own height file
+
+GEOTIFF_PREFIX = "geotiff:"
+GEOTIFF_RING_M = 60.0      # the fallback's offset to the file: median over the file's cells this close to its edge
+GEOTIFF_BLEND_M = 200.0    # outside the file's cover the (shifted) fallback takes over across this band
+
+
+def geotiff_credit(path: Path | str) -> str:
+    """The credit line of a height file, from ``SOURCE.txt`` beside it (``licence: CC BY 4.0. Credit: ...``,
+    or a ``credit:`` line); '' when there is none."""
+    src = Path(path).with_name("SOURCE.txt")
+    if not src.exists():
+        return ""
+    for line in src.read_text(errors="replace").splitlines():
+        k, _, v = line.partition(":")
+        k, v = k.strip().lower(), v.strip()
+        if k == "credit" and v:
+            return v
+        if k == "licence" and "credit:" in v.lower():
+            return v[v.lower().index("credit:") + len("credit:"):].strip()
+    return ""
+
+
+def geotiff_elevation(frame: LocalFrame, grid, path: Path | str, fallback=None):
+    """(Elevation, info) of a local GeoTIFF on ``grid``, or None. ``fallback()`` gives an Elevation on the same
+    grid for the cells the file does not cover (see the module notes); without one the file's edge is extended."""
+    import rasterio
+    from scipy import ndimage
+    x0, y0, width, height, transform = grid
+    with rasterio.open(path) as ds:
+        arr = ds.read(1).astype("float64")
+        if ds.nodata is not None:
+            arr[arr == ds.nodata] = np.nan
+        arr[np.abs(arr) > 1e4] = np.nan
+        z = _reproject_to_grid(arr, ds.transform, ds.crs, np.nan, transform, frame.crs, width, height)
+    z = z.astype("float64")
+    have = np.isfinite(z)
+    if not have.any():
+        log.warning("elevation: %s does not cover the grid", path)
+        return None
+    info = {"file": str(path), "cover_pct": round(100.0 * have.mean(), 2), "credit": geotiff_credit(path)}
+    if not have.all():
+        out_m = ndimage.distance_transform_edt(~have) * transform.a
+        ext = _fill_nan(z)
+        fb = fallback() if fallback is not None else None
+        if fb is not None and fb.z.shape == z.shape:
+            fz = np.ascontiguousarray(fb.z[::-1])
+            ring = have & (ndimage.distance_transform_edt(have) * transform.a <= GEOTIFF_RING_M) & np.isfinite(fz)
+            off = float(np.median(z[ring] - fz[ring])) if ring.any() else 0.0
+            w = np.clip(out_m / GEOTIFF_BLEND_M, 0.0, 1.0)
+            w = w * w * (3.0 - 2.0 * w)
+            z = np.where(have, z, (1.0 - w) * ext + w * (fz + off))
+            info.update({"fallback": fb.source, "fallback_offset_m": round(off, 2),
+                         "blend_m": GEOTIFF_BLEND_M})
+        else:
+            z = ext
+            info["fallback"] = None
+    return _elevation_from_north_up(z, x0, y0, transform.a, f"local GeoTIFF {Path(path).name}"), info
 
 
 def fetch_dem(frame: LocalFrame, bbox_swne: tuple[float, float, float, float],
@@ -573,9 +640,20 @@ def fetch_dem(frame: LocalFrame, bbox_swne: tuple[float, float, float, float],
     """
     cache_dir = Path(cache_dir)
     cpath = _cache_path(cache_dir, bbox_swne, resolution)
+    want_file = bool(sources) and str(list(sources)[0]).startswith(GEOTIFF_PREFIX)
+    info_path = cpath.with_name(cpath.name + ".heightfile.json")
     if use_cache and cpath.exists():
         try:
             el = Elevation.from_npz(cpath)
+            # a twin's height file and the plain chain share the cache file the later steps read
+            # (realbuildings); a plain grid does not answer a height-file request, nor the other way round
+            if want_file != (el.source == "geotiff"):
+                raise ValueError("cached grid is from %s" % el.source)
+            if want_file:
+                import json as _json
+                el.info = _json.loads(info_path.read_text())
+                if el.info.get("file") != str(list(sources)[0])[len(GEOTIFF_PREFIX):]:
+                    raise ValueError("cached grid is from another height file")
             log.info("dem cache hit %s (%s)", cpath, el.source)
             return el
         except Exception as exc:
@@ -587,7 +665,31 @@ def fetch_dem(frame: LocalFrame, bbox_swne: tuple[float, float, float, float],
         log.warning("elevation: could not build model grid (%s)", exc)
         return None
 
-    order = DEFAULT_SOURCES if sources is None else sources
+    order = list(DEFAULT_SOURCES if sources is None else sources)
+    if order and str(order[0]).startswith(GEOTIFF_PREFIX):
+        path = Path(str(order[0])[len(GEOTIFF_PREFIX):])
+        rest = order[1:]
+        fb = lambda: fetch_dem(frame, bbox_swne, cache_dir, resolution, sample_spacing, pad_m, rest, False)
+        try:
+            got = geotiff_elevation(frame, grid, path, fb if rest else None)
+        except Exception as exc:
+            log.warning("elevation: height file %s failed: %s", path, exc)
+            got = None
+        if got is not None and np.isfinite(got[0].z).all():
+            el, info = got
+            el.detail = el.source
+            el.source = "geotiff"
+            el.info = info
+            log.info("elevation: using %s (%s)", path, info)
+            try:
+                import json as _json
+                cache_dir.mkdir(parents=True, exist_ok=True)
+                el.to_npz(cpath)                  # over the fallback's grid: the later steps read this one
+                info_path.write_text(_json.dumps(info))
+            except Exception as exc:
+                log.warning("elevation: could not cache %s (%s)", cpath, exc)
+            return el
+        order = rest
     for name in order:
         fn = PROVIDERS.get(name)
         if fn is None:
@@ -634,7 +736,8 @@ def plane_fit(el: Elevation) -> dict:
     az = float((np.degrees(np.arctan2(a, b)) + 360) % 360)  # atan2(east, north)
     return {"z_min": float(el.z.min()), "z_max": float(el.z.max()), "z_mean": float(el.z.mean()),
             "slope_pct": 100 * slope, "uphill_azimuth_deg": az,
-            "uphill_toward": _compass(az), "source": el.source}
+            "uphill_toward": _compass(az), "source": el.source,
+            **({"height_file": el.info} if getattr(el, "info", None) else {})}
 
 
 def _compass(az: float) -> str:
