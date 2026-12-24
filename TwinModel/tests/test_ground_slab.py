@@ -1,5 +1,6 @@
 """twinmodel.export.ue.slab_heights: the ground slab stays under the roads between its 20 m grid points."""
 import numpy as np
+import pytest
 
 from twinmodel.export import ue
 
@@ -202,15 +203,52 @@ def test_slab_lower_closes_the_slit_under_a_long_wall(tmp_path):
     res = slab_lower.apply(u)
     st = res["stats"]
     assert st["wall_gaps_lowered_without_strips"]["wall_gap_m"] > 1.0      # the slab sank under the wall's middle
-    assert st["under_wall_strips"] > 0 and st["wall_gaps_after"]["wall_gap_m"] == 0
-    g = ue.read_glb(u / "meshes/riser.glb")
-    w = ue.gltf_to_model(g["positions"].astype(float))
+    assert st["wall_gaps_seen_after"]["wall_gap_m"] == 0 and st["open_ground_caps_m2"] > 0
     gp = ue.read_glb(u / "meshes/gp.glb")
     gv = ue.gltf_to_model(gp["positions"].astype(float))
-    slab = ue.RoadMeshZ(gv[gp["faces"].astype(np.int64)])
-    # along the wall the lowest wall point at each x is under the slab there
+    gt = gv[gp["faces"].astype(np.int64)]
+    tree = ue.shapely.STRtree(ue.shapely.polygons(gt[:, :, :2]))
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+    # the open ground beside the wall is seen where it was (caps at the old height), under the road the slab is down
     for x in np.linspace(0.5, 19.5, 39):
-        zs = ue._tri_z_min(slab.tris, slab.tree, np.array([[x, 6.5]]))[0]
-        near = np.abs(w[:, 0] - x) <= 0.51
-        assert w[near, 2].min() <= zs + 1e-6
-    assert np.all((g["uvs"][:, 1] >= 0.85 - 1e-6) & (g["uvs"][:, 1] <= 0.994 + 1e-6))   # on the stone band
+        assert slab_lower._tri_z_top(gt, tree, np.array([[x, 6.0]]))[0] == pytest.approx(-0.35, abs=1e-3)
+    zr_mid = ue._tri_z_min(gt, tree, np.array([[10.0, 9.5]]))[0]
+    assert zr_mid <= -1.2 - 0.3 + 1e-3                                      # under the road's sag
+
+
+def test_open_ground_between_two_plates_stays_where_it_was(tmp_path):
+    """Two lawn plates 0.4 m apart beside a road that dips 2 m: the slab goes down under the road and the
+    plates, but the strip of open ground between the plates is seen at the old height, not as a dark slit
+    (ZurichHB pose 3, net80 2026-12-24)."""
+    import json, sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+    import slab_lower
+    u = tmp_path / "ue"
+    (u / "meshes").mkdir(parents=True)
+    v = np.array([[0, 0, -0.35], [20, 0, -0.35], [20, 20, -0.35], [0, 20, -0.35]], float)
+    f = np.array([[0, 1, 2], [0, 2, 3]])
+    b1 = ue.write_glb(u / "meshes/gp.glb", "gp", v, np.tile([0, 0, 1.0], (4, 1)), v[:, :2] / 10, f, "groundplane")
+    rv = np.array([[0, 0, -2.0], [20, 0, -2.0], [20, 4, -2.0], [0, 4, -2.0]], float)
+    b2 = ue.write_glb(u / "meshes/road.glb", "road", rv, np.tile([0, 0, 1.0], (4, 1)), rv[:, :2], f, "drivable")
+    def plate(x0, x1):
+        pv = np.array([[x0, 4, 0.1], [x1, 4, 0.1], [x1, 20, 0.1], [x0, 20, 0.1]], float)
+        return pv
+    p1, p2 = plate(0, 9.8), plate(10.2, 20)
+    b3 = ue.write_glb(u / "meshes/l1.glb", "l1", p1, np.tile([0, 0, 1.0], (4, 1)), p1[:, :2], f, "ground")
+    b4 = ue.write_glb(u / "meshes/l2.glb", "l2", p2, np.tile([0, 0, 1.0], (4, 1)), p2[:, :2], f, "ground")
+    man = {"name": "T", "assets": [
+        dict(kind="groundplane", asset="gp", file="meshes/gp.glb", layer=0, tile=[0, 0], bbox_ue=b1),
+        dict(kind="drivable", asset="road", file="meshes/road.glb", layer=0, tile=[0, 0], bbox_ue=b2),
+        dict(kind="ground", asset="l1", file="meshes/l1.glb", layer=0, tile=[0, 0], bbox_ue=b3),
+        dict(kind="ground", asset="l2", file="meshes/l2.glb", layer=0, tile=[0, 0], bbox_ue=b4)]}
+    (u / "manifest.json").write_text(json.dumps(man))
+    st = slab_lower.apply(u)["stats"]
+    assert st["slab_vertices_lowered"] > 0 and st["open_ground_caps_m2"] > 0
+    gp = ue.read_glb(u / "meshes/gp.glb")
+    gv = ue.gltf_to_model(gp["positions"].astype(float))
+    gt = gv[gp["faces"].astype(np.int64)]
+    tree = ue.shapely.STRtree(ue.shapely.polygons(gt[:, :, :2]))
+    for y in np.linspace(4.5, 19.5, 16):
+        assert slab_lower._tri_z_top(gt, tree, np.array([[10.0, y]]))[0] == pytest.approx(-0.35, abs=1e-3)
+    assert ue._tri_z_min(gt, tree, np.array([[5.0, 2.0]]))[0] < -2.0          # under the road it went down

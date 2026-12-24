@@ -721,6 +721,50 @@ def _on_slab(z, floor, x, y):
     return out if np.ndim(z) else float(out[0])
 
 
+SLAB_CAP_MIN_M2 = 0.002   # m2: open pieces smaller than this between the surfaces are float noise along shared edges
+SLAB_CAP_MIN_DROP_M = 0.01  # m: a slab triangle whose vertices all moved less than this needs no cap
+
+
+def slab_open_caps(xy: np.ndarray, faces: np.ndarray, z_old: np.ndarray, z_new: np.ndarray, polys, tree):
+    """Where the lowered slab is open ground (no layer-0 surface over it) one keeps seeing it where it was: caps
+    at the old height over the open part of every slab triangle that went down. Between two lawn plates the
+    lowered slab sank 1-6 m and showed as a long dark slit from above (ZurichHB, net80 2026-12-24); under the
+    surfaces the slab stays lowered. ``polys``/``tree``: the surfaces' triangles (shapely) and their STRtree.
+    -> (v (n, 3), f (m, 3), source triangle per vertex (n,), barycentric weights (n, 3)) or None."""
+    from shapely.ops import unary_union
+    moved = (np.asarray(z_old) - np.asarray(z_new)) > SLAB_CAP_MIN_DROP_M
+    cv, cf, cs, cw, off = [], [], [], [], 0
+    for k in np.where(moved[faces].any(axis=1))[0]:
+        t2 = xy[faces[k]]
+        tp = Polygon(t2)
+        if tp.area < 1e-6:
+            continue
+        hit = tree.query(tp, predicate="intersects") if tree is not None else []
+        open_ = tp.difference(unary_union(polys[hit]).buffer(0.002)) if len(hit) else tp
+        if open_.is_empty or open_.area < SLAB_CAP_MIN_M2:
+            continue
+        A, B, C = t2
+        den = (B[0] - A[0]) * (C[1] - A[1]) - (C[0] - A[0]) * (B[1] - A[1])
+        zt = np.asarray(z_old)[faces[k]]
+        for g in getattr(open_, "geoms", [open_]):
+            if g.geom_type != "Polygon" or g.area < SLAB_CAP_MIN_M2:
+                continue
+            pv, pf = triangulate_polygon(g)
+            if not len(pf):
+                continue
+            l1 = ((pv[:, 0] - A[0]) * (C[1] - A[1]) - (C[0] - A[0]) * (pv[:, 1] - A[1])) / den
+            l2 = ((B[0] - A[0]) * (pv[:, 1] - A[1]) - (pv[:, 0] - A[0]) * (B[1] - A[1])) / den
+            w = np.column_stack([1 - l1 - l2, l1, l2])
+            cv.append(np.column_stack([pv, w @ zt]))
+            cf.append(np.asarray(pf, dtype=np.int64) + off)
+            cs.append(np.full(len(pv), k))
+            cw.append(w)
+            off += len(pv)
+    if not cf:
+        return None
+    return np.concatenate(cv), np.concatenate(cf), np.concatenate(cs), np.concatenate(cw)
+
+
 def slab_heights(model: TwinModel, pieces: list, roadz: Optional["RoadMeshZ"], drop: float = GROUND_PLANE_DROP,
                  check_m: float = SLAB_CHECK_M, base=None, log_stats: bool = False) -> list:
     """The ground slab's vertex heights for ``pieces`` [(tile, verts (n, 2), faces (m, 3))]: the ground roads' datum
@@ -1250,10 +1294,22 @@ def export_ue(model: TwinModel, out_dir: Path | str, name: Optional[str] = None,
     # borders would otherwise be holes straight to the sky, and an actor leaving the road at
     # the edge would fall into the void. An invisible wall on the apron's rim catches the rest.
     if slab is not None:
+        ut = under.tris[:, :, :2] if under is not None and len(under.tris) else np.zeros((0, 3, 2))
+        u_polys = shapely.polygons(ut)
+        u_polys = u_polys[shapely.area(u_polys) > 1e-9] if len(ut) else u_polys
+        u_tree = shapely.STRtree(u_polys) if len(u_polys) else None
+        n_cap = 0
         for (tile, verts, faces), zz in zip(slab_pieces, slab_z):
             b = mb(0, "groundplane", tile)
             base0 = b.add_vertices(np.column_stack([verts, zz]))
             b.add_faces("groundplane", faces, base0)
+            cap = slab_open_caps(verts, faces, base(verts), zz, u_polys, u_tree) if u_tree is not None else None
+            if cap is not None:      # open ground over the lowered slab stays where it was (slab_open_caps)
+                cv, cf, _, _ = cap
+                b.add_faces("groundplane", cf, b.add_vertices(cv))
+                n_cap += len(cf)
+        if n_cap:
+            log.info("slab: %d cap triangles keep the open ground over the lowered slab at its height", n_cap)
         # boundary wall: CW ring so the right-hand normal points inward (faces the map)
         rim = LineString(shapely.geometry.polygon.orient(slab, -1.0).exterior.coords).segmentize(GROUND_PLANE_GRID)
         xy = np.asarray(rim.coords)[:, :2]

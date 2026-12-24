@@ -39,7 +39,7 @@ from shapely.geometry import Polygon
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from twinmodel.export.mesh import _grid_split, triangulate_polygon  # noqa: E402
-from twinmodel.export.ue import (GROUND_PLANE_DROP, SKIRT_INTO_SLAB_M, SLAB_FINE_GRID, SLAB_UNDER_KINDS,  # noqa: E402
+from twinmodel.export.ue import (slab_open_caps, GROUND_PLANE_DROP, SKIRT_INTO_SLAB_M, SLAB_FINE_GRID, SLAB_UNDER_KINDS,  # noqa: E402
                                  RoadMeshZ, _tri_z_min, gltf_to_model, read_glb, slab_heights, write_glb)
 
 BACKUP = "slab_backup"
@@ -129,7 +129,7 @@ def _bottom_edges(v: np.ndarray, f: np.ndarray, bottom: np.ndarray) -> list:
     return out
 
 
-def _edge_gaps(v, edges, slab_t, slab_tree, f=None, cover=None):
+def _edge_gaps(v, edges, slab_t, slab_tree, f=None, cover=None, top=False):
     """Per lower edge: (s along it, points (n, 2), the edge's z there, the slab's z there). With ``cover`` (an
     STRtree of the ground-level surfaces) the slab's z is NaN where a surface covers the ground on both sides of the
     wall (0.3 m off it): an opening there is out of sight under the surfaces."""
@@ -139,7 +139,13 @@ def _edge_gaps(v, edges, slab_t, slab_tree, f=None, cover=None):
         s = np.linspace(0.0, 1.0, n + 1)
         pts = v[i, :2] + s[:, None] * (v[j, :2] - v[i, :2])
         ze = v[i, 2] + s * (v[j, 2] - v[i, 2])
-        zs = _tri_z_min(slab_t, slab_tree, pts)
+        if top:   # the ground one sees beside the wall: caps stop at the surfaces' edge, so look 5 cm off it each side
+            d0 = v[j, :2] - v[i, :2]
+            n0 = np.array([-d0[1], d0[0]]) / max(np.hypot(*d0), 1e-12) * 0.05
+            za, zb = _tri_z_top(slab_t, slab_tree, pts + n0), _tri_z_top(slab_t, slab_tree, pts - n0)
+            zs = np.fmax(za, zb)
+        else:
+            zs = _tri_z_min(slab_t, slab_tree, pts)
         if cover is not None:
             d = v[j, :2] - v[i, :2]
             nx = np.array([-d[1], d[0]]) / max(np.hypot(*d), 1e-12) * 0.3
@@ -153,6 +159,32 @@ def _edge_gaps(v, edges, slab_t, slab_tree, f=None, cover=None):
             zs = np.where(hid, np.nan, zs)
         res.append((s, pts, ze, zs))
     return res
+
+
+def _tri_z_top(T, tree, P):
+    """The highest of the triangles T over each xy of P (the ground one sees), NaN where none."""
+    out = np.full(len(P), -np.inf)
+    qi, ti = tree.query(shapely.points(P[:, 0], P[:, 1]), predicate="intersects")
+    if len(qi):
+        A, B, C = T[ti, 0], T[ti, 1], T[ti, 2]
+        v0, v1, v2 = B[:, :2] - A[:, :2], C[:, :2] - A[:, :2], P[qi] - A[:, :2]
+        den = v0[:, 0] * v1[:, 1] - v1[:, 0] * v0[:, 1]
+        den = np.where(np.abs(den) > 1e-12, den, 1.0)
+        l1 = (v2[:, 0] * v1[:, 1] - v1[:, 0] * v2[:, 1]) / den
+        l2 = (v0[:, 0] * v2[:, 1] - v2[:, 0] * v0[:, 1]) / den
+        np.maximum.at(out, qi, (1 - l1 - l2) * A[:, 2] + l1 * B[:, 2] + l2 * C[:, 2])
+    out[~np.isfinite(out)] = np.nan
+    return out
+
+
+def _open_caps(rv, rf, ruv, zn, polys, tree):
+    """Caps (v, f, uv) at the old slab's height and UVs over the open ground of the slab triangles that went down
+    (twinmodel.export.ue.slab_open_caps), or None."""
+    cap = slab_open_caps(rv[:, :2], rf, rv[:, 2], zn, polys, tree)
+    if cap is None:
+        return None
+    cv, cf, src, w = cap
+    return cv, cf, np.einsum("nk,nkc->nc", w, ruv[rf[src]])
 
 
 def gap_stats(gaps) -> dict:
@@ -220,6 +252,10 @@ def plan(ue: Path, man: dict, log=print) -> dict:
             if len(fc):
                 under.append(gltf_to_model(g["positions"].astype(float))[fc])
     roadz = RoadMeshZ(np.concatenate(under)) if under else None
+    if under:
+        cover_polys = shapely.polygons(np.concatenate(under)[:, :, :2])
+        cover_polys = cover_polys[shapely.area(cover_polys) > 1e-9]
+        cover_tree = shapely.STRtree(cover_polys)
     slabs = [a for a in man["assets"] if a["kind"] == "groundplane" and _layer0(a)]
     pieces, olds = [], []
     for a in slabs:
@@ -239,17 +275,32 @@ def plan(ue: Path, man: dict, log=print) -> dict:
         return np.array([z_of[(round(float(x), 3), round(float(y), 3))] for x, y in xy])
     zns = slab_heights(_NoDatum(), [(t, rv[:, :2], rf) for t, rv, rf, _ in pieces], roadz, base=base)
     out, n_low, lowest = {}, 0, 0.0
+    slab_only, caps_t, n_cap_t, cap_m2 = {}, [], 0, 0.0
     for (a, v0, f0, uv0, mat), (tile, rv, rf, ruv), zn in zip(olds, pieces, zns):
         d = rv[:, 2] - zn
         if (d > LOWER_MIN_M).any():
             nv = np.column_stack([rv[:, :2], zn])
             n_low += int((d > LOWER_MIN_M).sum())
             lowest = max(lowest, float(d.max()))
-            out[a["file"]] = (a, nv, rf, ruv, _vertex_normals(nv, rf), mat)
+            cap = _open_caps(rv, rf, ruv, zn, cover_polys, cover_tree) if under else None
+            nf, nuv, nvv = rf, ruv, nv
+            if cap is not None:
+                cv, cf, cuv = cap
+                n_cap_t += len(cf)
+                d1, d2 = cv[cf[:, 1], :2] - cv[cf[:, 0], :2], cv[cf[:, 2], :2] - cv[cf[:, 0], :2]
+                cap_m2 += float(0.5 * np.abs(d1[:, 0] * d2[:, 1] - d1[:, 1] * d2[:, 0]).sum())
+                caps_t.append(cv[cf])
+                nvv, nf, nuv = np.concatenate([nv, cv]), np.concatenate([rf, cf + len(nv)]), np.concatenate([ruv, cuv])
+            out[a["file"]] = (a, nvv, nf, nuv, _vertex_normals(nvv, nf), mat)
+            slab_only[a["file"]] = (nv, rf)
     # skirts: the layer-0 riser vertices at or under the old slab go SKIRT_INTO_SLAB_M into the new one
     old_t = np.concatenate([v[f] for _, v, f, _, _ in olds]) if olds else np.zeros((0, 3, 3))
-    new_t = np.concatenate([nv[rf] for _, nv, rf, *_ in out.values()] +
+    new_t = np.concatenate([nv[rf] for nv, rf in slab_only.values()] +
                            [v[f] for a, v, f, _, _ in olds if a["file"] not in out]) if olds else old_t
+    # the ground one sees: the lowered slab, the caps over its open parts and the layer-0 surfaces themselves
+    vis_t = np.concatenate([new_t] + caps_t + ([np.concatenate(under)] if under else []))
+    tvis = shapely.STRtree(shapely.polygons(vis_t[:, :, :2])) if len(vis_t) else None
+    gaps_seen = []
     to = shapely.STRtree(shapely.polygons(old_t[:, :, :2])) if len(old_t) else None
     tn = shapely.STRtree(shapely.polygons(new_t[:, :, :2])) if len(new_t) else None
     n_skirt = n_strip = 0
@@ -281,7 +332,9 @@ def plan(ue: Path, man: dict, log=print) -> dict:
             v = v.copy()
             v[ok, 2] = tgt[ok]
             n_skirt += int(ok.sum())
-        ge = _edge_gaps(v, edges, new_t, tn)
+        # strips only where one would see under the wall: against the ground as seen (caps over the lowered slab);
+        # against the bare lowered slab they hung 4-5 m walls over ZurichHB's roads (spot 5, net80 12-24)
+        ge = _edge_gaps(v, edges, vis_t, tvis, top=True)
         gaps_new += _edge_gaps(v, edges, new_t, tn, cover=cover)
         uv, nrm = g["uvs"].astype(float), gltf_to_model(g["normals"].astype(float))
         strip = _under_skirt(v, f, uv, nrm, edges, ge)
@@ -295,6 +348,8 @@ def plan(ue: Path, man: dict, log=print) -> dict:
                            for (s_, p_, z_, zs_) in ge]
         else:
             gaps_fixed += ge
+        if tvis is not None:
+            gaps_seen += _edge_gaps(v, edges, vis_t, tvis, cover=cover, top=True)
         if not ok.any() and strip is None:
             continue
         out[a["file"]] = (a, v, f, uv, nrm, g["material"])
@@ -302,7 +357,9 @@ def plan(ue: Path, man: dict, log=print) -> dict:
              "riser_assets": sum(1 for a, *_ in out.values() if a["kind"] == "riser"),
              "slab_vertices_lowered": n_low, "slab_lowered_max_m": round(lowest, 2), "skirt_vertices_lowered": n_skirt,
              "under_wall_strips": n_strip, "wall_gaps_before": gap_stats(gaps_old),
-             "wall_gaps_lowered_without_strips": gap_stats(gaps_new), "wall_gaps_after": gap_stats(gaps_fixed)}
+             "wall_gaps_lowered_without_strips": gap_stats(gaps_new), "wall_gaps_after": gap_stats(gaps_fixed),
+             "open_ground_caps_m2": round(cap_m2, 1), "open_ground_cap_triangles": n_cap_t,
+             "wall_gaps_seen_after": gap_stats(gaps_seen)}
     log(f"slab_lower: {stats}")
     return {"out": out, "stats": stats}
 
