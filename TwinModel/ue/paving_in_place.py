@@ -102,6 +102,17 @@ def link_copy(src: Path, dst: Path):
 
 # --------------------------------------------------------------------------- cycle
 
+def cut_kinds(cp):
+    """Every mesh kind the cycle step may cut or change (cycle_paths.CUT_KINDS): each such mesh goes to one block."""
+    return set(getattr(cp, "CUT_KINDS", ())) | set(cp.TARGET_KINDS) | set(cp.FOOT_KINDS)
+
+
+def block_manifest(man, kinds, cols):
+    """A block's manifest: its tile columns' meshes of the kinds the step changes, and every other asset (read only)."""
+    return dict(man, assets=[a for a in man["assets"]
+                             if a["kind"] not in kinds or int(a.get("tile", [0, 0])[0]) in cols])
+
+
 def tile_blocks(assets, kinds, n):
     """n groups of the surface assets' tiles, by tile column, about equal in asset count."""
     from collections import Counter
@@ -151,7 +162,7 @@ def rss_gb(pid):
 
 def phase_cycle(args):
     cp = cp_module()
-    kinds = set(cp.TARGET_KINDS) | set(cp.FOOT_KINDS)
+    kinds = cut_kinds(cp)
     W = Path(args.work)
     W.mkdir(parents=True, exist_ok=True)
     src = Path(args.export)
@@ -181,8 +192,7 @@ def phase_cycle(args):
         for k, cols in enumerate(blocks):
             d = W / ("b%d" % k)
             link_copy(x, d)
-            bm = dict(man, assets=[a for a in man["assets"]
-                                   if a["kind"] not in kinds or int(a.get("tile", [0, 0])[0]) in cols])
+            bm = block_manifest(man, kinds, cols)
             (d / "manifest.json").write_text(json.dumps(bm, indent=1))
             dirs.append(d)
             log("block %d: tile columns %d..%d, %d surface meshes" % (
@@ -238,7 +248,7 @@ def phase_cycle(args):
 def merge_blocks(x, dirs, man, kinds):
     """The blocks' results into x: re-cut meshes and new pieces hard-linked in, the manifest put together in the
     export's order, textures and the report joined."""
-    by = {}
+    by, came = {}, {}
     new, tex, reps, files, credit = [], dict(man.get("textures") or {}), [], [], []
     for d in dirs:
         bm = json.loads((d / "manifest.json").read_text())
@@ -253,6 +263,10 @@ def merge_blocks(x, dirs, man, kinds):
                 by[a["asset"]] = a
             else:
                 continue
+            if a["file"] in came:       # a mesh in two blocks: a kind the step changes is missing from cut_kinds
+                raise RuntimeError("%s comes from %s and %s: its kind %r is not in the block split (cut_kinds)"
+                                   % (a["asset"], came[a["file"]], d.name, a.get("kind")))
+            came[a["file"]] = d.name
             dst = x / a["file"]
             dst.parent.mkdir(parents=True, exist_ok=True)
             if dst.exists():

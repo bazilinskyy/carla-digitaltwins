@@ -29,6 +29,10 @@ def _export(tmp_path):
             bb = _square(ue / "meshes" / (n + ".glb"), x0, y0, x1, y1)
             assets.append({"file": "meshes/%s.glb" % n, "asset": n, "layer": 0, "kind": kind, "material": kind,
                            "semantic": sem, "tile": [t, 0], "bbox_ue": bb})
+    for n, kind, t, box in (("T_zebra_1", "crossing", 1, (24, 8, 28, 12)), ("T_curb_0", "curb", 0, (2, 4.99, 6, 5.0))):
+        bb = _square(ue / "meshes" / (n + ".glb"), *box)
+        assets.append({"file": "meshes/%s.glb" % n, "asset": n, "layer": 0, "kind": kind, "material": kind,
+                       "semantic": "Road", "tile": [t, 0], "bbox_ue": bb})
     bb = _square(ue / "meshes" / "T_building.glb", 0, 30, 5, 35)
     assets.append({"file": "meshes/T_building.glb", "asset": "T_building", "layer": 0, "kind": "building",
                    "material": "building", "semantic": "Building", "tile": [0, 0], "bbox_ue": bb})
@@ -67,7 +71,7 @@ def test_tile_blocks_give_the_same_result_as_one_run(tmp_path, monkeypatch):
     ue = _export(tmp_path)
     before = {p.name: p.read_bytes() for p in (ue / "meshes").iterdir()}
     tex_before = {p.name: p.read_bytes() for p in (ue / "textures").iterdir()}
-    kinds = set(cp.TARGET_KINDS) | set(cp.FOOT_KINDS)
+    kinds = pip.cut_kinds(cp)
     one = tmp_path / "one"
     pip.link_copy(ue, one)
     cp.apply(one, "NL", tmp_path / "m.xodr", log=lambda *_: None, tex_px=64)
@@ -81,8 +85,9 @@ def test_tile_blocks_give_the_same_result_as_one_run(tmp_path, monkeypatch):
     for k, cols in enumerate(blocks):
         d = W / ("b%d" % k)
         pip.link_copy(x, d)
-        (d / "manifest.json").write_text(json.dumps(dict(man, assets=[
-            a for a in man["assets"] if a["kind"] not in kinds or a["tile"][0] in cols])))
+        bm = pip.block_manifest(man, kinds, cols)
+        assert sum(1 for a in bm["assets"] if a["kind"] in ("crossing", "curb")) == 1      # each in one block only
+        (d / "manifest.json").write_text(json.dumps(bm))
         cp.apply(d, "NL", tmp_path / "m.xodr", log=lambda *_: None, tex_px=64)
         dirs.append(d)
     pip.merge_blocks(x, dirs, man, kinds)
@@ -386,3 +391,30 @@ def test_cast_settled():
     t[0], calls = 20.0, {}
     rows, waited, passes = pip.cast_settled(cast, g[:2], 0.5, 120, sleep=lambda s: None, clock=lambda: t[0])
     assert [r[4] for r in rows] == ["ok", "ok"] and waited == 0.0 and passes == 0 and calls == {1.0: 1, 2.0: 1}
+
+
+def test_every_kind_the_cycle_step_changes_is_split_into_blocks(tmp_path):
+    """95e5394 let the step paint zebra crossings ("crossing"), a kind the block split did not know: every block cut
+    the same crossing mesh, its piece came three times and EhvCity's area check failed (42 meshes off). Every
+    module-level *_KINDS list of cycle_paths is in cut_kinds, and merge_blocks refuses a mesh from two blocks."""
+    import re
+    import pytest
+    pip = _tool()
+    cp = pip.cp_module()
+    src = Path(cp.__file__).read_text()
+    lists = re.findall(r"^([A-Z_]+_KINDS) = ", src, flags=re.M)
+    assert {"TARGET_KINDS", "FOOT_KINDS", "CROSSING_PAINT_KINDS", "RAMP_KINDS", "CARRIAGE_Z_KINDS"} <= set(lists)
+    for name in lists:
+        assert set(getattr(cp, name)) <= pip.cut_kinds(cp), name
+    x = tmp_path
+    man = {"assets": [{"file": "meshes/a_cx.glb", "asset": "a_cx", "kind": "crossing", "tile": [0, 0]}], "textures": {}}
+    dirs = []
+    for k in range(2):
+        d = x / ("b%d" % k)
+        (d / "meshes").mkdir(parents=True)
+        (d / "meshes" / "a_cx.glb").write_bytes(b"piece")
+        (d / "manifest.json").write_text(json.dumps(dict(man, cycle_paths={"files": ["meshes/a_cx.glb"]})))
+        dirs.append(d)
+    with pytest.raises(RuntimeError, match="a_cx comes from b0 and b1"):
+        pip.merge_blocks(x, dirs, {"assets": [], "textures": {}}, pip.cut_kinds(cp))
+
