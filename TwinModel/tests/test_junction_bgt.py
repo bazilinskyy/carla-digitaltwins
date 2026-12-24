@@ -90,6 +90,12 @@ def test_the_junction_outside_the_bgt_carriageway_becomes_island_pavement_and_gr
     assert new["ground"]["material"] == "ground" and new["kerb"]["material"] == "riser"
     kv = gltf_to_model(read_glb(ue / new["kerb"]["file"])["positions"].astype(float))
     assert kv[:, 2].min() > 0.99 and kv[:, 2].max() < 1.0 + junction_bgt.ISLAND_H + 1e-6
+    # the riser material is the CurbDirty atlas: its stone face is only the band v CURB_TEX_V_TOP..V_BOTTOM; metric
+    # (along, height) UVs sampled its dark upper part (DelftCentre 861/846 island kerbs were black, 2026-12-24)
+    from twinmodel.export.ue import CURB_TEX_V_BOTTOM, CURB_TEX_V_TOP
+    kuv = read_glb(ue / new["kerb"]["file"])["uvs"].astype(float)
+    assert kuv[:, 1].min() >= CURB_TEX_V_TOP - 1e-6 and kuv[:, 1].max() <= CURB_TEX_V_BOTTOM + 1e-6
+    assert kuv[:, 1].max() - kuv[:, 1].min() > 0.05                     # the face spans the band from top to bottom
 
 
 def test_lanes_and_crossings_keep_their_surface(tmp_path, monkeypatch):

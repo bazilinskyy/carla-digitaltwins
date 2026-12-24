@@ -266,6 +266,16 @@ def _kerb(region, v_top_z, h):
     return out
 
 
+def _kerb_uv(q, along0):
+    """UVs of one kerb quad of :func:`_kerb` (bottom 0-1, top 2-3): the risers' CurbDirty mapping
+    (twinmodel.export.ue._curb_band_uv), so the face samples the atlas's stone band and not its dark
+    upper part (DelftCentre 861/846 island kerbs were black with metric (along, height) UVs)."""
+    from twinmodel.export.ue import _curb_band_uv
+    a1 = along0 + float(np.hypot(*(q[1, :2] - q[0, :2])))
+    return np.array([_curb_band_uv(along0, q[3, 2], q[0, 2]), _curb_band_uv(a1, q[2, 2], q[1, 2]),
+                     _curb_band_uv(a1, q[2, 2], q[2, 2]), _curb_band_uv(along0, q[3, 2], q[3, 2])])
+
+
 def apply(ue: Path, region: str = "NL", xodr: Path | None = None, report_only: bool = False, log=print) -> dict:
     """Clip the junctions (see the module doc). -> report."""
     import shapely
@@ -372,16 +382,16 @@ def apply(ue: Path, region: str = "NL", xodr: Path | None = None, report_only: b
                 quads = _kerb(reg, ztop, ISLAND_H)
                 if not quads:
                     continue
-                kv, kf, kn, off = [], [], [], 0
+                kv, kf, kn, kuv, off, run = [], [], [], [], 0, 0.0
                 for qv, qf, qn in quads:
                     kv.append(qv)
                     kf.append(qf + off)
                     kn.append(qn)
+                    kuv.append(_kerb_uv(qv, run))
+                    run += float(np.hypot(*(qv[1, :2] - qv[0, :2])))
                     off += 4
-                kv, kf, kn = np.concatenate(kv), np.concatenate(kf), np.concatenate(kn)
+                kv, kf, kn, kuv = np.concatenate(kv), np.concatenate(kf), np.concatenate(kn), np.concatenate(kuv)
                 ksib = _sibling(man, ("riser", "curb"), tile)
-                along = np.cumsum(np.r_[0, np.hypot(np.diff(kv[:, 0]), np.diff(kv[:, 1]))])
-                kuv = np.column_stack([along, kv[:, 2] - kv[:, 2].min()])
                 asset = f"{name}_jb_kerb_{tile[0]}_{tile[1]}_{len(new)}".replace("-", "m")
                 rel = f"meshes/junctions/{asset}.glb"
                 mat = (ksib or {}).get("material", "riser")
