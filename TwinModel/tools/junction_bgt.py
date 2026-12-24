@@ -243,7 +243,10 @@ def _kerb(region, v_top_z, h):
     """Kerb faces round an island: [(v, f, n)] quads from the road (z - h) up to the island's top z, outward normals."""
     out = []
     for poly in getattr(region, "geoms", [region]):
-        for ring in [poly.exterior] + list(poly.interiors):
+        # (shapely 2 makes a new ring object on every .exterior: 'ring is not poly.exterior' was always true and
+        # turned every kerb face into its island, DelftCentre 861/846 black: the road side culled, the shaded inner
+        # face seen under the plate; net80 2026-12-24)
+        for hole, ring in [(False, poly.exterior)] + [(True, r) for r in poly.interiors]:
             c = np.asarray(ring.coords)[:, :2]
             ccw = ring.is_ccw
             for (x0, y0), (x1, y1) in zip(c[:-1], c[1:]):
@@ -254,7 +257,7 @@ def _kerb(region, v_top_z, h):
                 nx, ny = (y1 - y0) / L, -(x1 - x0) / L            # right of the edge: outward for a CCW exterior
                 if not ccw:
                     nx, ny = -nx, -ny
-                if ring is not poly.exterior:
+                if hole:
                     nx, ny = -nx, -ny
                 v = np.array([[x0, y0, z0 - h], [x1, y1, z1 - h], [x1, y1, z1], [x0, y0, z0]])
                 f = np.array([[0, 1, 2], [0, 2, 3]])
@@ -456,6 +459,55 @@ def restore(ue: Path) -> bool:
     return True
 
 
+def fix_kerbs(ue: Path, log=print) -> dict:
+    """Turn island kerb faces that look into their island (exports made before the _kerb fix of 2026-12-24) to
+    face the road, in place: winding reversed, normals negated. -> {"assets": [changed asset names], "faces": n}.
+    The baked level then needs ue/reimport_meshes.py with those assets."""
+    import shapely
+    ue = Path(ue)
+    man = json.loads((ue / "manifest.json").read_text())
+    tri = []
+    for a in man["assets"]:
+        if "_jb_island_" in a["asset"] and (ue / a["file"]).exists():
+            g = read_glb(ue / a["file"])
+            tri.append(gltf_to_model(g["positions"].astype(float))[g["faces"].astype(np.int64)])
+    if not tri:
+        return {"assets": [], "faces": 0}
+    tree = shapely.STRtree(shapely.polygons(np.concatenate(tri)[:, :, :2]))
+    changed, faces = [], 0
+    for a in man["assets"]:
+        if "_jb_kerb_" not in a["asset"] or not (ue / a["file"]).exists():
+            continue
+        g = read_glb(ue / a["file"])
+        v = gltf_to_model(g["positions"].astype(float))
+        n = gltf_to_model(g["normals"].astype(float)) if g.get("normals") is not None else None
+        f = g["faces"].astype(np.int64).copy()
+        if n is None or not len(f):
+            continue
+        t = v[f]
+        fn = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])
+        L = np.linalg.norm(fn[:, :2], axis=1)
+        ok = L > 1e-9
+        d = np.zeros((len(f), 2))
+        d[ok] = fn[ok, :2] / L[ok, None]
+        c = t.mean(1)[:, :2]
+        qf, qb = c + 0.1 * d, c - 0.1 * d
+        inf = np.zeros(len(f), bool); inb = np.zeros(len(f), bool)
+        i, _ = tree.query(shapely.points(qf[:, 0], qf[:, 1]), predicate="intersects"); inf[i] = True
+        i, _ = tree.query(shapely.points(qb[:, 0], qb[:, 1]), predicate="intersects"); inb[i] = True
+        bad = ok & inf & ~inb
+        if not bad.any():
+            continue
+        f[bad] = f[bad][:, [0, 2, 1]]
+        verts = np.unique(f[bad])
+        n[verts] = -n[verts]
+        write_glb(ue / a["file"], a["asset"], v, n, g["uvs"], f, a.get("material", "riser"))
+        changed.append(a["asset"])
+        faces += int(bad.sum())
+    log(f"island kerbs turned to the road: {faces} faces in {len(changed)} meshes")
+    return {"assets": changed, "faces": faces}
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("ue")
@@ -463,7 +515,12 @@ def main(argv=None):
     ap.add_argument("--xodr")
     ap.add_argument("--report-only", action="store_true")
     ap.add_argument("--restore", action="store_true")
+    ap.add_argument("--fix-kerbs", action="store_true", help="turn island kerbs that look into their island (exports "
+                                                              "before 2026-12-24) to the road, in place; prints the assets")
     a = ap.parse_args(argv)
+    if a.fix_kerbs:
+        print(json.dumps(fix_kerbs(Path(a.ue))))
+        return
     if a.restore:
         print("restored" if restore(Path(a.ue)) else "nothing to restore")
         return

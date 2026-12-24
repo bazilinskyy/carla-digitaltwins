@@ -167,3 +167,48 @@ def test_bgt_parts_map_to_their_targets():
     assert t({"c": "ondersteunendwegdeel", "f": "berm", "s": "groenvoorziening"}) == "ground"
     assert t({"c": "ondersteunendwegdeel", "f": "berm", "s": "half verhard"}) is None
     assert t({"c": "begroeidterreindeel", "f": "", "s": "grasland overig"}) == "ground"
+
+
+def test_island_kerbs_face_the_road_round_islands_and_holes():
+    """Every kerb face looks out of its island, also round a hole (DelftCentre 861/846, net80 2026-12-24: all island
+    kerbs looked into the island; from the road the culled face showed the shaded inner face under the plate, black)."""
+    import shapely
+    isl = shapely.box(0, 0, 10, 10).difference(shapely.box(4, 4, 6, 6))
+    for poly in (isl, shapely.polygons([(0, 0), (0, 10), (10, 10), (10, 0)]).difference(shapely.box(4, 4, 6, 6))):
+        quads = junction_bgt._kerb(poly, lambda x, y: 1.0, 0.12)
+        assert len(quads) == 8
+        for v, f, n in quads:
+            mid = v.mean(0)[:2]
+            probe = shapely.Point(*(mid + 0.05 * n[0, :2]))
+            assert not poly.contains(probe), (mid, n[0])            # the normal points off the island
+            fn = np.cross(v[f[0, 1]] - v[f[0, 0]], v[f[0, 2]] - v[f[0, 0]])
+            assert fn[:2] @ n[0, :2] > 0                              # and the winding agrees
+
+
+def test_fix_kerbs_turns_old_inward_kerbs_to_the_road(tmp_path):
+    """Exports made before the fix: fix_kerbs turns the faces in place, once (a second run changes nothing)."""
+    import shapely
+    ue = tmp_path / "ue"
+    (ue / "meshes/junctions").mkdir(parents=True)
+    isl = shapely.box(0, 0, 10, 2)
+    pv = np.array([[0, 0, 0.12], [10, 0, 0.12], [10, 2, 0.12], [0, 2, 0.12]], float)
+    write_glb(ue / "meshes/junctions/T_jb_island_0_0_1.glb", "T_jb_island_0_0_1", pv, np.tile([0, 0, 1.0], (4, 1)),
+              pv[:, :2], np.array([[0, 1, 2], [0, 2, 3]]), "sidewalk")
+    vs, fs, ns, off = [], [], [], 0
+    for v, f, n in junction_bgt._kerb(isl, lambda x, y: 0.12, 0.12):
+        vs.append(v); fs.append(f[:, [0, 2, 1]] + off); ns.append(-n); off += 4     # the old, inward faces
+    v, f, n = np.concatenate(vs), np.concatenate(fs), np.concatenate(ns)
+    write_glb(ue / "meshes/junctions/T_jb_kerb_0_0_2.glb", "T_jb_kerb_0_0_2", v, n, v[:, :2], f, "riser")
+    (ue / "manifest.json").write_text(json.dumps({"name": "T", "assets": [
+        {"asset": "T_jb_island_0_0_1", "file": "meshes/junctions/T_jb_island_0_0_1.glb", "kind": "sidewalk"},
+        {"asset": "T_jb_kerb_0_0_2", "file": "meshes/junctions/T_jb_kerb_0_0_2.glb", "kind": "riser", "material": "riser"}]}))
+    rep = junction_bgt.fix_kerbs(ue, log=lambda *a: None)
+    assert rep == {"assets": ["T_jb_kerb_0_0_2"], "faces": 8}
+    g = read_glb(ue / "meshes/junctions/T_jb_kerb_0_0_2.glb")
+    v = gltf_to_model(g["positions"].astype(float)); n = gltf_to_model(g["normals"].astype(float))
+    t = v[g["faces"].astype(np.int64)]
+    for k, tt in enumerate(t):
+        fn = np.cross(tt[1] - tt[0], tt[2] - tt[0])
+        assert not isl.contains(shapely.Point(*(tt.mean(0)[:2] + 0.05 * fn[:2] / np.linalg.norm(fn[:2]))))
+        assert fn[:2] @ n[g["faces"][k][0]][:2] > 0
+    assert junction_bgt.fix_kerbs(ue, log=lambda *a: None) == {"assets": [], "faces": 0}
