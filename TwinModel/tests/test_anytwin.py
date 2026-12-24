@@ -967,3 +967,19 @@ def test_twin_passes_its_own_height_file_to_the_build(monkeypatch, tmp_path):
     ran.clear()
     args.func(args)
     assert "--dem-geotiff" not in next(c for c in ran if "build" in c)
+
+
+def test_link_cache_replaces_links_into_a_moved_cache(tmp_path):
+    # HelsinkiSenate, net80 2026-12-24: the build's data/ links pointed into a cache folder that was renamed, and the
+    # bake failed copying through the broken link
+    bbox = (60.16451, 24.93897, 60.17349, 24.95703)
+    stem = "%.5f_%.5f_%.5f_%.5f_" % bbox
+    old, new, out = tmp_path / "cache_old", tmp_path / "cache_new", tmp_path / "out"
+    old.mkdir()
+    (old / f"dem_{stem}2m.npz").write_bytes(b"dem")
+    assert twin.link_cache(old, out, bbox) == 1
+    old.rename(new)
+    link = out / "data" / f"dem_{stem}2m.npz"
+    assert link.is_symlink() and not link.exists()
+    assert twin.link_cache(new, out, bbox) == 1
+    assert link.read_bytes() == b"dem"

@@ -526,6 +526,8 @@ def link_cache(cache: Path, out: Path, bbox) -> int:
             list(cache.glob("overpass_" + stem + "*.json")):    # the streets' maxheight/covered tags (clearance)
         dst.mkdir(parents=True, exist_ok=True)
         link = dst / src.name
+        if link.is_symlink() and not link.exists():     # a link into a cache folder that moved: point it again
+            link.unlink()
         if not link.exists():
             try:
                 link.symlink_to(src.resolve())
