@@ -15,8 +15,9 @@ can take the new meshes with ue/reimport_meshes.py and no rebake:
 - slab_heights lowers the vertices of every triangle that comes up through a layer-0 surface (SLAB_UNDER_KINDS, the
   export's own meshes, cuts and fills included) less GROUND_PLANE_DROP;
 - the lower ends of the layer-0 walls (``riser``: the skirts of pavements and ground plates; the lowest vertex at an
-  xy with a higher one there) reach SKIRT_INTO_SLAB_M into the slab where it was lowered, so no slit opens under a
-  pavement's edge.
+  xy with a higher one there) reach SKIRT_INTO_SLAB_M into the slab where it was lowered, and where the slab dips
+  under a wall's lower edge between its ends a strip under the wall (pieces of 1 m, each to its own lowest slab
+  point) closes the slit; the report counts those openings before, without the strips and after (wall_gaps_*).
 
 Only the changed assets are rewritten (backup in ``slab_backup/``, undone by --restore); their names go to the
 report's "assets" for reimport_meshes.py --assets. The level's lawn blades and scenery stood on the old slab: run
@@ -105,6 +106,110 @@ class _NoDatum:
         return np.full(np.shape(np.atleast_1d(x)), np.inf)
 
 
+UNDER_SKIRT_STEP_M = 0.25   # m between the points where a wall's lower edge is checked against the lowered slab
+UNDER_SKIRT_PIECE_M = 1.0   # m: the strip under a wall goes down in pieces this long, each to its own lowest point
+GAP_REPORT_M = 0.1          # m: an opening under a wall deeper than this counts in the report
+
+
+def _bottom_edges(v: np.ndarray, f: np.ndarray, bottom: np.ndarray) -> list:
+    """(i, j, face) of each wall triangle's lower edge: two of its vertices are lower ends at different xy."""
+    out, seen = [], set()
+    for t, tri in enumerate(f):
+        b = [k for k in tri if bottom[k]]
+        if len(b) != 2:
+            continue
+        i, j = int(b[0]), int(b[1])
+        if np.hypot(*(v[i, :2] - v[j, :2])) < 0.05:
+            continue
+        key = tuple(sorted((tuple(np.round(v[i], 3)), tuple(np.round(v[j], 3)))))
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append((i, j, t))
+    return out
+
+
+def _edge_gaps(v, edges, slab_t, slab_tree, f=None, cover=None):
+    """Per lower edge: (s along it, points (n, 2), the edge's z there, the slab's z there). With ``cover`` (an
+    STRtree of the ground-level surfaces) the slab's z is NaN where a surface covers the ground on both sides of the
+    wall (0.3 m off it): an opening there is out of sight under the surfaces."""
+    res = []
+    for i, j, t in edges:
+        n = max(1, int(np.ceil(np.hypot(*(v[j, :2] - v[i, :2])) / UNDER_SKIRT_STEP_M)))
+        s = np.linspace(0.0, 1.0, n + 1)
+        pts = v[i, :2] + s[:, None] * (v[j, :2] - v[i, :2])
+        ze = v[i, 2] + s * (v[j, 2] - v[i, 2])
+        zs = _tri_z_min(slab_t, slab_tree, pts)
+        if cover is not None:
+            d = v[j, :2] - v[i, :2]
+            nx = np.array([-d[1], d[0]]) / max(np.hypot(*d), 1e-12) * 0.3
+            hid = np.ones(len(pts), bool)
+            for off in (nx, -nx):
+                q = pts + off
+                qi, _ = cover.query(shapely.points(q[:, 0], q[:, 1]), predicate="intersects")
+                c = np.zeros(len(q), bool)
+                c[qi] = True
+                hid &= c
+            zs = np.where(hid, np.nan, zs)
+        res.append((s, pts, ze, zs))
+    return res
+
+
+def gap_stats(gaps) -> dict:
+    """Openings under the walls in sight (open ground on at least one side): metres of wall with the slab more than
+    GAP_REPORT_M under its lower edge, and their area (m2, the opening seen from the side)."""
+    length = area = 0.0
+    for s, pts, ze, zs in gaps:
+        if len(s) < 2:
+            continue
+        ds = np.hypot(*(pts[-1] - pts[0])) / (len(s) - 1)
+        g = np.where(np.isfinite(zs), ze - zs, 0.0)
+        mid = 0.5 * (g[1:] + g[:-1])
+        open_ = mid > GAP_REPORT_M
+        length += float(open_.sum() * ds)
+        area += float((mid[open_]).sum() * ds)
+    return {"wall_gap_m": round(length, 1), "wall_gap_m2": round(area, 1)}
+
+
+def _under_skirt(v, f, uv, nrm, edges, gaps):
+    """Strips under the walls' lower edges where the lowered slab dips under them between their ends (a 10 m wall
+    over 5 m slab cells: the slab sank in the middle and the dark slab showed through the slit, a long seam through
+    ZurichHB's lawns after the first cut, net80 2026-12-24): each piece of at most UNDER_SKIRT_PIECE_M goes from the
+    edge down to the lowest slab point under it less SKIRT_INTO_SLAB_M, in the wall's own material, its UVs the edge's
+    stretched down (the stone band's bottom row)."""
+    nv, nf, nuv, nn = [], [], [], []
+    for (i, j, t), (s, pts, ze, zs) in zip(edges, gaps):
+        if not np.isfinite(zs).any() or not (ze - np.where(np.isfinite(zs), zs, np.inf) > 0.01).any():
+            continue
+        L = float(np.hypot(*(v[j, :2] - v[i, :2])))
+        k = max(1, int(np.ceil(L / UNDER_SKIRT_PIECE_M)))
+        cuts = np.linspace(0.0, 1.0, k + 1)
+        n_src = nrm[f[t]].mean(0)
+        for a, b in zip(cuts[:-1], cuts[1:]):
+            m = (s >= a - 1e-9) & (s <= b + 1e-9)
+            zz = zs[m][np.isfinite(zs[m])]
+            if not len(zz):
+                continue
+            pa, pb = v[i] + a * (v[j] - v[i]), v[i] + b * (v[j] - v[i])
+            zb = float(zz.min()) - SKIRT_INTO_SLAB_M
+            if zb > min(pa[2], pb[2]) - 1e-3:
+                continue
+            ua, ub = uv[i] + a * (uv[j] - uv[i]), uv[i] + b * (uv[j] - uv[i])
+            q = np.array([pa, pb, [pb[0], pb[1], zb], [pa[0], pa[1], zb]])
+            base = sum(len(x) for x in nv)
+            fc = np.array([[0, 1, 2], [0, 2, 3]])
+            fn = np.cross(q[1] - q[0], q[2] - q[0])
+            if np.dot(fn, n_src) < 0:
+                fc = fc[:, ::-1]
+            nv.append(q)
+            nf.append(fc + base)
+            nuv.append(np.array([ua, ub, ub, ua]))
+            nn.append(np.tile(n_src / max(np.linalg.norm(n_src), 1e-12), (4, 1)))
+    if not nv:
+        return None
+    return np.concatenate(nv), np.concatenate(nf), np.concatenate(nuv), np.concatenate(nn)
+
+
 def plan(ue: Path, man: dict, log=print) -> dict:
     """{asset file: (asset, v, f, uv, normals, material)} of the groundplane and riser assets that change, plus stats."""
     under = []
@@ -147,12 +252,15 @@ def plan(ue: Path, man: dict, log=print) -> dict:
                            [v[f] for a, v, f, _, _ in olds if a["file"] not in out]) if olds else old_t
     to = shapely.STRtree(shapely.polygons(old_t[:, :, :2])) if len(old_t) else None
     tn = shapely.STRtree(shapely.polygons(new_t[:, :, :2])) if len(new_t) else None
-    n_skirt = 0
+    n_skirt = n_strip = 0
+    cover = roadz.tree if roadz is not None else None
+    gaps_old, gaps_new, gaps_fixed = [], [], []
     for a in man["assets"]:
         if a["kind"] != "riser" or not _layer0(a) or to is None:
             continue
         g = read_glb(ue / a["file"])
         v = gltf_to_model(g["positions"].astype(float))
+        v_orig = v.copy()
         zo, zn = _tri_z_min(old_t, to, v[:, :2]), _tri_z_min(new_t, tn, v[:, :2])
         # a wall's lower end: the lowest vertex at its xy with a higher one at the same xy (its top)
         key = np.round(v[:, :2], 3)
@@ -166,16 +274,35 @@ def plan(ue: Path, man: dict, log=print) -> dict:
         ok = bottom & np.isfinite(zo) & np.isfinite(zn) & (zn < zo - LOWER_MIN_M)
         tgt = zn - SKIRT_INTO_SLAB_M
         ok &= v[:, 2] > tgt + LOWER_MIN_M
-        if not ok.any():
-            continue
-        v = v.copy()
-        v[ok, 2] = tgt[ok]
-        n_skirt += int(ok.sum())
         f = g["faces"].astype(np.int64)
-        out[a["file"]] = (a, v, f, g["uvs"].astype(float), gltf_to_model(g["normals"].astype(float)), g["material"])
+        edges = _bottom_edges(v, f, bottom)
+        gaps_old += _edge_gaps(v_orig, edges, old_t, to, cover=cover)
+        if ok.any():
+            v = v.copy()
+            v[ok, 2] = tgt[ok]
+            n_skirt += int(ok.sum())
+        ge = _edge_gaps(v, edges, new_t, tn)
+        gaps_new += _edge_gaps(v, edges, new_t, tn, cover=cover)
+        uv, nrm = g["uvs"].astype(float), gltf_to_model(g["normals"].astype(float))
+        strip = _under_skirt(v, f, uv, nrm, edges, ge)
+        if strip is not None:
+            sv, sf, suv, sn = strip
+            f = np.concatenate([f, sf + len(v)])
+            v, uv, nrm = np.concatenate([v, sv]), np.concatenate([uv, suv]), np.concatenate([nrm, sn])
+            n_strip += len(sf) // 2
+            # check: the same edges against the slab now have the strips under them
+            gaps_fixed += [(s_, p_, np.minimum(z_, np.where(np.isfinite(zs_), zs_ + 0.0, z_)), zs_)
+                           for (s_, p_, z_, zs_) in ge]
+        else:
+            gaps_fixed += ge
+        if not ok.any() and strip is None:
+            continue
+        out[a["file"]] = (a, v, f, uv, nrm, g["material"])
     stats = {"slab_assets": sum(1 for a, *_ in out.values() if a["kind"] == "groundplane"),
              "riser_assets": sum(1 for a, *_ in out.values() if a["kind"] == "riser"),
-             "slab_vertices_lowered": n_low, "slab_lowered_max_m": round(lowest, 2), "skirt_vertices_lowered": n_skirt}
+             "slab_vertices_lowered": n_low, "slab_lowered_max_m": round(lowest, 2), "skirt_vertices_lowered": n_skirt,
+             "under_wall_strips": n_strip, "wall_gaps_before": gap_stats(gaps_old),
+             "wall_gaps_lowered_without_strips": gap_stats(gaps_new), "wall_gaps_after": gap_stats(gaps_fixed)}
     log(f"slab_lower: {stats}")
     return {"out": out, "stats": stats}
 

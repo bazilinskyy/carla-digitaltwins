@@ -82,7 +82,39 @@ def test_the_road_mesh_under_the_datum_pulls_the_slab_down():
     road = ue.RoadMeshZ(np.array([[[5, 5, -1.0], [15, 5, -1.0], [10, 15, -1.0]]]))   # a road 1 m under the datum
     v, f = _square(0.0, 0.0)
     (z,) = ue.slab_heights(Flat(), [((0, 0), v, f)], road, check_m=0.5)
-    assert z.max() <= -1.0 - ue.GROUND_PLANE_DROP + 1e-6
+    assert _under(v, f, z, road) <= 1e-3        # under the road everywhere under it
+
+
+def _under(v, f, z, road, n=41):
+    """The most the slab (v, f, z) stands over road - GROUND_PLANE_DROP at points of the road's footprint."""
+    worst = -np.inf
+    for t in road.tris:
+        for i in np.linspace(0, 1, n):
+            for j in np.linspace(0, 1 - i, max(2, int(n * (1 - i)))):
+                p = (1 - i - j) * t[0] + i * t[1] + j * t[2]
+                for tri in f:
+                    a, b, c = (np.r_[v[k], z[k]] for k in tri)
+                    m = np.array([[b[0] - a[0], c[0] - a[0]], [b[1] - a[1], c[1] - a[1]]])
+                    l1, l2 = np.linalg.solve(m, p[:2] - a[:2])
+                    if l1 >= -1e-9 and l2 >= -1e-9 and l1 + l2 <= 1 + 1e-9:
+                        worst = max(worst, (1 - l1 - l2) * a[2] + l1 * b[2] + l2 * c[2] - (p[2] - ue.GROUND_PLANE_DROP))
+    return worst
+
+
+def test_only_the_corners_by_a_low_road_go_down_by_its_depth():
+    """A road piece 1 m deep near one corner of a 20 m cell: that corner goes down by 1 m, the others much less
+    (the first cut sank all three vertices of the triangle by its worst point: creases 6 m deep through lawns)."""
+    class Flat:
+        def sample_z(self, x, y, layer=None, ground=False):
+            return np.zeros(np.shape(x)) if np.ndim(x) else 0.0
+    road = ue.RoadMeshZ(np.array([[[0, 0, -1.0], [3, 0, -1.0], [0, 3, -1.0]]]))
+    v = np.array([[0, 0], [20, 0], [20, 20], [0, 20]], float)
+    f = np.array([[0, 1, 3], [1, 2, 3]])
+    (z,) = ue.slab_heights(Flat(), [((0, 0), v, f)], road, check_m=0.5)
+    assert _under(v, f, z, road) <= 1e-3
+    assert z[0] <= -1.0 - ue.GROUND_PLANE_DROP + 1e-6          # the corner at the road
+    assert z[2] == -ue.GROUND_PLANE_DROP                        # the corner of the other triangle: untouched
+    assert z[1] > -0.6 and z[3] > -0.6                          # the two shared corners: far less than the road's 1 m
 
 
 def test_a_base_surface_is_kept_where_nothing_is_lowered():
@@ -139,3 +171,46 @@ def test_slab_lower_cuts_lowers_and_keeps_uvs(tmp_path):
     assert np.allclose(np.sort(s[:, 2])[-2:], 0.15)              # its top stays
     assert slab_lower.restore(ue)
     assert len(ue_mod.read_glb(ue / "meshes/gp.glb")["faces"]) == 2
+
+
+def test_slab_lower_closes_the_slit_under_a_long_wall(tmp_path):
+    """A 20 m wall (one quad) beside a road in a sag: its ends stay where the slab stays, the slab sinks between
+    them, and a strip under the wall closes the opening (the seam through ZurichHB's lawn after the first cut)."""
+    import json, sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+    import slab_lower
+    u = tmp_path / "ue"
+    (u / "meshes").mkdir(parents=True)
+    v = np.array([[0, 0, -0.35], [20, 0, -0.35], [20, 20, -0.35], [0, 20, -0.35]], float)
+    f = np.array([[0, 1, 2], [0, 2, 3]])
+    b1 = ue.write_glb(u / "meshes/gp.glb", "gp", v, np.tile([0, 0, 1.0], (4, 1)), v[:, :2] / 10, f, "groundplane")
+    xs = np.array([0, 6, 10, 14, 20], float)
+    zr = np.array([0, 0, -1.2, 0, 0], float)
+    rv = np.array([[x, y, z] for x, z in zip(xs, zr) for y in (7, 12)], float)
+    rf = np.array([[2 * i, 2 * i + 2, 2 * i + 3] for i in range(4)] + [[2 * i, 2 * i + 3, 2 * i + 1] for i in range(4)])
+    b2 = ue.write_glb(u / "meshes/road.glb", "road", rv, np.tile([0, 0, 1.0], (len(rv), 1)), rv[:, :2], rf, "drivable")
+    # the wall of a lawn plate along y 6.5, x 0..20, from 0.15 down to -0.5
+    sv = np.array([[0, 6.5, 0.15], [20, 6.5, 0.15], [20, 6.5, -0.5], [0, 6.5, -0.5]], float)
+    b3 = ue.write_glb(u / "meshes/riser.glb", "riser", sv, np.tile([0, -1.0, 0], (4, 1)),
+                      np.array([[0, 0.85], [23.3, 0.85], [23.3, 0.994], [0, 0.994]]), np.array([[0, 1, 2], [0, 2, 3]]), "riser")
+    man = {"name": "T", "assets": [
+        dict(kind="groundplane", asset="gp", file="meshes/gp.glb", layer=0, tile=[0, 0], bbox_ue=b1),
+        dict(kind="drivable", asset="road", file="meshes/road.glb", layer=0, tile=[0, 0], bbox_ue=b2),
+        dict(kind="riser", asset="riser", file="meshes/riser.glb", layer=0, tile=[0, 0], bbox_ue=b3)]}
+    (u / "manifest.json").write_text(json.dumps(man))
+    res = slab_lower.apply(u)
+    st = res["stats"]
+    assert st["wall_gaps_lowered_without_strips"]["wall_gap_m"] > 1.0      # the slab sank under the wall's middle
+    assert st["under_wall_strips"] > 0 and st["wall_gaps_after"]["wall_gap_m"] == 0
+    g = ue.read_glb(u / "meshes/riser.glb")
+    w = ue.gltf_to_model(g["positions"].astype(float))
+    gp = ue.read_glb(u / "meshes/gp.glb")
+    gv = ue.gltf_to_model(gp["positions"].astype(float))
+    slab = ue.RoadMeshZ(gv[gp["faces"].astype(np.int64)])
+    # along the wall the lowest wall point at each x is under the slab there
+    for x in np.linspace(0.5, 19.5, 39):
+        zs = ue._tri_z_min(slab.tris, slab.tree, np.array([[x, 6.5]]))[0]
+        near = np.abs(w[:, 0] - x) <= 0.51
+        assert w[near, 2].min() <= zs + 1e-6
+    assert np.all((g["uvs"][:, 1] >= 0.85 - 1e-6) & (g["uvs"][:, 1] <= 0.994 + 1e-6))   # on the stone band

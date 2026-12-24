@@ -727,7 +727,8 @@ def slab_heights(model: TwinModel, pieces: list, roadz: Optional["RoadMeshZ"], d
     less ``drop`` at each vertex, lowered where the slab between its vertices (linear over each triangle) would come
     up through a surface: every triangle is checked at points ``check_m`` apart that lie under the ground-level
     surfaces (``roadz``: a RoadMeshZ of layer 0's roads, pavements, plates) against the lower of the datum and that
-    mesh, less ``drop``, and its three vertices go down by the most it stands above them.
+    mesh, less ``drop``, and its vertices go down by the least that brings every such point under it (the vertex
+    nearest a point the most).
     One vertex (the same xy in several pieces) takes one height, so the slab stays closed. ``base(xy)``: the vertex
     heights before lowering instead of the datum less ``drop`` (the export: the 20 m slab's surface at the 5 m
     vertices, so the slab is the old one wherever nothing is lowered and lawns, trees and props on it keep their
@@ -746,7 +747,16 @@ def slab_heights(model: TwinModel, pieces: list, roadz: Optional["RoadMeshZ"], d
     road_tree = roadz.tree if road_tris is not None else None
     lower: dict[tuple[float, float], float] = {}
     n_low = 0
+    gid: dict[tuple[float, float], int] = {}            # one index per vertex xy over all pieces
+    z0: list[float] = []
+    c_idx, c_w, c_lim = [], [], []
     for (tile, v, f), z, kk in zip(pieces, zs, keys):
+        vid = np.empty(len(kk), dtype=np.int64)
+        for k, key in enumerate(kk):
+            if key not in gid:
+                gid[key] = len(z0)
+                z0.append(float(z[k]))
+            vid[k] = gid[key]
         tri = np.concatenate([v[f], z[f][:, :, None]], axis=2)          # (m, 3, 3)
         edge = np.max(np.linalg.norm(tri[:, [1, 2, 0], :2] - tri[:, :, :2], axis=2), axis=1)
         pts, owner, w_all = [], [], []
@@ -768,13 +778,35 @@ def slab_heights(model: TwinModel, pieces: list, roadz: Optional["RoadMeshZ"], d
         zd = np.asarray(model.sample_z(P[:, 0], P[:, 1], ground=True), dtype=np.float64) - drop
         near = np.isfinite(zr) & (~np.isfinite(zd) | (zr > zd - SLAB_ROAD_REACH_M))    # zd inf: no datum (slab_lower)
         lim = np.where(near, np.minimum(zd, zr), np.inf)
-        over = np.zeros(len(f))
-        np.maximum.at(over, O, zs_slab - lim)
-        for t in np.nonzero(over > 1e-3)[0]:
-            for k in f[t]:
-                key = kk[k]
-                if over[t] > lower.get(key, 0.0):
-                    lower[key] = float(over[t])
+        bad = zs_slab - lim > 1e-3
+        if bad.any():
+            c_idx.append(vid[f[O[bad]]])
+            c_w.append(W[bad])
+            c_lim.append(lim[bad])
+    # Each check point under a surface is a constraint on its triangle's three vertices (the slab there is linear in
+    # them): it must not stand over lim. Each violated one takes the smallest change that meets it (its projection:
+    # vertex k down by over * w_k / sum(w^2), so the vertex nearest the point goes down most), and every vertex goes
+    # down by the most any of its points asks; all weights are positive, so one pass meets them all. Before (round
+    # 82, first cut) all three vertices of a triangle went down by its worst point: a corner that stood right sank
+    # with the one by the road, up to 6 m under the lawn beside it, and the lawn's seams showed the hole (ZurichHB,
+    # net80 2026-12-24).
+    if c_idx:
+        Z0 = np.array(z0)
+        Z = Z0.copy()
+        I, Wt, Lm = np.concatenate(c_idx), np.concatenate(c_w), np.concatenate(c_lim)
+        for _ in range(4):                       # one pass is enough in exact arithmetic; a few for rounding
+            over_c = np.einsum("ij,ij->i", Wt, Z[I]) - Lm
+            b = over_c > 1e-4
+            if not b.any():
+                break
+            w = Wt[b]
+            d = over_c[b][:, None] * w / np.maximum((w * w).sum(1, keepdims=True), 1e-12)
+            drop = np.zeros(len(Z))
+            np.maximum.at(drop, I[b].ravel(), d.ravel())
+            Z -= drop
+        inv = {i: key for key, i in gid.items()}
+        for i in np.nonzero(Z0 - Z > 1e-3)[0]:
+            lower[inv[int(i)]] = float(Z0[i] - Z[i])
     out = []
     for z, kk in zip(zs, keys):
         d = np.array([lower.get(key, 0.0) for key in kk])
