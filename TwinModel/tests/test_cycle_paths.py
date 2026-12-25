@@ -1,6 +1,7 @@
 """tools/cycle_paths.py: red cycle paths cut into the twin's own surface meshes."""
 import importlib.util
 import json
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -208,23 +209,84 @@ def test_cutting_pass_after_pass_along_the_same_edge_leaves_no_hole():
 
 
 def test_a_sliver_cut_off_stays_with_its_triangle():
-    """A region that only grazes a triangle (a corner under MIN_PIECE_M2 and a small share of it) does not cut it:
-    no needle triangles (Unreal's tangents and Nanite make dark streaks of them), and nothing is lost."""
+    """A region that only grazes a triangle (a corner under MIN_PIECE_M2, a small share of it, and within SNAP_M of
+    the outline) does not cut it: no needle triangles (Unreal's tangents and Nanite make dark streaks of them), and
+    nothing is lost. A corner that reaches further is cut, however small its share (tiles80 2026-12-23)."""
     from shapely.geometry import Polygon
     cp = _tool()
     v = np.array([[0, 0, 0], [4, 0, 0], [0, 4, 0]], float)
     n = np.tile([0.0, 0.0, 1.0], (3, 1))
     f = np.array([[0, 1, 2]])
-    graze = Polygon([(-1, -1), (0.05, -1), (0.05, 0.05), (-1, 0.05)])        # 0.0025 m2 of the corner
+    e = cp.SNAP_M * 0.6
+    graze = Polygon([(-1, -1), (e, -1), (e, e), (-1, e)])                  # a corner within SNAP_M
     rest, part, m2 = cp.split_mesh(v, n, v[:, :2], f, graze)
     assert len(part[2]) == 0 and len(rest[3]) == 1 and m2 == 0.0
     most = Polygon([(-1, -1), (5, -1), (5, 5), (-1, 5)]).difference(graze)  # all of it but that corner
     rest, part, m2 = cp.split_mesh(v, n, v[:, :2], f, most)
     assert len(rest[3]) == 0 and len(part[2]) == 1 and abs(m2 - 8.0) < 1e-9
+    corner = Polygon([(-1, -1), (0.05, -1), (0.05, 0.05), (-1, 0.05)])    # 0.0025 m2, but 5 cm out: cut
+    rest, part, m2 = cp.split_mesh(v, n, v[:, :2], f, corner)
+    assert abs(m2 - 0.0025) < 1e-9 and abs(_cover([(rest[0], rest[3])]).area - (8.0 - 0.0025)) < 1e-9
     half = Polygon([(-1, -1), (1, -1), (1, 5), (-1, 5)])                    # a real cut: both sides kept
     rest, part, m2 = cp.split_mesh(v, n, v[:, :2], f, half)
     assert abs(m2 - (8.0 - 0.5 * 3 * 3)) < 1e-9
     assert abs(_cover([(rest[0], rest[3])]).area + m2 - 8.0) < 1e-9
+
+
+def test_a_long_thin_triangle_never_moves_the_outline():
+    """A long thin triangle across the outline whose tip is under 2 % of it (TUeCampusWin ground_2_m2, 3.7 m x 0.23
+    m) went whole to the bigger side: a red spike 0.23 m out of the path, or, mirrored, a ground sliver 1 m into it
+    with a step in the band beside it. Now the painted part follows the region to SNAP_M either way."""
+    import shapely
+    from shapely.geometry import Polygon
+    cp = _tool()
+    v = np.array([[605.228, -263.654, 1.0], [605.0, -260.0, 1.0], [605.0, -263.727, 1.0]])
+    n = np.tile([0.0, 0.0, 1.0], (3, 1))
+    f = np.array([[0, 1, 2]])
+    tri = Polygon(v[:, :2])
+    for red in (shapely.box(600, -270, 610, -260.23),                    # the tip (0.004 m2, 1 %) outside
+                shapely.box(600, -260.6, 610, -250)):                    # mirrored: only the tip (0.016 m2, 4 %) red
+        rest, part, m2 = cp.split_mesh(v, n, v[:, :2], f, red)
+        want = tri.intersection(red)
+        got = _cover([(part[0], part[2])])
+        assert got.symmetric_difference(want).area < 1e-6 and abs(m2 - want.area) < 1e-6
+        assert got.hausdorff_distance(want) < cp.SNAP_M if not got.is_empty else want.is_empty
+        assert abs(_cover([(rest[0], rest[3])]).area + m2 - tri.area) < 1e-6
+
+
+def test_the_edge_band_is_not_dropped_from_long_triangles():
+    """A 0.12 m edge band across long terrain triangles is under 2 % of each: it was left out of them, so the band had
+    gaps (TUeCampusWin: 1373 m of the red's outline without band). The band is cut out of every triangle it crosses."""
+    import shapely
+    cp = _tool()
+    xs = np.arange(0.0, 10.01, 0.5)
+    v = np.array([[x, 0.0, 1.0] for x in xs] + [[x + 0.25, 12.0, 1.0] for x in xs])
+    k = len(xs)
+    f = np.array([[i, i + 1, k + i] for i in range(k - 1)] + [[i + 1, k + i + 1, k + i] for i in range(k - 1)])
+    n = np.tile([0.0, 0.0, 1.0], (len(v), 1))
+    red = shapely.box(-5, 6.0, 15, 30)
+    band = red.buffer(cp.BAND_M, join_style=2).difference(red)
+    rest, part, m2 = cp.split_mesh(v, n, v[:, :2], f, red)
+    rest, bpart, b2 = cp.split_mesh(*rest, band)
+    surf = _cover([(v, f)])
+    want = surf.intersection(band)
+    assert abs(b2 - want.area) < 1e-6 and _cover([(bpart[0], bpart[2])]).symmetric_difference(want).area < 1e-6
+
+
+def test_paving_uvs_stay_small_and_line_up():
+    """Piece UVs are metres / TILE_M less a whole multiple of UV_STEP: small numbers (the bake keeps 16-bit UVs or a
+    short float mantissa, and at a few km the tile joints wobbled), and the same pattern on every piece."""
+    sys.path.insert(0, str(TOOL.parent))
+    import paving_textures as pt
+    rng = np.random.default_rng(3)
+    for x0 in (0.0, 470.0, -3100.0, 2950.0):
+        xy = rng.uniform(0, 20, (50, 2)) + [x0, -x0 / 2]
+        uv, off = pt.tile_uv(xy)
+        assert np.all(uv >= 0) and np.all(uv < pt.UV_STEP + 20 / pt.TILE_M)
+        assert np.allclose(np.mod(off, pt.UV_STEP), 0)
+        assert np.allclose(np.mod(uv - xy / pt.TILE_M + 0.5, 1.0), 0.5)       # whole UV units off: seamless
+        uv2, _ = pt.tile_uv(xy[:5], off)
+        assert np.allclose(uv2, uv[:5])
 
 
 def test_polygons_of_nested_results():
@@ -582,3 +644,111 @@ def test_a_mid_block_cycle_path_crossing_is_left_alone(tmp_path, monkeypatch):
     ue = _crossing_export(tmp_path, cp, monkeypatch, band)
     rep = cp.apply(ue, "NL", tmp_path / "m.xodr", log=lambda *_: None, tex_px=64, tiles=False)
     assert rep["crossings"] == {}
+
+
+def _face_up(v, f):
+    t = v[f]
+    return np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])[:, 2]
+
+
+def test_cut_passes_merge_coplanar_triangles_back():
+    """Leaner cuts (real74 2026-12-23: EhvCity's tiles step grew its re-cut meshes 3x): after each cut, flat triangles
+    of one plane and uv map are joined and triangulated again. Far fewer triangles, the same surface, its uvs and
+    normals from the source, every face still facing up, and no hole between the rest and the pieces."""
+    import shapely
+    from shapely.geometry import Polygon
+    cp = _tool()
+    v, n, uv, f = _grid_mesh(0, 0, 20, 20, 0.4)
+    src = _cover([(v, f)])
+    red = Polygon([(0, 8.03), (20, 9.71), (20, 11.71), (0, 10.03)])
+    band = red.buffer(cp.BAND_M, join_style=2).difference(red)
+    foot = Polygon([(0, 10.0)] + [(x, 12.9 + 0.13 * np.sin(x * 1.7)) for x in np.arange(0, 20.01, 0.37)]
+                   + [(20, 15.0), (0, 15.0)]).difference(red.buffer(cp.BAND_M, join_style=2))
+    counts = {}
+    for merge in (False, True):
+        rest, pieces = (v, n, uv, f), []
+        for reg in (red, band, foot):
+            shapely.prepare(reg)
+            rest, part, m2 = cp.split_mesh(*rest, reg, prepared=True, merge=merge)
+            pieces.append(part)
+            assert abs(m2 - _cover([(part[0], part[2])]).area) < 1e-6
+        counts[merge] = len(rest[3]) + sum(len(p[2]) for p in pieces)
+        out = _cover([(rest[0], rest[3])] + [(p[0], p[2]) for p in pieces])
+        assert src.difference(out).area < 1e-3 and abs(out.area - src.area) < 1e-3
+        assert np.allclose(rest[0][:, 2], 1.0) and all(np.allclose(p[0][:, 2], 1.0) for p in pieces)
+        assert np.allclose(rest[2], rest[0][:, :2] * 0.1, atol=1e-9)          # the source's uv map
+        assert np.allclose(rest[1], [0.0, 0.0, 1.0])
+        assert (_face_up(rest[0], rest[3]) > 0).all() and all((_face_up(p[0], p[2]) > 0).all() for p in pieces)
+    assert counts[True] < 0.5 * counts[False], counts
+
+
+def test_merge_coplanar_keeps_creases_kerbs_and_uv_seams():
+    """Only triangles of one plane, one uv map and one normal map are joined: a ridge stays a ridge, a kerb face stays
+    as it was, and two pavements with different uv maps are not joined across their seam."""
+    cp = _tool()
+    va, na, uva, fa = _grid_mesh(0, 0, 4, 4, 0.25)
+    va[:, 2] = 1.0 + 0.1 * va[:, 0]                                  # a slope rising east ...
+    vb, nb, uvb, fb = _grid_mesh(4, 0, 8, 4, 0.25)
+    vb[:, 2] = 1.4 - 0.1 * (vb[:, 0] - 4)                            # ... and falling again: a ridge at x 4
+    vc, nc, uvc, fc = _grid_mesh(8, 0, 12, 4, 0.25)
+    uvc = uvc + 0.5                                                  # level, another uv map from x 8
+    vc[:, 2] = 1.0
+    vd, nd, uvd, fd = _grid_mesh(12, 0, 16, 4, 0.25)
+    vd[:, 2] = 1.0
+    kerb_v = np.array([[0, 0, 1.0], [4, 0, 1.4], [4, 0, 1.25], [0, 0, 0.85]])     # a steep face along y 0
+    kerb_f = np.array([[0, 3, 2], [0, 2, 1]])
+    parts = [(va, na, uva, fa), (vb, nb, uvb, fb), (vc, nc, uvc, fc), (vd, nd, uvd, fd),
+             (kerb_v, np.tile([0, -1.0, 0], (4, 1)), np.zeros((4, 2)), kerb_f)]
+    v, n, uv, f, base = [], [], [], [], 0
+    for pv, pn, puv, pf in parts:
+        v.append(pv); n.append(pn); uv.append(puv); f.append(pf + base); base += len(pv)
+    v, n, uv, f = np.concatenate(v), np.concatenate(n), np.concatenate(uv), np.concatenate(f)
+    v2, n2, uv2, f2 = cp.merge_coplanar(v, n, uv, f)
+    assert len(f2) < len(f) / 4
+    t = v2[f2]
+    cx = t[:, :, 0].mean(axis=1)
+    steep = np.abs(_face_up(v2, f2)) < 1e-9
+    assert steep.sum() == 2                                          # the kerb face, untouched
+    flat = ~steep
+    west, east, lvl = flat & (cx < 4), flat & (cx > 4) & (cx < 8), flat & (cx > 8)
+    assert np.allclose(t[west][:, :, 2], 1.0 + 0.1 * t[west][:, :, 0])
+    assert np.allclose(t[east][:, :, 2], 1.4 - 0.1 * (t[east][:, :, 0] - 4))
+    assert np.allclose(t[lvl][:, :, 2], 1.0)
+    # uvs: x 8-12 keep +0.5, x 12-16 none: no triangle spans the seam at x 12
+    tu = uv2[f2]
+    seam_l, seam_r = lvl & (t[:, :, 0].max(axis=1) <= 12 + 1e-9), lvl & (t[:, :, 0].min(axis=1) >= 12 - 1e-9)
+    assert (seam_l | seam_r)[lvl].all()
+    assert np.allclose(tu[seam_l], t[seam_l][:, :, :2] * 0.1 + 0.5) and np.allclose(tu[seam_r], t[seam_r][:, :, :2] * 0.1)
+    assert (_face_up(v2, f2)[flat] > 0).all()
+
+
+def test_bgt_outlines_lose_their_centimetre_steps():
+    """The BGT draws arcs at centimetre steps; each step became a triangle corner in every mesh the outline cuts.
+    simplify_rings keeps the shape to BGT_SIMPLIFY_M, its hole included, with a small share of the vertices."""
+    from shapely.geometry import Polygon
+    cp = _tool()
+    a = np.linspace(0, 2 * np.pi, 3142)[:-1]                        # a 5 m circle in 1 cm steps
+    outer = [(5 * np.cos(t), 5 * np.sin(t)) for t in a]
+    hole = [(1 + 0.5 * np.cos(t), 0.5 * np.sin(t)) for t in a[::5]]
+    rings = cp.simplify_rings([outer, hole])
+    p0, p1 = Polygon(outer, [hole]), Polygon(rings[0], rings[1:])
+    assert len(rings) == 2 and len(rings[0]) < 0.1 * len(outer)
+    assert p1.is_valid and p0.symmetric_difference(p1).area < 2 * cp.BGT_SIMPLIFY_M * p0.length
+    assert p0.hausdorff_distance(p1) <= cp.BGT_SIMPLIFY_M + 1e-9
+
+
+def test_merging_keeps_every_corner_the_cut_made():
+    """The merge drops only outline points float32 cannot tell apart: a real bend of 0.2 mm stays, else the piece
+    beside it keeps the corner and a hairline opens between them, where the ground below shows through."""
+    from shapely.geometry import Polygon
+    cp = _tool()
+    v, n, uv, f = _grid_mesh(0, 0, 4, 4, 0.25)
+    cut = Polygon([(-1, -1), (5, -1), (5, 2.03), (2.1, 2.0302), (-1, 2.03)])      # a 0.2 mm kink at x 2.1
+    rest, part, m2 = cp.split_mesh(v, n, uv, f, cut, merge=False)
+    before = _cover([(part[0], part[2])])
+    mv, mn, muv, mf = cp.merge_coplanar(part[0], part[1], np.zeros((len(part[0]), 2)), part[2])
+    assert len(mf) < len(part[2])
+    after = _cover([(mv, mf)])
+    assert after.symmetric_difference(before).area < 1e-9
+    rv, rn, ruv, rf = cp.merge_coplanar(*rest)
+    assert _cover([(rv, rf)]).symmetric_difference(_cover([(rest[0], rest[3])])).area < 1e-9

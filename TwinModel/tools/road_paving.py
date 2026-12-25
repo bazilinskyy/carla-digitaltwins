@@ -28,10 +28,13 @@ OpenDRIVE road is taken in SEG_M stretches; where BGT road parts of a known surf
 stretch's lanes, the larger of ``gesloten verharding`` (asphalt, concrete: no paving) and ``open verharding`` (bricks,
 blocks, tiles: paved) wins, the open kind by BGT's finer type (``plus_fysiek_voorkomen``, BGT_PLUS) or, without
 one, by OSM's material when OSM has an open one, else NL_BRICK; elsewhere OSM's surface as above (bgt_stretch_styles).
+Where the carriageway parts cover too little, the BGT's other road parts (footways, pedestrian areas: bgt_others, from
+tools/junction_bgt.py's cache) count too, and a junction's connecting road takes, on stretches the BGT does not decide,
+the surface of its nearest BGT-decided stretch instead of OSM's junction fallback (asphalt).
 OSM alone disagreed with BGT on 7-20 % of the carriageway of the four Dutch twins (net80, 2026-12-23: brick on BGT
 asphalt 0.5-6.5k m2, asphalt on BGT paving 7-40k m2 per twin). Other countries are untouched.
 
-UVs are metres / TILE_M (2 m) in world axes; herringbone reads the same in every direction. The bake needs no change:
+UVs are metres / TILE_M (2 m) in world axes (less whole UV units: paving_textures.tile_uv); herringbone reads the same in every direction. The bake needs no change:
 the new assets keep their kind, material and semantic and carry a ``texture`` key (bake_level.asset_key). With
 ``--xodr IN OUT`` the OpenDRIVE header gets ``<userData code="twinPaving" value="clinker,sett"/>`` so a simulator
 that lays its own paving overlays (coupled-carla) knows the level has them built in.
@@ -294,6 +297,36 @@ def bgt_roads(man: dict, cache: Path, log=print, timeout: int = 120) -> list:
     return out
 
 
+JUNCTION_CACHE = "bgt_junction_parts.json"   # tools/junction_bgt.py's cache: every wegdeel function, no finer type
+
+
+def bgt_others(man: dict, ue: Path) -> list:
+    """The BGT's other road parts (wegdeel functions outside BGT_ROADS: voetpad, voetgangersgebied, fietspad, ...)
+    of a known surface, from tools/junction_bgt.py's cache when the export has it (it runs before this step), in
+    bgt_roads' form with no finer type. [] without that cache: the carriageway parts alone decide, as before."""
+    from pyproj import Transformer
+    from shapely.geometry import shape
+    import shapely
+    cache = Path(ue) / JUNCTION_CACHE
+    if not cache.exists():
+        return []
+    data = json.loads(cache.read_text())
+    proj = re.sub(r"\s*\+geoidgrids=\S+|\s*\+vunits=\S+", "", man["geo_reference"])
+    tr = Transformer.from_crs(data.get("crs", "EPSG:28992"), proj, always_xy=True)
+    out = []
+    for q in data.get("parts", []):
+        if q.get("c") != "wegdeel" or str(q.get("f") or "").startswith(BGT_ROADS):
+            continue
+        if q.get("s") not in (BGT_OPEN, BGT_CLOSED):
+            continue
+        g = shape(q["g"]).buffer(0)
+        if g.is_empty:
+            continue
+        g = shapely.transform(g, lambda xy: np.column_stack(tr.transform(xy[:, 0], xy[:, 1])))
+        out.append((g, q["s"], None, int(q.get("h") or 0)))
+    return out
+
+
 def bgt_for(region: str, man: dict, ue: Path, xodr, log=print):
     """The BGT road parts for a Dutch twin with an OpenDRIVE (bgt_roads), else None: the data source goes by country,
     every other twin is paved from OSM alone, as before."""
@@ -315,55 +348,82 @@ def _style_at(st, segs, s: float):
     return segs[-1][2]
 
 
-def bgt_stretch_styles(xodr: Path, styles: dict, bgt: list) -> tuple:
+def bgt_stretch_styles(xodr: Path, styles: dict, bgt: list, others: list | None = None) -> tuple:
     """road_styles with the BGT first (see the module doc): every road in SEG_M stretches; a stretch whose lanes BGT
     road parts of a known surface cover for at least BGT_MIN_COVER takes BGT's surface, else OSM's. -> (styles, report
-    {"bgt_m", "osm_m", "changed_m"}: metres of road decided by BGT, by OSM, and where BGT changed OSM's surface)."""
+    {"bgt_m", "osm_m", "changed_m", "filled_m"}: metres of road decided by BGT, by OSM, where BGT changed OSM's
+    surface, and of connecting road filled from its own BGT-decided stretches).
+
+    ``others`` (bgt_others: footways, pedestrian areas, cycle tracks) count where the carriageway parts alone cover too
+    little: a junction's connecting lanes crossing a paved pedestrian area take its paving. A junction's connecting
+    road keeps no OSM fallback on stretches nothing in the BGT decides (a passage under a building): they take the
+    surface of the nearest stretch of the same road the BGT decided (DelftCentre j109, net80 2026-12-24: the lanes
+    through a brick plaza and its passage, BGT voetgangersgebied / open verharding, were built as an asphalt piece)."""
     import math
     import shapely
     from twinmodel import xodrlanes
     rlist = xodrlanes.roads(xodr)
     geo = {rd.id: rd for rd in rlist}
-    by_road = {}
+    by_road, junction_of = {}, {}
     for ln in xodrlanes.lanes(xodr, LANE_TYPES, road_list=rlist):
         if not ln.polygon.is_empty and ln.polygon.area > 1e-3:
             by_road.setdefault(ln.road, []).append(ln.polygon)
+            junction_of[ln.road] = ln.junction
     trees = {}
     for h in sorted({b[3] for b in bgt}):
         items = [b for b in bgt if b[3] == h and b[1] in (BGT_OPEN, BGT_CLOSED)]
         if items:
             trees[h] = (STRtree([b[0] for b in items]), items)
-    out, rep = dict(styles), {"bgt_m": 0.0, "osm_m": 0.0, "changed_m": 0.0}
+    otrees = {}
+    for h in sorted({b[3] for b in others or []}):
+        items = [b for b in others if b[3] == h and b[1] in (BGT_OPEN, BGT_CLOSED)]
+        if items:
+            otrees[h] = (STRtree([b[0] for b in items]), items)
+    out, rep = dict(styles), {"bgt_m": 0.0, "osm_m": 0.0, "changed_m": 0.0, "filled_m": 0.0}
     for rid, polys in sorted(by_road.items()):
         rd = geo.get(rid)
         if rd is None or rd.length <= 0:
             continue
         st, layer, segs = (tuple(styles.get(rid) or (None, 0)) + (None,))[:3]
-        tree = trees.get(layer)
+        tree, otree = trees.get(layer), otrees.get(layer)
         region = shapely.union_all(polys)
         n = max(1, int(math.ceil(rd.length / SEG_M)))
-        new = []
+        rows = []
         for k in range(n):
             s0, s1 = rd.length * k / n, rd.length * (k + 1) / n
             osm_st = _style_at(st, segs, 0.5 * (s0 + s1))
             pick, by_bgt = osm_st, False
-            piece = region.intersection(_cell(rd, s0, s1)) if tree is not None else None
+            piece = region.intersection(_cell(rd, s0, s1)) if (tree or otree) is not None else None
             if piece is not None and piece.area > 1e-3:
                 cov, plus = {BGT_OPEN: 0.0, BGT_CLOSED: 0.0}, {}
-                for q in tree[0].query(piece):
-                    g, surf, pl, _h = tree[1][int(q)]
-                    a = g.intersection(piece).area
-                    if a > 0:
-                        cov[surf] += a
-                        if surf == BGT_OPEN:
-                            plus[pl] = plus.get(pl, 0.0) + a
+                for t_ in [x for x in (tree, otree) if x is not None]:
+                    if t_ is otree and cov[BGT_OPEN] + cov[BGT_CLOSED] >= BGT_MIN_COVER * piece.area:
+                        break       # the carriageway parts decide alone where they cover enough
+                    for q in t_[0].query(piece):
+                        g, surf, pl, _h = t_[1][int(q)]
+                        a = g.intersection(piece).area
+                        if a > 0:
+                            cov[surf] += a
+                            if surf == BGT_OPEN:
+                                plus[pl] = plus.get(pl, 0.0) + a
                 if cov[BGT_OPEN] + cov[BGT_CLOSED] >= BGT_MIN_COVER * piece.area:
                     by_bgt = True
                     if cov[BGT_CLOSED] >= cov[BGT_OPEN]:
                         pick = None
                     else:
-                        pl = max(plus, key=plus.get)
+                        known = {k_: v_ for k_, v_ in plus.items() if k_}
+                        pl = max(known, key=known.get) if known else None
                         pick = BGT_PLUS.get(str(pl or "").lower()) or (osm_st if osm_st in OPEN_STYLES else NL_BRICK)
+            rows.append([s0, s1, pick, by_bgt, osm_st])
+        if junction_of.get(rid, -1) != -1 and any(r[3] for r in rows):
+            done = [r for r in rows if r[3]]
+            for r in rows:
+                if not r[3]:
+                    mid = 0.5 * (r[0] + r[1])
+                    r[2] = min(done, key=lambda d: abs(0.5 * (d[0] + d[1]) - mid))[2]
+                    rep["filled_m"] += r[1] - r[0]
+        new = []
+        for s0, s1, pick, by_bgt, osm_st in rows:
             rep["bgt_m" if by_bgt else "osm_m"] += s1 - s0
             if pick != osm_st:
                 rep["changed_m"] += s1 - s0
@@ -643,9 +703,10 @@ def apply(ue: Path, region: str = "NL", log=print, xodr: Path | None = None) -> 
         log(f"road paving: regions from the OpenDRIVE's lanes ({Path(xodr).name}: {len(styles)} roads, "
             f"{sum(1 for v in styles.values() if v[0])} paved; {len(ways)} roads mapped to OSM ways by the model)")
         if bgt:
-            styles, bgt_rep = bgt_stretch_styles(Path(xodr), styles, bgt)
+            styles, bgt_rep = bgt_stretch_styles(Path(xodr), styles, bgt, bgt_others(man, ue))
             log(f"road paving: BGT first: {bgt_rep['bgt_m']:.0f} m of road by BGT, {bgt_rep['osm_m']:.0f} m by OSM, "
-                f"{bgt_rep['changed_m']:.0f} m where BGT changed OSM's surface")
+                f"{bgt_rep['changed_m']:.0f} m where BGT changed OSM's surface, {bgt_rep['filled_m']:.0f} m of "
+                f"connecting road from its BGT-decided stretches")
     else:
         log("road paving: no OpenDRIVE: regions from OSM buffers")
     styles_used, area, new_assets = set(), {}, []
@@ -684,7 +745,7 @@ def apply(ue: Path, region: str = "NL", log=print, xodr: Path | None = None) -> 
         _backup(ue, a["file"])
         for s in sorted(cut):
             vs, ns, fs, m2 = cut[s]
-            uv = vs[:, :2] / TILE_M
+            uv = paving_textures.tile_uv(vs)[0]
             asset = f"{a['asset']}_pv_{s}"
             rel = f"meshes/paving/{asset}.glb"
             key = f"paving_{s}"

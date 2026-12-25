@@ -283,6 +283,47 @@ def test_bgt_under_half_the_lanes_leaves_osm(tmp_path):
     assert out[1][0] == "clinker" and rep["bgt_m"] == 0
 
 
+def test_bgt_pedestrian_areas_count_and_connecting_roads_fill_from_their_bgt_stretches(tmp_path):
+    """DelftCentre j109 (net80 2026-12-24): a junction's connecting lanes crossed a brick plaza (BGT voetgangersgebied,
+    open verharding) and a passage under a building (no BGT part): no carriageway part covered half the lanes, OSM's
+    junction fallback made an asphalt piece. The other road parts count now, and the connecting road's stretches
+    nothing decides take its nearest BGT-decided stretch; an ordinary road there keeps OSM's surface."""
+    from shapely.geometry import box
+    xodr = _xodr(tmp_path, [(1, 5, -50, 0, 0, 100, [(1, 3.0), (-1, 3.0)], None, None, None),    # connecting road
+                            (2, -1, -50, 20, 0, 100, [(1, 3.0), (-1, 3.0)], "r2", None, None)])  # ordinary road
+    styles = {1: (None, 0, None), 2: (None, 0, None)}
+    bgt = [(box(-50, -4, -30, 4), "open verharding", "gebakken klinkers", 0),        # carriageway, west end
+           (box(-50, 16, -30, 24), "open verharding", "gebakken klinkers", 0)]
+    others = [(box(-30, -4, 0, 4), "open verharding", None, 0),                        # plaza; 0..50: passage, nothing
+              (box(-30, 16, 0, 24), "open verharding", None, 0)]
+    out, rep = road_paving.bgt_stretch_styles(xodr, styles, bgt)                       # carriageway parts only
+    assert out[1][0] == "clinker" and 75 <= rep["filled_m"] <= 82                        # filled from its west end
+    assert out[2][2][-1][2] is None and out[2][2][0][1] <= 22                            # ordinary road: OSM after 20 m
+    out, rep = road_paving.bgt_stretch_styles(xodr, styles, bgt, others)
+    assert out[1][0] == "clinker" and out[1][2] is None                                 # all of it brick
+    st2, _, segs2 = out[2]
+    assert segs2[0][2] == "clinker" and abs(segs2[0][1] - 50) <= 2.1 and segs2[-1][2] is None   # OSM beyond the BGT
+    assert 45 <= rep["filled_m"] <= 52
+    # the carriageway parts still win where they cover enough: closed carriageway under an open footway stays asphalt
+    out, _ = road_paving.bgt_stretch_styles(xodr, styles, [(box(-50, -4, 50, 4), "gesloten verharding", None, 0)],
+                                            [(box(-50, -4, 50, 4), "open verharding", None, 0)])
+    assert out[1][0] is None and out[1][2] is None
+
+
+def test_bgt_others_reads_the_junction_cache(tmp_path):
+    import json as _json
+    man = {"geo_reference": "+proj=tmerc +lat_0=52.0 +lon_0=4.36 +k=1 +x_0=0 +y_0=0 +datum=WGS84 +units=m +no_defs"}
+    assert road_paving.bgt_others(man, tmp_path) == []
+    sq = {"type": "Polygon", "coordinates": [[[84000, 447000], [84010, 447000], [84010, 447010], [84000, 447010], [84000, 447000]]]}
+    parts = [{"c": "wegdeel", "f": "voetgangersgebied", "s": "open verharding", "h": 0, "g": sq},
+             {"c": "wegdeel", "f": "rijbaan lokale weg", "s": "open verharding", "h": 0, "g": sq},     # a carriageway: bgt_roads'
+             {"c": "wegdeel", "f": "voetpad", "s": "onverhard", "h": 0, "g": sq},                     # unknown surface
+             {"c": "begroeidterreindeel", "f": "", "s": "grasland overig", "h": 0, "g": sq}]
+    (tmp_path / road_paving.JUNCTION_CACHE).write_text(_json.dumps({"crs": "EPSG:28992", "parts": parts}))
+    got = road_paving.bgt_others(man, tmp_path)
+    assert len(got) == 1 and got[0][1] == "open verharding" and got[0][2] is None and abs(got[0][0].area - 100) < 2
+
+
 def test_only_dutch_twins_read_the_bgt(tmp_path, monkeypatch):
     calls = []
     monkeypatch.setattr(road_paving, "bgt_roads", lambda *a, **k: calls.append(a) or [])

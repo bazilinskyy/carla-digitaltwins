@@ -941,3 +941,29 @@ def test_twin_passes_no_footway_tiles_to_the_cycle_step(monkeypatch, tmp_path):
     args.func(args)
     cyc = [c for c in ran if len(c) > 1 and Path(c[1]).name == "cycle_paths.py"]
     assert len(cyc) == 1 and "--footway-tiles" in cyc[0] and "--no-footway-tiles" not in cyc[0]
+
+
+def test_twin_passes_its_own_height_file_to_the_build(monkeypatch, tmp_path):
+    # HelsinkiSenate, net80 2026-12-24: --dem-geotiff existed on `build` only, so a one-command twin could not use
+    # the city's terrain model
+    _offline_country(monkeypatch, "FI")
+    tif = tmp_path / "heights.tif"
+    tif.write_bytes(b"")
+    ran = []
+
+    def fake_run(cmd, log_path, cwd=None, watchdog=None, nice=0):
+        ran.append([str(c) for c in cmd])
+        return {"rc": 2, "seconds": 1.0, "peak_rss_gb": 0.0, "killed": None, "tail": []}   # stop after the build
+    monkeypatch.setattr(twin, "run", fake_run)
+    from twinmodel import cli
+    args = cli._build_parser().parse_args(["twin", "--bbox", *map(str, SALAMANCA), "--name", "Hel", "--out",
+                                           str(tmp_path / "hel"), "--cache", str(tmp_path / "data"), "--country", "FI",
+                                           "--dem-geotiff", str(tif)])
+    args.func(args)
+    build = next(c for c in ran if "build" in c)
+    assert build[build.index("--dem-geotiff") + 1] == str(tif.resolve())
+    args = cli._build_parser().parse_args(["twin", "--bbox", *map(str, SALAMANCA), "--name", "Hel", "--out",
+                                           str(tmp_path / "hel2"), "--cache", str(tmp_path / "data"), "--country", "FI"])
+    ran.clear()
+    args.func(args)
+    assert "--dem-geotiff" not in next(c for c in ran if "build" in c)

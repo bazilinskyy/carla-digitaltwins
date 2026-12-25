@@ -27,6 +27,19 @@ from PIL import Image
 
 TILE_M = 2.0      # one texture tile covers 2 x 2 m (road_paving.py writes UVs as metres / TILE_M)
 ASPHALT_TILE_M = 4.0    # the ground detail's asphalt tile (paving_detail): larger, its mottling must not grid
+UV_STEP = 4.0     # tile_uv takes whole multiples of this off a piece's UVs
+
+
+def tile_uv(xy, off=None):
+    """Texture-tile UVs of a paving piece: metres / TILE_M in world axes, less a whole multiple of UV_STEP chosen per
+    piece (or the given ``off``), so the values stay small. The pattern repeats every UV unit, so every piece still
+    lines up with its neighbours, while the bake stores UVs as 16-bit floats (non-Nanite fallback) or with a float
+    mantissa per cluster (Nanite): at x 470 m (uv 235) a half float steps 0.125 uv = 25 cm, at EhvCity's 3 km 1 m, and
+    the tile joints wobble (TUeCampusWin pose4, tiles80 2026-12-23). Returns (uv, off)."""
+    u = np.asarray(xy, float)[:, :2] / TILE_M
+    if off is None:
+        off = UV_STEP * np.floor(u.min(axis=0) / UV_STEP) if len(u) else np.zeros(2)
+    return u - off, off
 
 STYLES = {
     # base RGB (0-255), per-stone spread (value, hue), joint RGB, joint width (m), roughness, bevel (m)

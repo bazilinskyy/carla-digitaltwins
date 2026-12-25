@@ -346,6 +346,8 @@ def twin(args) -> int:
                  "--cache", cache, "--profile", args.profile]
     if getattr(args, "no_refine", False):
         build_cmd.append("--no-refine")
+    if getattr(args, "dem_geotiff", None):          # the twin's own height file, before the country's DEM chain
+        build_cmd += ["--dem-geotiff", str(Path(args.dem_geotiff).expanduser().resolve())]
     if iso2:
         build_cmd += ["--country", iso2]
     if not step("build", build_cmd, lambda: xodr.exists() and (twin_dir / "model.json").exists(),
@@ -718,6 +720,8 @@ def add_parser(sub):
     t.add_argument("--no-refine", action="store_true",
                    help="keep the road edges as mapped instead of fitting them to the aerial photo (a container yard or "
                         "another wide concrete area, where the photo shows no road edge)")
+    t.add_argument("--dem-geotiff", help="the twin's own height file (GeoTIFF, any CRS; credit from SOURCE.txt beside "
+                   "it), passed to the build step: the country's DEM chain fills and blends in where it does not cover")
     t.add_argument("--skip", help="comma-separated steps to skip: build,export,buildings,ground,clearance,bake,nav")
     t.add_argument("--force", action="store_true", help="redo steps done before")
     t.add_argument("--water", choices=("auto", "on", "off"), default="auto",
